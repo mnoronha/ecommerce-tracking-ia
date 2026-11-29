@@ -23,8 +23,17 @@ _ERROR_TRUNCATE = 2000  # guard against huge stack traces in the DB column
 
 # ── Private helpers ───────────────────────────────────────────────────────────
 
-def _insert_running_job(sb, client_id: str, period_end: date) -> Optional[str]:
-    run_key = f"{_JOB_TYPE}:{client_id}:{period_end.isoformat()}"
+def _insert_running_job(
+    sb,
+    client_id: str,
+    period_end: date,
+    window_suffix: Optional[str] = None,
+) -> Optional[str]:
+    run_key = (
+        f"{_JOB_TYPE}:{client_id}:{period_end.isoformat()}:{window_suffix}"
+        if window_suffix
+        else f"{_JOB_TYPE}:{client_id}:{period_end.isoformat()}"
+    )
     job_id = str(uuid.uuid4())
     try:
         res = sb.table("core_job_runs").insert({
@@ -75,13 +84,24 @@ def _finish_job(sb, job_id: str, status: str, error: Optional[str] = None) -> No
         logger.warning("core_scheduler: job finish update failed %s: %s", job_id, exc)
 
 
-def _run_one(client_id: str, period_start: date, period_end: date) -> tuple[str, Optional[str]]:
+def _run_one(
+    client_id: str,
+    period_start: date,
+    period_end: date,
+    *,
+    persist_campaign_rows: bool = True,
+) -> tuple[str, Optional[str]]:
     """Run pipeline for one client. Returns (status, error)."""
     from ..core.pipeline import run_pipeline  # local import avoids circular at module load
 
     snapshot_id = None
     try:
-        result = run_pipeline(client_id, period_start, period_end)
+        result = run_pipeline(
+            client_id,
+            period_start,
+            period_end,
+            persist_campaign_rows=persist_campaign_rows,
+        )
         snapshot_id = result.snapshot_id
         if result.error:
             return "FAILED", result.error
@@ -97,7 +117,12 @@ def _run_one(client_id: str, period_start: date, period_end: date) -> tuple[str,
 # ── Public entrypoints ────────────────────────────────────────────────────────
 
 def run_core_pipeline_all_clients() -> None:
-    """Daily Core pipeline run for all active clients (called by APScheduler)."""
+    """Daily Core pipeline run for all active clients (called by APScheduler).
+
+    Materializes BOTH:
+      1. Closed 7-day rolling window (yesterday-6 .. yesterday) — primary weekly view & alerts.
+      2. Closed 1-day window (yesterday .. yesterday) — strict 'Ontem' dashboard snapshot.
+    """
     from ..database import get_supabase
 
     today = date.today()
@@ -113,16 +138,29 @@ def run_core_pipeline_all_clients() -> None:
         return
 
     logger.info(
-        "core_scheduler: running for %d clients (%s → %s)",
-        len(client_ids), period_start, period_end,
+        "core_scheduler: running for %d clients (7d=%s→%s, 1d=%s)",
+        len(client_ids), period_start, period_end, period_end,
     )
 
     for client_id in client_ids:
+        # 1. Closed 7-day snapshot
         job_id = _insert_running_job(sb, client_id, period_end)
         status, error = _run_one(client_id, period_start, period_end)
         if job_id:
             _finish_job(sb, job_id, status, error)
-        logger.info("core_scheduler: %s → %s", client_id, status)
+        logger.info("core_scheduler: %s (7d) → %s", client_id, status)
+
+        # 2. Closed 1-day ('Ontem') snapshot — keeps campaign rows untouched from 7d run
+        job_id_1d = _insert_running_job(sb, client_id, period_end, window_suffix="1d")
+        status_1d, error_1d = _run_one(
+            client_id,
+            period_end,
+            period_end,
+            persist_campaign_rows=False,
+        )
+        if job_id_1d:
+            _finish_job(sb, job_id_1d, status_1d, error_1d)
+        logger.info("core_scheduler: %s (1d) → %s", client_id, status_1d)
         try:
             from ..core.alert_evaluator import evaluate_operational_alerts
             evaluate_operational_alerts(client_id)

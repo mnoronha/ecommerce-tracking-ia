@@ -779,10 +779,17 @@ def get_metrics(
     cur_str = client_meta.get("currency") or "BRL"
     slug    = client_meta.get("client_id") or client_id
 
+    explicit_period = bool(period and period.strip())
+    snap_cols = (
+        "id, period_start, period_end, metrics, health, "
+        "client_truth_version, target_truth_version, conversion_map_version, "
+        "computed_at, view"
+    )
+
     try:
         snap = (
             _get_db().table("core_metric_snapshots")
-            .select("id, metrics, health, client_truth_version, target_truth_version, conversion_map_version, computed_at, view")
+            .select(snap_cols)
             .eq("client_id", slug)
             .eq("period_start", period_start.isoformat())
             .eq("period_end", period_end.isoformat())
@@ -796,13 +803,28 @@ def get_metrics(
         raise HTTPException(503, "database unavailable")
 
     if not snap.data:
-        # Period had no exact match — fall back to most recent snapshot for this client.
-        # Pipeline computes MTD snapshots; arbitrary period queries won't match unless
-        # the caller uses the pipeline's exact month-to-date range.
+        if explicit_period:
+            # Strict period contract (PRD §5.1 / AGENTS.md §5):
+            # When the caller explicitly requests a period (e.g. Ontem YYYY-MM-DD:YYYY-MM-DD),
+            # NEVER silently substitute a 7d/30d/different-window snapshot.
+            return MetricContract(
+                client_id=client_id,
+                business_model=BusinessModel(bm_str),
+                timezone=tz_str,
+                currency=cur_str,
+                period=Period(start=period_start, end=period_end),
+                view=view_str,  # type: ignore[arg-type]
+                truth_versions=TruthVersions(client=1, target=1, conversion_map=1),
+                metrics=[],
+                health={},
+            )
+
+        # No explicit period requested — fall back to most recent snapshot for this client
+        # and report that snapshot's actual period_start / period_end.
         try:
             snap = (
                 _get_db().table("core_metric_snapshots")
-                .select("id, metrics, health, client_truth_version, target_truth_version, conversion_map_version, computed_at, view")
+                .select(snap_cols)
                 .eq("client_id", slug)
                 .eq("view", view_str)
                 .order("computed_at", desc=True)
@@ -830,6 +852,16 @@ def get_metrics(
     raw_metrics: list[dict] = row.get("metrics") or []
     raw_health:  dict       = row.get("health")  or {}
 
+    snap_start = period_start
+    snap_end = period_end
+    try:
+        if row.get("period_start"):
+            snap_start = date.fromisoformat(str(row["period_start"])[:10])
+        if row.get("period_end"):
+            snap_end = date.fromisoformat(str(row["period_end"])[:10])
+    except ValueError:
+        pass
+
     metrics = [
         MetricValue(
             metric_key=m["metric_key"],
@@ -854,7 +886,7 @@ def get_metrics(
         business_model=BusinessModel(bm_str),
         timezone=tz_str,
         currency=cur_str,
-        period=Period(start=period_start, end=period_end),
+        period=Period(start=snap_start, end=snap_end),
         view=view_str,  # type: ignore[arg-type]
         truth_versions=TruthVersions(
             client=row.get("client_truth_version", 1),

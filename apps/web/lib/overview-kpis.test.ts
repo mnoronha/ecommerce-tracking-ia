@@ -1,9 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  buildCanonicalMetricsPeriod,
   formatCurrencyOrDash,
   formatIntOrDash,
   formatPctOrDash,
+  matchesRequestedPeriod,
   resolveOverviewKpis,
   shouldShowPartialDayHint,
 } from './overview-kpis.ts'
@@ -190,4 +192,42 @@ test('Live Business Truth orders for exact period are used when business is READ
   assert.equal(result.visitors.sourceBadge, 'Fonte: GA4')
   assert.equal(result.conversionRate.formatted, '1,25%')
 })
+
+test('buildCanonicalMetricsPeriod builds exact closed-day windows for Ontem (1d), 7d, 30d, 90d and custom', () => {
+  const now = new Date('2026-11-29T13:30:00-03:00')
+
+  assert.deepEqual(buildCanonicalMetricsPeriod('1d', undefined, undefined, now), {
+    start: '2026-11-28',
+    end: '2026-11-28',
+    query: '2026-11-28:2026-11-28',
+  })
+  assert.deepEqual(buildCanonicalMetricsPeriod('7d', undefined, undefined, now), {
+    start: '2026-11-22',
+    end: '2026-11-28',
+    query: '2026-11-22:2026-11-28',
+  })
+  assert.deepEqual(buildCanonicalMetricsPeriod('30d', undefined, undefined, now), {
+    start: '2026-10-30',
+    end: '2026-11-28',
+    query: '2026-10-30:2026-11-28',
+  })
+  assert.deepEqual(buildCanonicalMetricsPeriod('custom', '2026-10-01', '2026-10-31', now), {
+    start: '2026-10-01',
+    end: '2026-10-31',
+    query: '2026-10-01:2026-10-31',
+  })
+})
+
+test('matchesRequestedPeriod rejects a 7d snapshot returned for an Ontem (1d) query', () => {
+  assert.equal(
+    matchesRequestedPeriod({ start: '2026-11-22', end: '2026-11-28' }, '2026-11-28', '2026-11-28'),
+    false,
+  )
+  assert.equal(
+    matchesRequestedPeriod({ start: '2026-11-28', end: '2026-11-28' }, '2026-11-28', '2026-11-28'),
+    true,
+  )
+  assert.equal(matchesRequestedPeriod(null, '2026-11-28', '2026-11-28'), false)
+})
+
 

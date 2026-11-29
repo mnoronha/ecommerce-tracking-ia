@@ -406,3 +406,57 @@ export function formatPartialDayHint(now: Date = new Date()): string {
   const elapsedPct = Math.round(((now.getHours() * 60 + now.getMinutes()) / 1440) * 100)
   return `⚠ parcial — ${elapsedPct}% do dia decorrido`
 }
+
+export interface CanonicalPeriodRange {
+  start: string
+  end: string
+  query: string
+}
+
+/**
+ * Compute the exact closed-day `YYYY-MM-DD:YYYY-MM-DD` period query for
+ * `GET /api/v1/clients/{id}/metrics`:
+ *   - `'1d'` ("Ontem") -> strictly `[yesterday, yesterday]`
+ *   - `'7d'`           -> strictly `[yesterday - 6, yesterday]` (matches nightly 7d snapshot)
+ *   - `'30d'`          -> `[yesterday - 29, yesterday]`
+ *   - `'90d'`          -> `[yesterday - 89, yesterday]`
+ *   - `'custom'`       -> `[from, to]`
+ */
+export function buildCanonicalMetricsPeriod(
+  period: string,
+  from?: string,
+  to?: string,
+  now: Date = new Date(),
+): CanonicalPeriodRange {
+  if (period === 'custom' && from && to) {
+    return { start: from, end: to, query: `${from}:${to}` }
+  }
+  const yesterday = new Date(now)
+  yesterday.setDate(yesterday.getDate() - 1)
+  const end = toLocalIsoDate(yesterday)
+
+  const spanDays =
+    period === '1d' ? 1 : period === '7d' ? 7 : period === '30d' ? 30 : 90
+  const startDate = new Date(yesterday)
+  startDate.setDate(startDate.getDate() - (spanDays - 1))
+  const start = toLocalIsoDate(startDate)
+
+  return { start, end, query: `${start}:${end}` }
+}
+
+/**
+ * Defensive frontend guard: ensures a snapshot returned by `/metrics`
+ * matches the exact period requested by the dashboard (never leaks a 7d
+ * snapshot into "Ontem" or another period).
+ */
+export function matchesRequestedPeriod(
+  returnedPeriod: { start?: string | null; end?: string | null } | null | undefined,
+  expectedStart: string,
+  expectedEnd: string,
+): boolean {
+  if (!returnedPeriod) return false
+  const s = (returnedPeriod.start || '').slice(0, 10)
+  const e = (returnedPeriod.end || '').slice(0, 10)
+  return s === expectedStart && e === expectedEnd
+}
+
