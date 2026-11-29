@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import calendar
 import logging
+import re
 from datetime import date, datetime, timezone
 from typing import Optional
 
@@ -111,6 +112,68 @@ def _resolve_stale(
     return resolved
 
 
+_PERIOD_YYYY_MM_RE = re.compile(r"^\d{4}-\d{2}$")
+
+
+def _extract_alert_period_label(row: dict) -> Optional[str]:
+    """Extract YYYY-MM period label from an alert's fingerprint or data payload."""
+    fp = str(row.get("fingerprint") or "").strip()
+    if fp:
+        last_part = fp.rsplit(":", 1)[-1]
+        if _PERIOD_YYYY_MM_RE.match(last_part):
+            return last_part
+    data = row.get("data")
+    if isinstance(data, dict):
+        for key in ("period_label", "month"):
+            val = str(data.get(key) or "").strip()
+            if _PERIOD_YYYY_MM_RE.match(val):
+                return val
+    return None
+
+
+def resolve_closed_month_pacing_alerts(
+    sb,
+    client_uuid: str,
+    current_period_label: str,
+    now: datetime,
+) -> int:
+    """Auto-resolve OPEN budget pacing alerts belonging to strictly closed prior months
+    (period_label < current_period_label) without deleting historical alert records."""
+    if not _PERIOD_YYYY_MM_RE.match(current_period_label):
+        return 0
+    try:
+        res = (
+            sb.table("alerts")
+            .select("id, type, fingerprint, data")
+            .eq("client_id", client_uuid)
+            .in_("type", list(BUDGET_ALERT_TYPES))
+            .eq("status", "OPEN")
+            .is_("resolved_at", "null")
+            .execute()
+        )
+        open_rows: list[dict] = res.data or []
+    except Exception as exc:
+        logger.warning("budget_pacing: closed-month alert load failed %s: %s", client_uuid, exc)
+        return 0
+
+    resolved = 0
+    for row in open_rows:
+        alert_period = _extract_alert_period_label(row)
+        if alert_period and alert_period < current_period_label:
+            try:
+                sb.table("alerts").update({
+                    "status":      "RESOLVED",
+                    "resolved_at": now.isoformat(),
+                }).eq("id", row["id"]).execute()
+                resolved += 1
+            except Exception as exc:
+                logger.warning(
+                    "budget_pacing: closed-month resolve failed id=%s period=%s: %s",
+                    row.get("id"), alert_period, exc,
+                )
+    return resolved
+
+
 # ── Main evaluator ─────────────────────────────────────────────────────────────
 
 def evaluate_budget_pacing(client_id: str) -> dict:
@@ -133,13 +196,6 @@ def evaluate_budget_pacing(client_id: str) -> dict:
     period_label      = f"{year:04d}-{month:02d}"
     first_day_of_month = today.replace(day=1)
 
-    # Guard: early month
-    if days_elapsed < _MIN_DAYS_ELAPSED:
-        logger.info("budget_pacing: %s — early month (%d days), skipping", client_id, days_elapsed)
-        return {"skipped": "early_month", "days_elapsed": days_elapsed}
-
-    elapsed_pct = days_elapsed / days_in_month
-
     # ── 1. Resolve client UUID ────────────────────────────────────────────────
     try:
         c_res = (
@@ -160,6 +216,21 @@ def evaluate_budget_pacing(client_id: str) -> dict:
 
     client_uuid: str = c["id"]
 
+    # Always resolve prior closed-month pacing alerts BEFORE early-month / no-config guards
+    # so alerts from ended months (e.g. 2026-10 in 2026-11) never remain stranded OPEN.
+    closed_month_resolved = resolve_closed_month_pacing_alerts(sb, client_uuid, period_label, now)
+
+    # Guard: early month
+    if days_elapsed < _MIN_DAYS_ELAPSED:
+        logger.info("budget_pacing: %s — early month (%d days), skipping", client_id, days_elapsed)
+        return {
+            "skipped": "early_month",
+            "days_elapsed": days_elapsed,
+            "resolved": closed_month_resolved,
+        }
+
+    elapsed_pct = days_elapsed / days_in_month
+
     # ── 2. Load budget configs for this client/period ─────────────────────────
     try:
         cfg_res = (
@@ -177,7 +248,11 @@ def evaluate_budget_pacing(client_id: str) -> dict:
 
     if not configs:
         logger.info("budget_pacing: %s — no budget config for %s, skipping", client_id, period_label)
-        return {"skipped": "no_budget_config", "period_label": period_label}
+        return {
+            "skipped": "no_budget_config",
+            "period_label": period_label,
+            "resolved": closed_month_resolved,
+        }
 
     # ── 3. Load MTD spend per platform from ad_spend ──────────────────────────
     try:
@@ -335,7 +410,7 @@ def evaluate_budget_pacing(client_id: str) -> dict:
                 )
 
     # ── 6. Auto-resolve alerts whose condition cleared ────────────────────────
-    resolved = _resolve_stale(sb, existing_open, current_fingerprints, now)
+    resolved = closed_month_resolved + _resolve_stale(sb, existing_open, current_fingerprints, now)
     created  = sum(1 for fp in current_fingerprints if fp not in existing_open)
     updated  = sum(1 for fp in current_fingerprints if fp in existing_open)
 
