@@ -59,6 +59,15 @@ _BALANCE_ALERT_STATUSES = {
 
 _ERROR_SOURCE_STATES = frozenset({"ERROR", "ACCESS_MISSING", "PERMISSION_DENIED", "MISSING"})
 
+
+def _is_non_contracted_source(source_state: str, last_error: object) -> bool:
+    """Return True when a data source represents a non-contracted/unsupported platform
+    (e.g., Shopify adapter on a VNDA/clinic/auction client) and must not raise SOURCE_ERROR."""
+    if (source_state or "").strip().upper() == "NOT_CONTRACTED":
+        return True
+    err = str(last_error or "").strip().lower()
+    return err.startswith("adapter_missing:")
+
 _STUCK_RUNNING_MIN  = 120   # RUNNING > 2h = stuck
 _STUCK_QUEUED_MIN   = 240   # QUEUED > 4h = stuck
 _PIPELINE_MAX_HOURS = 36    # no SUCCEEDED run in 36h = PIPELINE_NOT_RUN
@@ -215,7 +224,7 @@ def evaluate_operational_alerts(client_id: str) -> dict:
                 existing_open=existing_open,
             )
 
-        if state in _ERROR_SOURCE_STATES:
+        if state in _ERROR_SOURCE_STATES and not _is_non_contracted_source(state, s.get("last_error")):
             fp = f"SOURCE_ERROR:{client_uuid}:{sk}"
             current_fingerprints.add(fp)
             _upsert_alert(

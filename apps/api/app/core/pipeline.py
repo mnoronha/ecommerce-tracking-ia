@@ -383,10 +383,11 @@ def run_pipeline(
 
     if platform not in _PLATFORMS_WITH_ADAPTER:
         _upsert_source_state(
-            client_id, src_key, "MISSING", f"adapter_missing:{platform or 'unknown'}", False,
+            client_id, src_key, "NOT_CONTRACTED", f"adapter_missing:{platform or 'unknown'}", False,
         )
-        health["business"] = "MISSING"
-        # revenue_business absent from aggregates → MISSING in snapshot, not 0
+        health["business"] = "NOT_CONTRACTED"
+        # revenue_business absent from aggregates → NOT_APPLICABLE in snapshot, not 0
+        # (Overview KPI cards fall back explicitly to Journey Truth / GA4).
     elif shopify_health == "invalid":
         # Token rejected by Shopify — webhook sync broken, local DB cannot be trusted as current
         _upsert_source_state(
