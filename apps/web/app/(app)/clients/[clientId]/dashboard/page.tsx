@@ -9,10 +9,11 @@ import IntegrationsHealth from '@/components/IntegrationsHealth'
 import { useDatePeriod, periodLabelLong, periodToQuery } from '@/lib/use-date-range'
 import { useClientConfig } from '@/lib/use-client-config'
 import {
+  buildCanonicalMetricsPeriod,
   formatPartialDayHint,
+  matchesRequestedPeriod,
   resolveOverviewKpis,
   shouldShowPartialDayHint,
-  toLocalIsoDate,
 } from '@/lib/overview-kpis'
 import { PeriodPicker } from '@/components/PeriodPicker'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -932,6 +933,7 @@ export default function DashboardPage() {
   const [refundsSummary, setRefundsSummary] = useState<{ count: number; total: number; rate_pct: number } | null>(null)
   const [canonicalMetrics, setCanonicalMetrics] = useState<MetricValue[]>([])
   const [canonicalHealth,  setCanonicalHealth]  = useState<Record<string, string> | null>(null)
+  const [canonicalPeriod,  setCanonicalPeriod]  = useState<{ start: string; end: string } | null>(null)
   const [businessModel,    setBusinessModel]    = useState<string>('ecommerce')
 
   // Derived from allOrdersRaw + country filter — recomputes only when raw data
@@ -976,19 +978,11 @@ export default function DashboardPage() {
   const { config: clientConfig, ready: channelsReady } = useClientConfig(CLIENT_PIXEL_ID)
   const ch = clientConfig.channels
 
-  const periodForApi = useMemo(() => {
-    const now = new Date()
-    if (period === 'custom' && from && to) return `${from}:${to}`
-    if (period === '1d') {
-      const yesterday = new Date(now)
-      yesterday.setDate(yesterday.getDate() - 1)
-      const yStr = toLocalIsoDate(yesterday)
-      return `${yStr}:${yStr}`
-    }
-    const d = period === '7d' ? 7 : period === '30d' ? 30 : 90
-    const start = new Date(now); start.setDate(start.getDate() - d)
-    return `${toLocalIsoDate(start)}:${toLocalIsoDate(now)}`
-  }, [period, from, to])
+  const canonicalPeriodRange = useMemo(
+    () => buildCanonicalMetricsPeriod(period, from, to),
+    [period, from, to],
+  )
+  const periodForApi = canonicalPeriodRange.query
 
   // Cache clientId so we don't hit Supabase on every filter change
   const clientIdRef = useRef<string | null>(null)
@@ -1002,23 +996,31 @@ export default function DashboardPage() {
     setPinterestSummary(null)
     setGa4Summary(null)
     setCanonicalHealth(null)
+    setCanonicalPeriod(null)
     setKpis(null)
   }, [CLIENT_PIXEL_ID])
 
-  // Fetch canonical KPIs from Agency API (pre-computed snapshots — not live orders)
+  // Fetch canonical KPIs from Agency API (pre-computed snapshots — strict period match)
   useEffect(() => {
     setCanonicalMetrics([])
     setCanonicalHealth(null)
+    setCanonicalPeriod(null)
     fetch(`/api/v1/clients/${CLIENT_PIXEL_ID}/metrics?period=${periodForApi}`)
       .then(r => r.ok ? r.json() : null)
       .then(data => {
         if (!data) return
-        if (data.metrics?.length) setCanonicalMetrics(data.metrics)
-        if (data.health && typeof data.health === 'object') setCanonicalHealth(data.health)
         if (data.business_model) setBusinessModel(data.business_model)
+        if (!matchesRequestedPeriod(data.period, canonicalPeriodRange.start, canonicalPeriodRange.end)) {
+          return
+        }
+        if (data.metrics?.length) {
+          setCanonicalMetrics(data.metrics)
+          setCanonicalPeriod({ start: data.period.start, end: data.period.end })
+        }
+        if (data.health && typeof data.health === 'object') setCanonicalHealth(data.health)
       })
       .catch(() => {})
-  }, [CLIENT_PIXEL_ID, periodForApi])
+  }, [CLIENT_PIXEL_ID, periodForApi, canonicalPeriodRange.start, canonicalPeriodRange.end])
 
   const resolvedOverviewKpis = useMemo(
     () => resolveOverviewKpis({
@@ -1842,7 +1844,14 @@ export default function DashboardPage() {
           <div className="bg-indigo-500/5 border border-indigo-500/20 rounded-xl px-5 py-3">
             <div className="flex items-center gap-2 mb-2.5">
               <span className="text-xs font-semibold text-indigo-300">Certificado</span>
-              <span className="text-[10px] text-slate-500">· Agency API · core_metric_snapshots</span>
+              <span className="text-[10px] text-slate-500">
+                · Agency API · core_metric_snapshots
+                {canonicalPeriod && (
+                  canonicalPeriod.start === canonicalPeriod.end
+                    ? ` · ${fmtDateAxis(canonicalPeriod.start)}`
+                    : ` · ${fmtDateAxis(canonicalPeriod.start)} → ${fmtDateAxis(canonicalPeriod.end)}`
+                )}
+              </span>
             </div>
             <div className="flex flex-wrap gap-6">
               {canonicalMetrics.map(m => m.value != null && (
