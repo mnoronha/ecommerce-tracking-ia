@@ -238,6 +238,7 @@ def preview_html(report_id:str,version:int=Query(1,ge=1),auth:AuthContext=Depend
   'version':doc.get('version'),
   'status':doc.get('status'),
   'content':doc.get('content') or {},
+  'quality_scores':doc.get('quality_scores') or {},
   'cta_authorized':False,
  }
  from ...core.canonical_email_renderer import render_weekly_email,render_monthly_email

@@ -244,6 +244,46 @@ def _provisional_badge() -> str:
     )
 
 
+def _should_show_provisional_badge(
+    artifact: dict,
+    al: dict,
+    *,
+    today=None,
+) -> bool:
+    """Display 'Dados provisórios' ONLY when the report period is still in progress
+    and data is not yet complete (period_end >= today and data_quality < 100 /
+    data_label != COMPLETE). For already-closed periods (period_end < today) or
+    complete snapshots (data_quality == 100 / COMPLETE), hide the badge."""
+    import datetime as dt
+
+    ref_today = today or dt.date.today()
+    p_end_raw = str(artifact.get("period_end") or "")[:10]
+    if p_end_raw:
+        try:
+            if dt.date.fromisoformat(p_end_raw) < ref_today:
+                return False
+        except ValueError:
+            pass
+
+    qs = (
+        artifact.get("quality_scores")
+        or (artifact.get("content") or {}).get("quality_scores")
+        or {}
+    )
+    if isinstance(qs, dict):
+        dq = qs.get("data_quality")
+        dl = str(qs.get("data_label") or "").strip().upper()
+        if (isinstance(dq, (int, float)) and dq >= 100) or dl == "COMPLETE":
+            return False
+
+    es = al.get("executive_summary") or {}
+    return (
+        es.get("status") == "PROVISIONAL"
+        or es.get("certification_status") == "PROVISIONAL"
+        or es.get("data_status") == "PROVISIONAL"
+    )
+
+
 # ── Section: Header ───────────────────────────────────────────────────────────
 
 def _header(client_name: str, report_label: str, period_label: str) -> str:
@@ -351,7 +391,11 @@ def _hero_monthly(revenue: Optional[float], orders: int, revenue_mom: Optional[f
 
 # ── Section: Executive Summary ────────────────────────────────────────────────
 
-def _executive_summary(al: dict, section_label_text: str = "RESUMO DA SEMANA") -> str:
+def _executive_summary(
+    al: dict,
+    section_label_text: str = "RESUMO DA SEMANA",
+    provisional: Optional[bool] = None,
+) -> str:
     es      = al.get("executive_summary") or {}
     bullets = es.get("bullets") or []
     key_win = _clean(es.get("key_win") or "")
@@ -361,7 +405,8 @@ def _executive_summary(al: dict, section_label_text: str = "RESUMO DA SEMANA") -
     if not bullets and not key_win and not key_risk:
         return ""
 
-    prov = _provisional_badge() if status == "PROVISIONAL" else ""
+    show_prov = (status == "PROVISIONAL") if provisional is None else bool(provisional)
+    prov = _provisional_badge() if show_prov else ""
 
     bullets_html = ""
     for b in bullets[:3]:
@@ -1290,35 +1335,147 @@ def _canal_visao_mensal(
 
 # ── Section: Campaign tables ──────────────────────────────────────────────────
 
+def _resolve_campaign_envelope(content: dict, al: dict, platform: str) -> dict:
+    """Locate campaign rows for Meta Ads / Google Ads without altering artifact schema.
+
+    Priority:
+      1. content.campaign_performance.{meta,google} (canonical campaign-period.v1)
+      2. analysis_layer.performance_drilldown.{meta,google} (legacy H8 envelope)
+      3. analysis_layer.performance_drilldown.channels.{meta,google} (Hermes ranking)
+    """
+    cp = (content.get("campaign_performance") or {}).get(platform)
+    if isinstance(cp, dict) and cp.get("rows"):
+        return cp
+
+    perf = al.get("performance_drilldown") or {}
+    legacy_env = perf.get(platform)
+    if isinstance(legacy_env, dict) and legacy_env.get("rows"):
+        return legacy_env
+
+    chan = (perf.get("channels") or {}).get(platform) or {}
+    ranking = (
+        chan.get("purchase_diagnostic_ranking")
+        if platform == "google"
+        else None
+    ) or chan.get("campaign_ranking_display") or chan.get("campaign_ranking") or []
+
+    normalized_rows = []
+    for idx, item in enumerate(ranking):
+        if not isinstance(item, dict):
+            continue
+        cur = item.get("current") if isinstance(item.get("current"), dict) else item
+        spend = cur.get("spend")
+        if spend is None or float(spend or 0) <= 0:
+            continue
+        cid = str(item.get("id") or item.get("campaign_id") or f"{platform}-{idx}")
+        cname = item.get("name") or item.get("campaign_name") or cid
+        if platform == "meta":
+            normalized_rows.append({
+                "campaign_id": cid,
+                "campaign_name": cname,
+                "status": item.get("status"),
+                "spend": float(spend),
+                "purchases": cur.get("purchases") if cur.get("purchases") is not None else cur.get("conversions"),
+                "purchase_value": cur.get("purchase_value") if cur.get("purchase_value") is not None else cur.get("value"),
+                "roas": cur.get("roas_ecommerce") if cur.get("roas_ecommerce") is not None else cur.get("roas"),
+                "cpa": cur.get("cpa_ecommerce") if cur.get("cpa_ecommerce") is not None else cur.get("cpa"),
+            })
+        else:
+            normalized_rows.append({
+                "campaign_id": cid,
+                "campaign_name": cname,
+                "status": item.get("status"),
+                "campaign_type": item.get("campaign_type"),
+                "spend": float(spend),
+                "purchase_conversions": cur.get("purchases") if cur.get("purchases") is not None else cur.get("purchase_conversions"),
+                "purchase_value": cur.get("purchase_value") if cur.get("purchase_value") is not None else cur.get("value"),
+                "ecommerce_roas": cur.get("roas_ecommerce") if cur.get("roas_ecommerce") is not None else cur.get("roas"),
+                "ecommerce_cpa": cur.get("cpa_ecommerce") if cur.get("cpa_ecommerce") is not None else cur.get("cpa"),
+            })
+
+    if not normalized_rows:
+        return {}
+    normalized_rows.sort(key=lambda r: float(r.get("spend") or 0), reverse=True)
+    top_ids = [r["campaign_id"] for r in normalized_rows[:5]]
+    return {
+        "rows": normalized_rows,
+        "selection": {"top_spend_campaign_ids": top_ids, "top_efficiency_campaign_ids": []},
+    }
+
+
 def _canonical_campaign_table(envelope: dict, platform: str) -> str:
     from html import escape
-    rows   = envelope.get('rows') or []
-    chosen = set((envelope.get('selection') or {}).get('top_spend_campaign_ids') or [])
-    chosen.update((envelope.get('selection') or {}).get('top_efficiency_campaign_ids') or [])
-    if not chosen:
+    rows = [r for r in (envelope.get('rows') or []) if isinstance(r, dict)]
+    if not rows:
         return ''
-    color = _C['meta_blue'] if platform == 'meta' else _C['goog_green']
-    td    = (f'font-size:11px;color:{_C["text_2"]};font-family:Arial,Helvetica,sans-serif;'
-             f'padding:8px 4px;border-bottom:1px solid {_C["sep"]};')
-    columns = ('Campanha / status / tipo', 'Invest.', 'Compras', 'Receita atrib.', 'ROAS', 'CPA')
-    header = ''.join(f'<td style="{td}font-weight:700;">{escape(c)}</td>' for c in columns)
+    sel = envelope.get('selection') or {}
+    chosen = set(sel.get('top_spend_campaign_ids') or [])
+    chosen.update(sel.get('top_efficiency_campaign_ids') or [])
+
+    if chosen:
+        selected_rows = [r for r in rows if r.get('campaign_id') in chosen]
+    else:
+        selected_rows = [r for r in rows if float(r.get('spend') or 0) > 0]
+
+    selected_rows.sort(key=lambda r: float(r.get('spend') or 0), reverse=True)
+    if not chosen:
+        selected_rows = selected_rows[:5]
+    if not selected_rows:
+        return ''
+
+    td_left = (
+        f'font-size:11px;color:{_C["text_1"]};font-family:Arial,Helvetica,sans-serif;'
+        f'padding:8px 6px 8px 0;border-bottom:1px solid {_C["sep"]};'
+    )
+    td_num = (
+        f'font-size:11px;color:{_C["text_2"]};font-family:Arial,Helvetica,sans-serif;'
+        f'padding:8px 4px;border-bottom:1px solid {_C["sep"]};text-align:right;white-space:nowrap;'
+    )
+    th_left = (
+        f'font-size:9px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;'
+        f'color:{_C["text_3"]};font-family:Arial,Helvetica,sans-serif;'
+        f'padding:0 6px 8px 0;border-bottom:1px solid {_C["sep"]};'
+    )
+    th_num = (
+        f'font-size:9px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;'
+        f'color:{_C["text_3"]};font-family:Arial,Helvetica,sans-serif;'
+        f'padding:0 4px 8px;border-bottom:1px solid {_C["sep"]};text-align:right;white-space:nowrap;'
+    )
+    columns = ('Campanha', 'Invest.', 'Compras', 'Receita atrib.', 'ROAS', 'CPA')
+    header = (
+        f'<td style="{th_left}">{escape(columns[0])}</td>'
+        + ''.join(f'<td style="{th_num}">{escape(c)}</td>' for c in columns[1:])
+    )
     body = ''
-    for row in rows:
-        if row['campaign_id'] not in chosen:
-            continue
-        label  = ' / '.join(str(row.get(k) or '—') for k in ('campaign_name', 'status', 'campaign_type') if platform == 'google' or k != 'campaign_type')
-        values = (
-            escape(label),
-            _brl(row.get('spend')),
-            _num_conv(row.get('purchases' if platform == 'meta' else 'purchase_conversions')),
-            _brl(row.get('purchase_value')),
-            _x(row.get('roas' if platform == 'meta' else 'ecommerce_roas')),
-            _brl(row.get('cpa' if platform == 'meta' else 'ecommerce_cpa')),
+    for row in selected_rows:
+        cname = str(row.get('campaign_name') or row.get('name') or '&#8212;')
+        meta_bits = []
+        if row.get('status'):
+            meta_bits.append(str(row['status']))
+        if platform == 'google' and row.get('campaign_type'):
+            meta_bits.append(str(row['campaign_type']))
+        sub_html = (
+            f'<div style="font-size:9px;color:{_C["text_3"]};margin-top:2px;">{escape(" · ".join(meta_bits))}</div>'
+            if meta_bits else ''
         )
-        body += '<tr>' + ''.join(f'<td style="{td}">{v}</td>' for v in values) + '</tr>'
+        purch_raw = row.get('purchases' if platform == 'meta' else 'purchase_conversions')
+        roas_raw  = row.get('roas' if platform == 'meta' else 'ecommerce_roas')
+        cpa_raw   = row.get('cpa' if platform == 'meta' else 'ecommerce_cpa')
+        num_vals = (
+            _brl(row.get('spend')),
+            _num_conv(purch_raw) if purch_raw is not None else '&#8212;',
+            _brl(row.get('purchase_value')),
+            _x(roas_raw),
+            _brl(cpa_raw),
+        )
+        body += (
+            f'<tr><td style="{td_left}"><div style="font-weight:600;">{escape(cname)}</div>{sub_html}</td>'
+            + ''.join(f'<td style="{td_num}">{v}</td>' for v in num_vals)
+            + '</tr>'
+        )
     label = 'META ADS' if platform == 'meta' else 'GOOGLE ADS'
     note  = 'Maiores investimentos no per&#237;odo. Status atual na coleta; n&#227;o representa status hist&#243;rico.'
-    if not (envelope.get('selection') or {}).get('top_efficiency_campaign_ids'):
+    if not sel.get('top_efficiency_campaign_ids'):
         note += ' Efici&#234;ncia n&#227;o qualificada para escala: volume insuficiente.'
     if platform == 'google':
         note += ' Brand somente quando classificado explicitamente.'
@@ -1801,7 +1958,7 @@ def render_weekly_email(artifact: dict) -> tuple[str, dict]:
     diag  = al.get("diagnosis", [])
     recs  = al.get("recommendations", [])
     prios = al.get("priorities_next_week", [])
-    provisional = (al.get("executive_summary", {}) or {}).get("status") == "PROVISIONAL"
+    provisional = _should_show_provisional_badge(artifact, al)
 
     pacing_html   = _month_pacing_row(facts_list, p_start, p_end)
     period_label  = _fmt_period(p_start, p_end)
@@ -1811,7 +1968,7 @@ def render_weekly_email(artifact: dict) -> tuple[str, dict]:
     body = "".join([
         _header(client_name, "Performance Semanal", period_label),
         _hero(revenue, orders, wows["revenue"], provisional=provisional),
-        _executive_summary(al, section_label_text="RESUMO DA SEMANA"),
+        _executive_summary(al, section_label_text="RESUMO DA SEMANA", provisional=provisional),
         _kpis_row(orders, wows["orders"], spend, wows["spend"],
                   mer, wows["mer"], avg_ticket, avg_ticket_wow=avg_ticket_wow),
         _mini_charts(
@@ -1957,16 +2114,12 @@ def render_monthly_email(artifact: dict) -> tuple[str, dict]:
         ("Convers&#245;es totais*",  _num_conv(goog_total), _num_conv(aug_goog_total) if aug_goog_total else "&#8212;", _mom(goog_total, aug_goog_total), False),
     ]
 
-    # Campaign availability — read from performance_drilldown in analysis_layer
-    perf             = al.get("performance_drilldown") or {}
-    meta_perf_env    = perf.get("meta")   or {}
-    goog_perf_env    = perf.get("google") or {}
-    meta_sel         = (meta_perf_env.get("selection") or {})
-    goog_sel         = (goog_perf_env.get("selection") or {})
-    meta_campaign_html   = _canonical_campaign_table(meta_perf_env, "meta") \
-        if (meta_perf_env.get("rows") and meta_sel.get("top_spend_campaign_ids")) else ""
-    google_campaign_html = _canonical_campaign_table(goog_perf_env, "google") \
-        if (goog_perf_env.get("rows") and goog_sel.get("top_spend_campaign_ids")) else ""
+    # Campaign availability — prefer canonical content.campaign_performance,
+    # falling back to analysis_layer.performance_drilldown envelopes/rankings.
+    meta_perf_env        = _resolve_campaign_envelope(content, al, "meta")
+    goog_perf_env        = _resolve_campaign_envelope(content, al, "google")
+    meta_campaign_html   = _canonical_campaign_table(meta_perf_env, "meta") if meta_perf_env else ""
+    google_campaign_html = _canonical_campaign_table(goog_perf_env, "google") if goog_perf_env else ""
     meta_camp_avail  = bool(meta_campaign_html)
     goog_camp_avail  = bool(google_campaign_html)
     h8_gate          = {"H8_CLIENT_READY": "YES"}
@@ -1982,13 +2135,12 @@ def render_monthly_email(artifact: dict) -> tuple[str, dict]:
     period_label = _fmt_period_monthly(p_start, p_end)
     client_name  = _fmt_client(client_id)
 
-    provisional = (al.get("executive_summary", {}) or {}).get("certification_status") == "PROVISIONAL" \
-        or bool(al.get("analysis_notes", ""))
+    provisional = _should_show_provisional_badge(artifact, al)
 
     body = "".join([
         _header(client_name, "Performance Mensal", period_label),
         _hero_monthly(revenue, orders, moms.get("revenue"), provisional=provisional),
-        _executive_summary(al, section_label_text="RESUMO DO M&#202;S"),
+        _executive_summary(al, section_label_text="RESUMO DO M&#202;S", provisional=provisional),
         _kpis_row_monthly(orders, moms.get("orders"), spend, moms.get("spend"),
                           mer, moms.get("mer"), avg_ticket, avg_ticket_mom=avg_ticket_mom),
         target_html,
