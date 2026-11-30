@@ -20,7 +20,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.config import settings
-from app.core.canonical_reports import Flags, Reports, ReportError, digest as canonical_digest
+from app.core.canonical_reports import (
+    Flags,
+    Reports,
+    ReportError,
+    compute_artifact_hash,
+    digest as canonical_digest,
+)
 from app.core.obsidian_writer import _write_to_github, promote_to_knowledge, retry_obsidian_sync
 from app.core.report_email_transport import (
     INTERNAL_TEST_RECIPIENT,
@@ -95,7 +101,7 @@ def _make_sample_report(
         },
         "quality_scores": {"data_label": "READY"},
     }
-    doc["artifact_hash"] = canonical_digest(doc)
+    doc["artifact_hash"] = compute_artifact_hash(doc)
     doc["status"] = status
     store.rows[f"report:{report_id}:v{version}"] = {"revision": 1, "document": json.loads(json.dumps(doc))}
     return doc

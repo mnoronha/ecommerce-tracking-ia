@@ -15,7 +15,13 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from typing import Any, Protocol
 
-from .canonical_reports import Reports, ReportError, digest as canonical_digest
+from .canonical_reports import (
+    ARTIFACT_HASH_EXCLUDE as _ARTIFACT_HASH_EXCLUDE,
+    Reports,
+    ReportError,
+    digest as canonical_digest,
+    verify_artifact_hash,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -38,16 +44,6 @@ _NON_HUMAN_ACTORS = frozenset({
     "system",
     "scheduler",
     "canonical_analysis_callback",
-})
-_ARTIFACT_HASH_EXCLUDE = frozenset({
-    "artifact_hash",
-    "status",
-    "approved_by",
-    "approved_at",
-    "published_by",
-    "published_at",
-    "superseded_by_version",
-    "superseded_at",
 })
 TEST_DELIVERY_COOLDOWN_SECONDS = 30
 TEST_DELIVERY_MAX_PER_HOUR = 10
@@ -456,10 +452,8 @@ def dispatch_test_email(
 
     # 5. Artifact hash integrity check (if artifact_hash present)
     stored_hash = report.get("artifact_hash") or ""
-    if stored_hash:
-        check_doc = {k: v for k, v in report.items() if k not in _ARTIFACT_HASH_EXCLUDE}
-        if canonical_digest(check_doc) != stored_hash:
-            raise ReportError("ARTIFACT_INTEGRITY_ERROR")
+    if stored_hash and not verify_artifact_hash(report):
+        raise ReportError("ARTIFACT_INTEGRITY_ERROR")
 
     # 6. Idempotency replay check (before rate limiting)
     existing = audit_store.get_by_idempotency_key(report_id, report_version, clean_key)

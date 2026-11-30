@@ -802,53 +802,68 @@ def get_metrics(
         logger.error("get_metrics: DB error for %s: %s", client_id, exc)
         raise HTTPException(503, "database unavailable")
 
-    if not snap.data:
+    row: Optional[dict] = snap.data[0] if snap.data else None
+
+    if row is None:
         if explicit_period:
             # Strict period contract (PRD §5.1 / AGENTS.md §5):
-            # When the caller explicitly requests a period (e.g. Ontem YYYY-MM-DD:YYYY-MM-DD),
+            # When an explicit period has no single exact snapshot, resolve ONLY that exact
+            # window via 1d snapshot aggregation or read-only on-demand collection (<= 95d).
             # NEVER silently substitute a 7d/30d/different-window snapshot.
-            return MetricContract(
-                client_id=client_id,
-                business_model=BusinessModel(bm_str),
-                timezone=tz_str,
-                currency=cur_str,
-                period=Period(start=period_start, end=period_end),
-                view=view_str,  # type: ignore[arg-type]
-                truth_versions=TruthVersions(client=1, target=1, conversion_map=1),
-                metrics=[],
-                health={},
-            )
+            from ...core.custom_period_metrics import resolve_custom_period_metrics
 
-        # No explicit period requested — fall back to most recent snapshot for this client
-        # and report that snapshot's actual period_start / period_end.
-        try:
-            snap = (
-                _get_db().table("core_metric_snapshots")
-                .select(snap_cols)
-                .eq("client_id", slug)
-                .eq("view", view_str)
-                .order("computed_at", desc=True)
-                .limit(1)
-                .execute()
+            resolved_custom = resolve_custom_period_metrics(
+                _get_db(), slug, period_start, period_end, view_str
             )
-        except Exception as exc:
-            logger.error("get_metrics: fallback DB error for %s: %s", client_id, exc)
-            raise HTTPException(503, "database unavailable")
+            if resolved_custom is not None:
+                row = {
+                    **resolved_custom,
+                    "period_start": period_start.isoformat(),
+                    "period_end": period_end.isoformat(),
+                }
+            else:
+                return MetricContract(
+                    client_id=client_id,
+                    business_model=BusinessModel(bm_str),
+                    timezone=tz_str,
+                    currency=cur_str,
+                    period=Period(start=period_start, end=period_end),
+                    view=view_str,  # type: ignore[arg-type]
+                    truth_versions=TruthVersions(client=1, target=1, conversion_map=1),
+                    metrics=[],
+                    health={},
+                )
+        else:
+            # No explicit period requested — fall back to most recent snapshot for this client
+            # and report that snapshot's actual period_start / period_end.
+            try:
+                snap = (
+                    _get_db().table("core_metric_snapshots")
+                    .select(snap_cols)
+                    .eq("client_id", slug)
+                    .eq("view", view_str)
+                    .order("computed_at", desc=True)
+                    .limit(1)
+                    .execute()
+                )
+            except Exception as exc:
+                logger.error("get_metrics: fallback DB error for %s: %s", client_id, exc)
+                raise HTTPException(503, "database unavailable")
 
-        if not snap.data:
-            return MetricContract(
-                client_id=client_id,
-                business_model=BusinessModel(bm_str),
-                timezone=tz_str,
-                currency=cur_str,
-                period=Period(start=period_start, end=period_end),
-                view=view_str,  # type: ignore[arg-type]
-                truth_versions=TruthVersions(client=1, target=1, conversion_map=1),
-                metrics=[],
-                health={},
-            )
+            if not snap.data:
+                return MetricContract(
+                    client_id=client_id,
+                    business_model=BusinessModel(bm_str),
+                    timezone=tz_str,
+                    currency=cur_str,
+                    period=Period(start=period_start, end=period_end),
+                    view=view_str,  # type: ignore[arg-type]
+                    truth_versions=TruthVersions(client=1, target=1, conversion_map=1),
+                    metrics=[],
+                    health={},
+                )
+            row = snap.data[0]
 
-    row = snap.data[0]
     raw_metrics: list[dict] = row.get("metrics") or []
     raw_health:  dict       = row.get("health")  or {}
 

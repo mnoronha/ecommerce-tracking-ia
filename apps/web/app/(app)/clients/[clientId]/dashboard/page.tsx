@@ -1433,10 +1433,10 @@ export default function DashboardPage() {
 
   const loadPacing = useCallback(async () => {
     try {
-      const res = await fetch(`${API_URL}/pacing/${CLIENT_PIXEL_ID}`)
+      const res = await fetch(`/api/client-proxy/pacing/${encodeURIComponent(CLIENT_PIXEL_ID)}`)
       if (res.ok) setPacing(await res.json())
     } catch (_) {}
-  }, [])
+  }, [CLIENT_PIXEL_ID])
 
   const loadAnnotations = useCallback(async () => {
     try {
@@ -1451,9 +1451,10 @@ export default function DashboardPage() {
     if (!ch.ga4) { setGa4Summary(null); setGa4Channels([]); setGa4Funnel(null); return }
     try {
       const qs = periodToQuery(period, from, to)
+      const cid = encodeURIComponent(CLIENT_PIXEL_ID)
       const [res, funnelRes] = await Promise.all([
-        fetch(`${API_URL}/ga4/${CLIENT_PIXEL_ID}/report?${qs}`),
-        fetch(`${API_URL}/ga4/${CLIENT_PIXEL_ID}/funnel?${qs}`).catch(() => null),
+        fetch(`/api/client-proxy/ga4/${cid}/report?${qs}`),
+        fetch(`/api/client-proxy/ga4/${cid}/funnel?${qs}`).catch(() => null),
       ])
       if (!res.ok) { setGa4Summary(null); return }
       const data = await res.json()
@@ -1482,12 +1483,13 @@ export default function DashboardPage() {
     loadAdsAbortRef.current = controller
 
     const qs = periodToQuery(period, from, to)
+    const cid = encodeURIComponent(CLIENT_PIXEL_ID)
     const skip = Promise.resolve(null)
     // Só canais configurados no cliente (Pinterest removido da plataforma).
     const [metaRes, googleRes, tiktokRes] = await Promise.all([
-      ch.meta      ? fetch(`${API_URL}/meta-ads/${CLIENT_PIXEL_ID}/overview?${qs}`,   { signal: controller.signal }).catch(() => null) : skip,
-      ch.googleAds ? fetch(`${API_URL}/google-ads/${CLIENT_PIXEL_ID}/overview?${qs}`, { signal: controller.signal }).catch(() => null) : skip,
-      ch.tiktok    ? fetch(`${API_URL}/tiktok-ads/${CLIENT_PIXEL_ID}/overview?${qs}`, { signal: controller.signal }).catch(() => null) : skip,
+      ch.meta      ? fetch(`/api/client-proxy/meta-ads/${cid}/overview?${qs}`,   { signal: controller.signal }).catch(() => null) : skip,
+      ch.googleAds ? fetch(`/api/client-proxy/google-ads/${cid}/overview?${qs}`, { signal: controller.signal }).catch(() => null) : skip,
+      ch.tiktok    ? fetch(`/api/client-proxy/tiktok-ads/${cid}/overview?${qs}`, { signal: controller.signal }).catch(() => null) : skip,
     ])
 
     if (controller.signal.aborted) return
@@ -1521,9 +1523,10 @@ export default function DashboardPage() {
     if (!CLIENT_PIXEL_ID) return
     if (!channelsReady || !ch.ga4) return
     const qs = periodToQuery(period, from, to)
+    const cid = encodeURIComponent(CLIENT_PIXEL_ID)
     const [pagesRes, sourcesRes] = await Promise.all([
-      fetch(`${API_URL}/ga4/${CLIENT_PIXEL_ID}/top-pages?${qs}`).catch(() => null),
-      fetch(`${API_URL}/ga4/${CLIENT_PIXEL_ID}/sources?${qs}&limit=30`).catch(() => null),
+      fetch(`/api/client-proxy/ga4/${cid}/top-pages?${qs}`).catch(() => null),
+      fetch(`/api/client-proxy/ga4/${cid}/sources?${qs}&limit=30`).catch(() => null),
     ])
     if (pagesRes?.ok) {
       const data = await pagesRes.json()

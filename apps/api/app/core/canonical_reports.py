@@ -11,7 +11,39 @@ LIFECYCLE={'DRAFT':{'READY_FOR_REVIEW'},'READY_FOR_REVIEW':{'APPROVED','SUPERSED
 DELIVERY_STATES=('DELIVERY_PENDING','DELIVERED','DELIVERY_FAILED')
 class ReportError(ValueError):pass
 
+ARTIFACT_HASH_EXCLUDE=frozenset({
+ 'report_id','report_type','artifact_hash','idempotency_key',
+ 'status','approved_at','approved_by','published_at','published_by',
+ 'approval_hash','generated_at','superseded_at',
+ 'superseded_by_actor','superseded_by_version',
+})
+
 def digest(value):return sha256(json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=False,allow_nan=False).encode()).hexdigest()
+
+def _canonicalize_for_digest(value):
+ """Deterministic numeric normalization immune to PostgreSQL jsonb round-trips.
+ Normalizes -0.0/0.0 -> 0 and integer-valued floats (e.g. 9.0) -> int (9)."""
+ if isinstance(value,bool) or value is None:return value
+ if isinstance(value,float):
+  if value==0.0:return 0
+  if value.is_integer():return int(value)
+  return value
+ if isinstance(value,dict):return {k:_canonicalize_for_digest(v) for k,v in value.items()}
+ if isinstance(value,(list,tuple)):return [_canonicalize_for_digest(v) for v in value]
+ return value
+
+def compute_artifact_hash(doc):
+ """Canonical SHA-256 hash of a report document excluding lifecycle/envelope fields."""
+ payload={k:v for k,v in doc.items() if k not in ARTIFACT_HASH_EXCLUDE}
+ return digest(_canonicalize_for_digest(payload))
+
+def verify_artifact_hash(doc):
+ """Verify stored artifact_hash against canonical normalized hash (with legacy raw-digest fallback)."""
+ stored=doc.get('artifact_hash') or ''
+ if not stored:return False
+ if compute_artifact_hash(doc)==stored:return True
+ legacy_payload={k:v for k,v in doc.items() if k not in ARTIFACT_HASH_EXCLUDE}
+ return digest(legacy_payload)==stored
 
 @dataclass(frozen=True)
 class Flags:
@@ -57,13 +89,14 @@ class Reports:
   typ='weekly' if engine=='H7' else 'monthly'
   rid=str(uuid.uuid5(uuid.NAMESPACE_URL,json.dumps([a['client_id'],typ,a['period_start'],a['period_end']])))
   key=f'report:{rid}:v{a["version"]}'
-  # Hash excludes generation timestamp: retries reuse the first immutable capture.
-  ah=digest({k:v for k,v in a.items() if k!='generated_at'})
+  # Hash excludes lifecycle/generation metadata and normalizes numbers across jsonb round-trips.
+  ah=compute_artifact_hash(a)
+  legacy_ah=digest({k:v for k,v in a.items() if k not in ARTIFACT_HASH_EXCLUDE})
   ik=digest([a['client_id'],typ,a['period_start'],a['period_end'],a['engine_version'],a['version']])
   doc={**a,'report_id':rid,'report_type':typ,'artifact_hash':ah,'idempotency_key':ik,'status':'DRAFT','approved_at':None,'approved_by':None,'published_at':None}
   def create(old):
    if old:
-    if old['artifact_hash']!=ah or old['idempotency_key']!=ik:raise ReportError('IMMUTABLE_VERSION_CONFLICT')
+    if old['artifact_hash'] not in (ah,legacy_ah) or old['idempotency_key']!=ik:raise ReportError('IMMUTABLE_VERSION_CONFLICT')
     return old
    return doc
   return self.mutate(key,create)
@@ -183,7 +216,7 @@ class Reports:
   doc={**base,'version':next_version,'analysis_request_id':analysis_request_id,
    'content':{**base.get('content',{}),'analysis_layer':new_analysis}}
   doc['quality_scores']=compute_quality_scores(doc.get('content') or {})
-  ah=digest({k:v for k,v in doc.items() if k not in ('report_id','report_type','artifact_hash','idempotency_key','status','approved_at','approved_by','published_at','approval_hash','generated_at','superseded_at','superseded_by_actor','superseded_by_version')})
+  ah=compute_artifact_hash(doc)
   doc['artifact_hash']=ah
   def create(old):
    if old and old['document'].get('analysis_request_id')==analysis_request_id:return old['document']

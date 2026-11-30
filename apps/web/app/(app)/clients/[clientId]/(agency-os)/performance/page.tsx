@@ -4,13 +4,13 @@ import { useState, useEffect, useCallback, useMemo } from 'react'
 import { useParams } from 'next/navigation'
 import { ArrowLeft, Loader2, TrendingUp, RefreshCw } from 'lucide-react'
 import Link from 'next/link'
-import { useDatePeriod, periodToRange, PERIOD_LABEL, periodLabelLong, type Period } from '@/lib/use-date-range'
-
-const API_URL = process.env.NEXT_PUBLIC_API_URL || 'https://ecommerce-tracking-ia-production.up.railway.app'
-
-function toYMD(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-}
+import { useDatePeriod, PERIOD_LABEL, periodLabelLong, type Period } from '@/lib/use-date-range'
+import {
+  buildCanonicalMetricsPeriod,
+  matchesRequestedPeriod,
+  resolveOverviewKpis,
+  type CanonicalMetricInput,
+} from '@/lib/overview-kpis'
 
 function fmtCurrency(v: number | null): string {
   if (v == null) return '—'
@@ -48,11 +48,6 @@ function SectionHeader({ title, note }: { title: string; note?: string }) {
   )
 }
 
-interface MetricValue {
-  metric_key: string
-  value: number | null
-}
-
 interface AdsSummary {
   spend: number
   roas: number | null
@@ -77,35 +72,45 @@ export default function PerformancePage() {
 
   const { period, from, to, setPreset } = useDatePeriod()
 
-  const [metrics, setMetrics]  = useState<MetricValue[]>([])
+  const [metrics, setMetrics]  = useState<CanonicalMetricInput[]>([])
+  const [health,  setHealth]   = useState<Record<string, string> | null>(null)
   const [meta,    setMeta]     = useState<AdsSummary | null>(null)
   const [google,  setGoogle]   = useState<AdsSummary | null>(null)
   const [ga4,     setGa4]      = useState<GA4Summary | null>(null)
   const [loading, setLoading]  = useState(true)
   const [loaded,  setLoaded]   = useState(false)
 
-  // Canonical date window shared by ALL sections — eliminates period mismatch between metrics and ads APIs
-  const range = useMemo(() => periodToRange(period, from, to), [period, from, to])
-  const startStr = useMemo(() => toYMD(range.start), [range])
-  const endStr   = useMemo(() => toYMD(range.end),   [range])
-  const periodForApi = `${startStr}:${endStr}`         // format for metrics API
-  const qs           = `start=${startStr}&end=${endStr}` // format for ads / ga4 APIs
+  // Canonical closed-day date window shared by ALL sections — aligns with nightly snapshots & Ads/GA4
+  const canonRange = useMemo(() => buildCanonicalMetricsPeriod(period, from, to), [period, from, to])
+  const startStr = canonRange.start
+  const endStr   = canonRange.end
+  const periodForApi = canonRange.query
+  const qs           = `start=${startStr}&end=${endStr}`
 
   const load = useCallback(async () => {
     if (!clientId) return
+    if (period === 'custom' && (!from || !to)) return
     setLoading(true)
+    const cid = encodeURIComponent(clientId)
     const [metricsRes, metaRes, googleRes, ga4Res] = await Promise.all([
-      fetch(`/api/v1/clients/${clientId}/metrics?period=${periodForApi}`).catch(() => null),
-      fetch(`${API_URL}/meta-ads/${clientId}/overview?${qs}`).catch(() => null),
-      fetch(`${API_URL}/google-ads/${clientId}/overview?${qs}`).catch(() => null),
-      fetch(`${API_URL}/ga4/${clientId}/report?${qs}`).catch(() => null),
+      fetch(`/api/v1/clients/${cid}/metrics?period=${encodeURIComponent(periodForApi)}`).catch(() => null),
+      fetch(`/api/client-proxy/meta-ads/${cid}/overview?${qs}`).catch(() => null),
+      fetch(`/api/client-proxy/google-ads/${cid}/overview?${qs}`).catch(() => null),
+      fetch(`/api/client-proxy/ga4/${cid}/report?${qs}`).catch(() => null),
     ])
 
     if (metricsRes?.ok) {
       const data = await metricsRes.json().catch(() => ({}))
-      setMetrics(Array.isArray(data.metrics) ? data.metrics : [])
+      if (matchesRequestedPeriod(data?.period, startStr, endStr)) {
+        setMetrics(Array.isArray(data.metrics) ? data.metrics : [])
+        setHealth(data?.health && typeof data.health === 'object' ? data.health : null)
+      } else {
+        setMetrics([])
+        setHealth(null)
+      }
     } else {
       setMetrics([])
+      setHealth(null)
     }
 
     if (metaRes?.ok) {
@@ -133,17 +138,45 @@ export default function PerformancePage() {
 
     setLoading(false)
     setLoaded(true)
-  }, [clientId, startStr, endStr])
+  }, [clientId, period, from, to, periodForApi, qs, startStr, endStr])
 
   useEffect(() => { load() }, [load])
 
-  const cVal = (key: string) => metrics.find(m => m.metric_key === key)?.value ?? null
+  const cVal = (key: string) => {
+    const m = metrics.find(item => item.metric_key === key)
+    if (!m || m.value == null) return null
+    const st = (m.value_status || '').toUpperCase()
+    if (st && !['OK', 'PARTIAL', 'PROVISIONAL', 'STALE', 'READY'].includes(st)) return null
+    return m.value
+  }
 
-  const revenue   = cVal('revenue_business')
-  const orders    = cVal('orders_count')
-  const spend     = cVal('total_spend')
+  const resolvedKpis = useMemo(
+    () =>
+      resolveOverviewKpis({
+        canonicalMetrics: metrics,
+        canonicalHealth: health,
+        ga4Summary: ga4
+          ? { sessions: ga4.sessions, purchases: ga4.purchases, revenue: ga4.revenue }
+          : null,
+      }),
+    [metrics, health, ga4],
+  )
+
+  const revenue   = resolvedKpis.revenue.value
+  const orders    = resolvedKpis.orders.value
+  const aov       = resolvedKpis.avgOrderValue.value
+  const canonicalSpend = cVal('total_spend')
+  const fallbackAdsSpend =
+    meta != null || google != null
+      ? (meta?.spend ?? 0) + (google?.spend ?? 0)
+      : null
+  const spend     = canonicalSpend ?? fallbackAdsSpend
   const mer       = cVal('mer')
-  const aov       = revenue != null && orders != null && orders > 0 ? revenue / orders : null
+  const businessNote = resolvedKpis.isBusinessTruth
+    ? 'Business Truth'
+    : resolvedKpis.isGa4Fallback
+    ? 'Fonte: GA4'
+    : 'Business Truth'
 
   return (
     <div className="p-6 max-w-5xl">
@@ -208,7 +241,7 @@ export default function PerformancePage() {
         <div className="space-y-6">
           {/* NEGÓCIO */}
           <section>
-            <SectionHeader title="Negócio" note="Business Truth" />
+            <SectionHeader title="Negócio" note={businessNote} />
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
               <MetricBox label="Receita"      value={fmtCurrency(revenue)} />
               <MetricBox label="Pedidos"      value={fmtNum(orders)} />

@@ -8,7 +8,6 @@ import { PeriodPicker } from '@/components/PeriodPicker'
 import { detectOutlier } from '@/lib/outlier-detection'
 import { OutlierBadge, outlierCardBorder } from '@/components/outlier-badge'
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || 'https://ecommerce-tracking-ia-production.up.railway.app'
 
 interface CreativeRow {
   ad_id:            string
@@ -67,10 +66,11 @@ export default function CreativesPage() {
   const load = useCallback(async () => {
     if (period === 'custom' && (!from || !to)) return
     setLoading(true)
+    const cid = encodeURIComponent(pixelId)
     try {
       const [galRes, anaRes] = await Promise.all([
-        fetch(`${API_URL}/creatives/${pixelId}?${periodToQuery(period, from, to)}`),
-        fetch(`${API_URL}/creatives/${pixelId}/latest-analysis`),
+        fetch(`/api/client-proxy/creatives/${cid}?${periodToQuery(period, from, to)}`),
+        fetch(`/api/client-proxy/creatives/${cid}/latest-analysis`),
       ])
       if (galRes.ok) {
         const data = await galRes.json()
@@ -92,7 +92,7 @@ export default function CreativesPage() {
   async function handleSync() {
     setSyncing(true); setMsg(null)
     try {
-      const res = await fetch(`${API_URL}/creatives/${pixelId}/sync`, { method: 'POST' })
+      const res = await fetch(`/api/client-proxy/creatives/${encodeURIComponent(pixelId)}/sync`, { method: 'POST' })
       const data = await res.json()
       if (!res.ok) throw new Error(data.detail || data.error || 'falha ao sincronizar')
       setMsg({ ok: true, text: `${data.upserted} criativos sincronizados` })
@@ -107,7 +107,7 @@ export default function CreativesPage() {
   async function handleAnalyze() {
     setAnalyzing(true); setMsg(null)
     try {
-      const res = await fetch(`${API_URL}/creatives/${pixelId}/analyze`, { method: 'POST' })
+      const res = await fetch(`/api/client-proxy/creatives/${encodeURIComponent(pixelId)}/analyze`, { method: 'POST' })
       const data = await res.json()
       if (!res.ok) throw new Error(data.detail || data.error || 'falha ao analisar')
       setMsg({ ok: true, text: 'análise gerada' })

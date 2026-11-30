@@ -12,11 +12,10 @@ import {
   ComposedChart, Bar, Line, XAxis, YAxis, CartesianGrid,
   Tooltip, Legend, ResponsiveContainer,
 } from 'recharts'
-import { useDatePeriod, periodToQuery, periodToRange, type Period } from '@/lib/use-date-range'
+import { useDatePeriod, periodToQuery, type Period } from '@/lib/use-date-range'
+import { buildCanonicalMetricsPeriod } from '@/lib/overview-kpis'
 import { PeriodPicker } from '@/components/PeriodPicker'
 import { ColHeader } from '@/components/ui/metric-tooltip'
-
-const API_URL = process.env.NEXT_PUBLIC_API_URL || 'https://ecommerce-tracking-ia-production.up.railway.app'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -88,16 +87,7 @@ interface OverviewData {
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 function toCoreApiPeriod(period: Period, from: string, to: string): string {
-  const { start, end } = periodToRange(period, from, to)
-  const f = (d: Date) => d.toISOString().split('T')[0]
-  // Preset periods (7d/30d/90d): Core pipeline generates period_end=yesterday.
-  // Align so the exact-match query hits the right snapshot.
-  if (period !== 'custom' && period !== '1d') {
-    const yesterday = new Date(end)
-    yesterday.setDate(yesterday.getDate() - 1)
-    return `${f(start)}:${f(yesterday)}`
-  }
-  return `${f(start)}:${f(end)}`
+  return buildCanonicalMetricsPeriod(period, from, to).query
 }
 
 const fmt   = (n: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 0 }).format(n)
@@ -295,10 +285,11 @@ export default function GoogleAdsPage() {
 
   const load = useCallback(async (q: string) => {
     setLoading(true)
+    const cid = encodeURIComponent(pixelId)
     await Promise.allSettled([
-      fetch(`${API_URL}/google-ads/${pixelId}/overview?${q}&limit=50`)
+      fetch(`/api/client-proxy/google-ads/${cid}/overview?${q}&limit=50`)
         .then(r => r.ok ? r.json() : null).then(d => { if (d) setData(d) }).catch(() => {}),
-      fetch(`/api/v1/clients/${pixelId}/metrics?period=${toCoreApiPeriod(period, from, to)}`)
+      fetch(`/api/v1/clients/${cid}/metrics?period=${encodeURIComponent(toCoreApiPeriod(period, from, to))}`)
         .then(r => r.ok ? r.json() : null).then(d => { if (d) setCoreSnap(d) }).catch(() => {}),
     ])
     setLoading(false)
