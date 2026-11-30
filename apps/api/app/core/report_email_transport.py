@@ -164,6 +164,7 @@ def render_canonical_report_email(
             "version":        report.get("version"),
             "status":         report.get("status"),
             "content":        report.get("content") or {},
+            "quality_scores": report.get("quality_scores") or {},
             "cta_authorized": bool(cta_authorized),
         }
         if report.get("report_type") == "weekly":
