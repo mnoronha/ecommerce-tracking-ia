@@ -95,7 +95,7 @@ class HermesAnalysis(BaseModel):
  next_month_priorities:Optional[list]=None
  analysis_quality:Optional[float]=Field(None,ge=0.0,le=10.0)
  analysis_engine_metadata:Optional[dict]=None
-_ARTIFACT_HASH_EXCLUDE=frozenset({'report_id','report_type','artifact_hash','idempotency_key','status','approved_at','approved_by','published_at','approval_hash','generated_at','superseded_at','superseded_by_actor','superseded_by_version'})
+from ...core.canonical_reports import ARTIFACT_HASH_EXCLUDE as _ARTIFACT_HASH_EXCLUDE, verify_artifact_hash as _verify_artifact_hash
 
 @router.get('/list',tags=['canonical-reports'])
 def list_canonical_reports(
@@ -218,9 +218,7 @@ def get_artifact(report_id:str,version:int=Query(1,ge=1),auth:AuthContext=Depend
  try:doc=service().get(report_id,version)
  except ReportError as e:fail(e)
  scope(auth,doc['client_id'])
- from ...core.canonical_reports import digest as _digest
- check={k:v for k,v in doc.items() if k not in _ARTIFACT_HASH_EXCLUDE}
- if _digest(check)!=doc.get('artifact_hash'):raise HTTPException(409,'ARTIFACT_INTEGRITY_ERROR')
+ if not _verify_artifact_hash(doc):raise HTTPException(409,'ARTIFACT_INTEGRITY_ERROR')
  return{'report':doc,'integrity':'VERIFIED','download_note':'SUPERSEDED' if doc.get('status')=='SUPERSEDED' else None}
 
 @router.get('/{report_id}/preview-html',response_class=HTMLResponse,tags=['canonical-reports'],summary='Render report as HTML for internal preview — cta_authorized=False, never delivers')
@@ -230,9 +228,7 @@ def preview_html(report_id:str,version:int=Query(1,ge=1),auth:AuthContext=Depend
  try:doc=service().get(report_id,version)
  except ReportError as e:fail(e)
  scope(auth,doc['client_id'])
- from ...core.canonical_reports import digest as _digest
- check={k:v for k,v in doc.items() if k not in _ARTIFACT_HASH_EXCLUDE}
- if _digest(check)!=doc.get('artifact_hash'):raise HTTPException(409,'ARTIFACT_INTEGRITY_ERROR')
+ if not _verify_artifact_hash(doc):raise HTTPException(409,'ARTIFACT_INTEGRITY_ERROR')
  artifact={
   'report_id':doc.get('report_id'),
   'client_id':doc.get('client_id'),

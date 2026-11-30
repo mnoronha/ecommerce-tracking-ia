@@ -17,7 +17,6 @@ import { useDatePeriod, periodToQuery } from '@/lib/use-date-range'
 import { PeriodPicker } from '@/components/PeriodPicker'
 import { ColHeader, ReconciliationBox } from '@/components/ui/metric-tooltip'
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || 'https://ecommerce-tracking-ia-production.up.railway.app'
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -285,7 +284,7 @@ export default function MetaAdsPage() {
   const load = useCallback(async (q: string) => {
     setLoading(true)
     try {
-      const res  = await fetch(`${API_URL}/meta-ads/${pixelId}/overview?${q}&limit=50`)
+      const res  = await fetch(`/api/client-proxy/meta-ads/${encodeURIComponent(pixelId)}/overview?${q}&limit=50`)
       if (res.ok) setData(await res.json())
     } catch (_) {}
     setLoading(false)
@@ -293,7 +292,7 @@ export default function MetaAdsPage() {
 
   const loadAdProducts = useCallback(async (q: string) => {
     try {
-      const res  = await fetch(`${API_URL}/journey/${pixelId}/by-ad?${q}&top_products=5&limit=20`)
+      const res  = await fetch(`/api/client-proxy/journey/${encodeURIComponent(pixelId)}/by-ad?${q}&top_products=5&limit=20`)
       if (res.ok) setAdData((await res.json()).ads || [])
     } catch (_) {}
   }, [pixelId])
@@ -308,7 +307,7 @@ export default function MetaAdsPage() {
   async function handleSync() {
     setSyncing(true); setSyncMsg(null)
     try {
-      const res = await fetch(`${API_URL}/journey/${pixelId}/sync-meta-attribution?days=7`, { method: 'POST' })
+      const res = await fetch(`/api/client-proxy/journey/${encodeURIComponent(pixelId)}/sync-meta-attribution?days=7`, { method: 'POST' })
       const d = await res.json()
       setSyncMsg(res.ok ? `${d.synced || 0} registros sincronizados` : 'Erro ao sincronizar')
       if (res.ok) { const q = periodToQuery(period, from, to); load(q); loadAdProducts(q) }

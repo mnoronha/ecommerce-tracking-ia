@@ -296,7 +296,7 @@ export function ActionCenterView({ clientId }: { clientId?: string }) {
         },
         body: JSON.stringify({
           version: report.version,
-          recipient_email: 'contato@norolabs.com.br',
+          client_id: report.client_id,
         }),
       })
       const body = await res.json().catch(() => ({}))
