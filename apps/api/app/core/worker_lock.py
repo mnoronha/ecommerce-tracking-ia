@@ -34,22 +34,14 @@ def lock_name_to_key(name: str) -> int:
 
 
 def _default_pg_connect(dsn: str) -> Any:
-    """Connect to PostgreSQL using psycopg (v3) or psycopg2 if installed."""
-    try:
-        import psycopg  # type: ignore[import-not-found]
-        return psycopg.connect(dsn, autocommit=True)
-    except ImportError:
-        pass
-    try:
-        import psycopg2  # type: ignore[import-not-found]
-        conn = psycopg2.connect(dsn)
-        conn.autocommit = True
-        return conn
-    except ImportError as exc:
-        raise RuntimeError(
-            "PostgreSQL driver (psycopg or psycopg2) is not installed; "
-            "install psycopg[binary] to enable pg_try_advisory_lock"
-        ) from exc
+    """Connect to PostgreSQL with keepalives + connect_timeout (Supabase Pooler-safe)."""
+    from ..database import create_worker_pg_connection
+    return create_worker_pg_connection(
+        dsn,
+        autocommit=True,
+        application_name="noro-agency-worker-lock",
+        connect_timeout=10,
+    )
 
 
 class PostgresAdvisoryLock:

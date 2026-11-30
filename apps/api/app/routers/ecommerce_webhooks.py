@@ -37,40 +37,97 @@ _SECRET_CACHE: dict = {}
 _SECRET_TTL_S = 300
 
 
-def _get_client_secret(client_id: str, platform: str) -> str:
-    """Webhook secret for the client, cached 5 min (only successful DB reads)."""
+def _get_client_secrets(client_id: str, platform: str) -> list[str]:
+    """Candidate webhook secrets for the client, cached 5 min (only successful DB reads).
+
+    For Shopify, checks (in priority order, deduplicated):
+      1. `clients.shopify_webhook_secret` (manual Admin webhook signing secret)
+      2. `clients.shopify_app_client_secret` (Shopify Custom App API webhook signing secret)
+      3. `settings.SHOPIFY_WEBHOOK_SECRET` / `settings.DEFAULT_WEBHOOK_SECRET` (env fallback)
+    """
     key = (client_id, platform)
     hit = _SECRET_CACHE.get(key)
     if hit and time.monotonic() - hit[1] < _SECRET_TTL_S:
-        return hit[0]
-    secret = _fetch_client_secret(client_id, platform)
-    if secret is not None:
-        _SECRET_CACHE[key] = (secret, time.monotonic())
-        return secret
-    return settings.DEFAULT_WEBHOOK_SECRET
+        cached = hit[0]
+        return list(cached) if isinstance(cached, (list, tuple)) else ([cached] if cached else [])
+
+    secrets = _fetch_client_secrets(client_id, platform)
+    if secrets:
+        _SECRET_CACHE[key] = (tuple(secrets), time.monotonic())
+        return secrets
+
+    fallbacks: list[str] = []
+    if platform == "shopify":
+        env_shopify = (getattr(settings, "SHOPIFY_WEBHOOK_SECRET", "") or "").strip()
+        if env_shopify:
+            fallbacks.append(env_shopify)
+    default_sec = (settings.DEFAULT_WEBHOOK_SECRET or "").strip()
+    if default_sec and default_sec not in fallbacks:
+        fallbacks.append(default_sec)
+    return fallbacks
+
+
+def _get_client_secret(client_id: str, platform: str) -> str:
+    """Primary webhook secret for the client (backwards-compatible helper)."""
+    secrets = _get_client_secrets(client_id, platform)
+    return secrets[0] if secrets else settings.DEFAULT_WEBHOOK_SECRET
+
+
+def _fetch_client_secrets(client_id: str, platform: str) -> list[str]:
+    columns_map = {
+        "shopify":     ("shopify_webhook_secret", "shopify_app_client_secret"),
+        "woocommerce": ("woo_webhook_secret",),
+    }
+    cols = columns_map.get(platform)
+    if not cols:
+        return [settings.DEFAULT_WEBHOOK_SECRET] if settings.DEFAULT_WEBHOOK_SECRET else []
+
+    select_expr = ", ".join(cols)
+    row_data: Optional[dict] = None
+    try:
+        sb = get_supabase()
+        # Lookup by pixel_id first, then fall back to canonical client_id slug
+        for lookup_col in ("pixel_id", "client_id"):
+            result = (
+                sb.table("clients")
+                .select(select_expr)
+                .eq(lookup_col, client_id)
+                .eq("is_active", True)
+                .maybe_single()
+                .execute()
+            )
+            if result and result.data:
+                row_data = result.data
+                break
+    except Exception as exc:
+        logger.warning("Could not fetch client secret for %s/%s: %s", platform, client_id, exc)
+        return []
+
+    candidates: list[str] = []
+    if row_data:
+        for col in cols:
+            raw_val = row_data.get(col)
+            if not raw_val:
+                continue
+            decrypted = (crypto.decrypt_secret(raw_val) or "").strip()
+            if decrypted and decrypted not in candidates:
+                candidates.append(decrypted)
+
+    # Append env fallbacks after per-store DB secrets so rotation/migration never drops events
+    if platform == "shopify":
+        env_shopify = (getattr(settings, "SHOPIFY_WEBHOOK_SECRET", "") or "").strip()
+        if env_shopify and env_shopify not in candidates:
+            candidates.append(env_shopify)
+    default_sec = (settings.DEFAULT_WEBHOOK_SECRET or "").strip()
+    if default_sec and default_sec not in candidates:
+        candidates.append(default_sec)
+
+    return candidates
 
 
 def _fetch_client_secret(client_id: str, platform: str) -> Optional[str]:
-    secret_column = {
-        "shopify":     "shopify_webhook_secret",
-        "woocommerce": "woo_webhook_secret",
-    }.get(platform)
-    if not secret_column:
-        return settings.DEFAULT_WEBHOOK_SECRET
-    try:
-        result = (
-            get_supabase().table("clients")
-            .select(secret_column)
-            .eq("pixel_id", client_id)
-            .eq("is_active", True)
-            .maybe_single()
-            .execute()
-        )
-        if result.data and result.data.get(secret_column):
-            return crypto.decrypt_secret(result.data[secret_column])
-    except Exception as exc:
-        logger.warning("Could not fetch client secret for %s/%s: %s", platform, client_id, exc)
-    return None
+    secrets = _fetch_client_secrets(client_id, platform)
+    return secrets[0] if secrets else None
 
 
 def _store_event(event_dict: dict) -> None:
@@ -834,20 +891,41 @@ class _RunNow:
 
 
 def _verify_webhook(platform: str, client_id: str, raw_body: bytes, payload_dict: dict, headers: dict):
-    secret = _get_client_secret(client_id, platform)
+    secrets = _get_client_secrets(client_id, platform)
+    adapter = ADAPTERS[platform]
 
-    try:
-        event = ADAPTERS[platform].process(
-            payload=raw_body,
-            payload_dict=payload_dict,
-            headers=headers,
-            client_id=client_id,
-            secret=secret,
+    if not secrets:
+        logger.warning(
+            "Signature validation failed for %s/%s: no webhook secret configured (topic=%s)",
+            platform,
+            client_id,
+            headers.get("x-shopify-topic") or headers.get("X-Shopify-Topic") or "unknown",
         )
-    except SignatureError as exc:
-        logger.warning("Signature validation failed for %s/%s: %s", platform, client_id, exc)
-        raise HTTPException(status_code=401, detail=str(exc))
-    return event
+        raise HTTPException(status_code=401, detail="Invalid webhook signature")
+
+    last_exc: Optional[SignatureError] = None
+    for secret in secrets:
+        try:
+            return adapter.process(
+                payload=raw_body,
+                payload_dict=payload_dict,
+                headers=headers,
+                client_id=client_id,
+                secret=secret,
+            )
+        except SignatureError as exc:
+            last_exc = exc
+            continue
+
+    logger.warning(
+        "Signature validation failed for %s/%s (topic=%s, candidates_checked=%d): %s",
+        platform,
+        client_id,
+        headers.get("x-shopify-topic") or headers.get("X-Shopify-Topic") or "unknown",
+        len(secrets),
+        last_exc,
+    )
+    raise HTTPException(status_code=401, detail=str(last_exc or "Invalid webhook signature"))
 
 
 def _handle_event_safe(platform: str, client_id: str, event, headers: dict) -> None:

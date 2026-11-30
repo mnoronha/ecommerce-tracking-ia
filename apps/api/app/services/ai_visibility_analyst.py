@@ -351,10 +351,11 @@ def run_visibility_analysis(client_id: str, import_id: Optional[str] = None) -> 
     summary_text = ""
 
     try:
+        from ..core.model_router import select_model
         client = anthropic.Anthropic(api_key=settings.ANTHROPIC_API_KEY)
         prompt = _build_analysis_prompt(client_id, vis, perf)
         msg = client.messages.create(
-            model=settings.ANTHROPIC_MODEL,
+            model=select_model("ai_visibility_summary"),
             max_tokens=1500,
             messages=[{"role": "user", "content": prompt}],
         )

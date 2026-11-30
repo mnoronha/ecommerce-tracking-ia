@@ -54,3 +54,59 @@ def _cache_clear() -> None:
 
 # Backwards compatibility with code/tests that used the old lru_cache API.
 get_supabase.cache_clear = _cache_clear  # type: ignore[attr-defined]
+
+
+# ── Lean PostgreSQL Pool / Connection Settings (Supabase Pooler-safe) ─────────
+
+def get_worker_pool_config() -> dict:
+    """Return lean SQLAlchemy / psycopg pool parameters calibrated for Supabase Pooler.
+
+    Keeps `pool_size` and `max_overflow` intentionally small (defaults 2 + 2) so
+    the dedicated `noro-agency-worker` process never saturates Supavisor session
+    or transaction pooler slots, and enables `pool_pre_ping` + `pool_recycle` to
+    drop stale TCP connections gracefully.
+    """
+    pool_size = max(1, min(int(getattr(settings, "DB_POOL_SIZE", 2) or 2), 10))
+    max_overflow = max(0, min(int(getattr(settings, "DB_MAX_OVERFLOW", 2) or 2), 10))
+    pool_timeout = max(5, int(getattr(settings, "DB_POOL_TIMEOUT", 15) or 15))
+    pool_recycle = max(60, int(getattr(settings, "DB_POOL_RECYCLE", 300) or 300))
+    return {
+        "pool_size": pool_size,
+        "max_overflow": max_overflow,
+        "pool_timeout": pool_timeout,
+        "pool_recycle": pool_recycle,
+        "pool_pre_ping": True,
+    }
+
+
+def create_worker_pg_connection(
+    dsn: str,
+    *,
+    autocommit: bool = True,
+    application_name: str = "noro-agency-worker",
+    connect_timeout: int = 10,
+):
+    """Open a lean, keepalive-hardened direct PostgreSQL connection (psycopg v3 / psycopg2)."""
+    kw = {
+        "connect_timeout": connect_timeout,
+        "keepalives": 1,
+        "keepalives_idle": 30,
+        "keepalives_interval": 10,
+        "keepalives_count": 5,
+        "application_name": application_name,
+    }
+    try:
+        import psycopg  # type: ignore[import-not-found]
+        return psycopg.connect(dsn, autocommit=autocommit, **kw)
+    except ImportError:
+        pass
+    try:
+        import psycopg2  # type: ignore[import-not-found]
+        conn = psycopg2.connect(dsn, **kw)
+        conn.autocommit = autocommit
+        return conn
+    except ImportError as exc:
+        raise RuntimeError(
+            "PostgreSQL driver (psycopg or psycopg2) is not installed; "
+            "install psycopg[binary] to enable direct PostgreSQL connections"
+        ) from exc

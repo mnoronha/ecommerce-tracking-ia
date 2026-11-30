@@ -35,8 +35,15 @@ class Settings(BaseSettings):
     PLATFORM_URL: str = "https://track.noroia.com.br"
 
     # ── Webhook secrets ───────────────────────────────────────────────────
-    # Fallback secret used when no per-client secret is found in the database.
+    # Fallback secrets used when no per-client secret matches in the database.
     DEFAULT_WEBHOOK_SECRET: str = ""
+    SHOPIFY_WEBHOOK_SECRET: str = ""
+
+    # ── PostgreSQL / Worker Connection Pool (Supabase Pooler-safe defaults) ──
+    DB_POOL_SIZE: int = 2
+    DB_MAX_OVERFLOW: int = 2
+    DB_POOL_TIMEOUT: int = 15
+    DB_POOL_RECYCLE: int = 300
 
     # ── Agency OS / Hermes ingest ─────────────────────────────────────────────
     # Bearer token that Hermes uses to POST report contracts to this backend.
@@ -56,6 +63,8 @@ class Settings(BaseSettings):
     # ── Anthropic ────────────────────────────────────────────────────────
     ANTHROPIC_API_KEY: str = ""
     ANTHROPIC_MODEL: str = "claude-sonnet-4-6"
+    # Lightweight / cost-optimized model for daily alert triage, insights and simple classifications
+    ANTHROPIC_MODEL_FAST: str = "claude-haiku-4-5-20251001"
 
     # ── Fireflies.ai ─────────────────────────────────────────────────────
     FIREFLIES_API_KEY: str = ""

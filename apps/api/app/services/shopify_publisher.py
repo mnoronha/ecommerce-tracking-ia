@@ -161,9 +161,10 @@ def _generate_seo_fields(title: str, body_md: str) -> tuple[str, str]:
     if settings.ANTHROPIC_API_KEY:
         try:
             import anthropic
+            from ..core.model_router import select_model
             client = anthropic.Anthropic(api_key=settings.ANTHROPIC_API_KEY)
             resp = client.messages.create(
-                model=settings.ANTHROPIC_MODEL,
+                model=select_model("seo_meta"),
                 max_tokens=80,
                 messages=[{
                     "role": "user",

@@ -151,6 +151,16 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
     scheduler.add_job(health_monitor.run_daily_health_check_safe, "cron", hour=12, minute=30, id="daily_health_monitor")
     scheduler.add_job(finance_alerts.run_daily_finance_alerts, "cron", hour=12, minute=0, id="finance_alerts_daily")
     scheduler.add_job(retention.run_retention, "cron", hour=6, minute=0, id="event_retention")
+    scheduler.add_job(
+        retention.run_weekly_tracking_events_retention,
+        "cron",
+        day_of_week="sun",
+        hour=4,
+        minute=0,
+        id="tracking_events_retention_weekly",
+        max_instances=1,
+        misfire_grace_time=7200,
+    )
     scheduler.add_job(crypto.encrypt_existing_credentials, "cron", hour=7, minute=0, id="credentials_encrypt")
     scheduler.add_job(run_core_pipeline_all_clients, "cron", hour=7, minute=15, id="core_pipeline_daily")
 

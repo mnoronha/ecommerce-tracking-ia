@@ -189,25 +189,47 @@ def _parse_next_link(link_header: str) -> Optional[str]:
     return None
 
 
+_RECONCILE_LOOKBACK_DAYS = 7
+
+
+def _topic_for_shopify_order(order: dict) -> str:
+    """Choose the canonical Shopify topic that preserves lifecycle semantics on upsert."""
+    fin = (order.get("financial_status") or "").strip().lower()
+    if order.get("cancelled_at") or fin in ("voided", "refunded"):
+        return "orders/cancelled"
+    if fin in ("paid", "partially_refunded"):
+        return "orders/paid"
+    return "orders/updated"
+
+
 def sync_client(
     client: dict,
     since: Optional[datetime] = None,
     *,
     full_backfill: bool = False,
+    reconcile_days: int = _RECONCILE_LOOKBACK_DAYS,
 ) -> dict:
     """
-    Pull paid orders from Shopify Admin API and upsert them into orders table.
+    Pull orders (all financial & lifecycle statuses) from Shopify Admin API and
+    reconcile them continuously into `orders` and `public.refunds`.
 
-    Args:
-        client:        Decrypted client row from the clients table.
-        since:         If provided, only fetch orders updated after this datetime.
-                       If None, uses shopify_last_sync_at or 7 days ago.
-        full_backfill: If True, ignores since and fetches all time (use only manually).
+    Guarantees Business Truth integrity even if a real-time webhook fails:
+      - Rolling 7-day reconciliation window (`reconcile_days=7` by default on hourly runs)
+      - Updates `order_source_name` (separating POS/offline from digital sales)
+      - Updates `paid_at`, `cancelled_at`, and `financial_status` (paid/partially_refunded/refunded/voided)
+      - Syncs inline `refunds[]` idempotently into `public.refunds`
+      - Dispatches GA4 server-side purchase ONLY for online, paid, non-cancelled orders
 
     Returns:
-        {"imported": int, "errors": int, "since": str}
+        {"imported": int, "cancelled_updated": int, "refunds_synced": int, "errors": int, "since": str}
     """
-    domain = (client.get("shopify_domain") or "").strip().rstrip("/")
+    domain = (
+        (client.get("shopify_domain") or client.get("shopify_store_domain") or "")
+        .strip()
+        .replace("https://", "")
+        .replace("http://", "")
+        .rstrip("/")
+    )
     token  = client.get("shopify_access_token") or ""
     client_uuid = client["id"]
 
@@ -217,36 +239,42 @@ def sync_client(
 
     if not domain or not token:
         logger.warning("shopify_sync: client %s has no domain/token — skipping", client_uuid)
-        return {"imported": 0, "errors": 0, "skipped": True}
+        return {"imported": 0, "cancelled_updated": 0, "refunds_synced": 0, "errors": 0, "skipped": True}
 
-    # Determine time window
+    # Determine time window: on scheduled hourly runs, always look back at least
+    # `reconcile_days` (default 7 days) so cancellations, refunds, and source_name
+    # updates are healed continuously even if a webhook failed.
+    now_utc = datetime.now(timezone.utc)
     if full_backfill:
         since_dt = None
     elif since:
         since_dt = since
     else:
+        rolling_floor = now_utc - timedelta(days=max(1, int(reconcile_days)))
+        since_dt = rolling_floor
         raw = client.get("shopify_last_sync_at")
         if raw:
             try:
-                since_dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
-                # 5-min overlap to avoid gap on clock skew
-                since_dt = since_dt - timedelta(minutes=5)
+                last_dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00")) - timedelta(minutes=5)
+                if last_dt < rolling_floor:
+                    since_dt = last_dt
             except Exception:
-                since_dt = datetime.now(timezone.utc) - timedelta(days=7)
-        else:
-            since_dt = datetime.now(timezone.utc) - timedelta(days=7)
+                since_dt = rolling_floor
 
-    adapter     = ShopifyAdapter()
-    imported    = 0
-    errors      = 0
+    adapter           = ShopifyAdapter()
+    imported          = 0
+    cancelled_updated = 0
+    refunds_synced    = 0
+    errors            = 0
     next_url: Optional[str] = (
         f"https://{domain}/admin/api/{_SHOPIFY_API_VERSION}/orders.json"
     )
+    # Fetch ALL statuses (paid, partially_refunded, refunded, voided, cancelled, pending)
+    # so cancellations and refunds are never missed by the hourly reconciliation pass.
     params: Optional[dict] = {
-        "financial_status": "paid",
-        "status":           "any",
-        "limit":            _PAGE_SIZE,
-        "fields":           _ORDER_FIELDS,
+        "status": "any",
+        "limit":  _PAGE_SIZE,
+        "fields": _ORDER_FIELDS,
     }
     if since_dt:
         params["updated_at_min"] = since_dt.isoformat()
@@ -278,21 +306,39 @@ def sync_client(
             orders = resp.json().get("orders", [])
             for order in orders:
                 try:
+                    topic = _topic_for_shopify_order(order)
+                    fin = (order.get("financial_status") or "").strip().lower()
+                    src = (order.get("source_name") or "").strip().lower()
+                    is_cancelled = bool(order.get("cancelled_at")) or fin in ("voided", "refunded")
+                    raw_refunds = order.get("refunds") or []
+
                     event = adapter.normalize(
                         payload=order,
                         client_id=client_uuid,
-                        headers={"x-shopify-topic": "orders/paid"},
+                        headers={"x-shopify-topic": topic},
                     )
+                    # write_order persists order_source_name, paid_at, cancelled_at,
+                    # financial_status AND syncs inline refunds[] idempotently.
                     order_uuid = writer.write_order(client_uuid, None, event)
                     imported += 1
 
-                    # Noro Tracking v4.3 — same order↔visit reconciliation as the
-                    # webhook path, so orders whose webhook was lost still get a
-                    # tracking_order_matches row (shadow mode; never raises).
-                    tracking_reconciliation.record_from_webhook(client_uuid, event, order_uuid)
+                    if is_cancelled:
+                        cancelled_updated += 1
+                    if isinstance(raw_refunds, list) and raw_refunds:
+                        refunds_synced += len(raw_refunds)
 
-                    # GA4 server-side purchase — captures PIX orders missed client-side
-                    if ga4_mid and ga4_secret:
+                    # Noro Tracking v4.3 — order↔visit reconciliation (shadow mode; never raises).
+                    if not is_cancelled and src not in _OFFLINE_SOURCE_NAMES:
+                        tracking_reconciliation.record_from_webhook(client_uuid, event, order_uuid)
+
+                    # GA4 server-side purchase — ONLY for online, paid, non-cancelled orders.
+                    if (
+                        ga4_mid
+                        and ga4_secret
+                        and fin == "paid"
+                        and not order.get("cancelled_at")
+                        and src not in _OFFLINE_SOURCE_NAMES
+                    ):
                         _dispatch_ga4_purchase(order, event, ga4_mid, ga4_secret)
 
                 except Exception as exc:
@@ -318,14 +364,16 @@ def sync_client(
             logger.warning("shopify_sync: failed to update last_sync_at: %s", exc)
 
     logger.info(
-        "shopify_sync: client %s — imported=%d errors=%d since=%s",
-        client_uuid, imported, errors,
+        "shopify_sync: client %s — imported=%d cancelled=%d refunds=%d errors=%d since=%s",
+        client_uuid, imported, cancelled_updated, refunds_synced, errors,
         since_dt.isoformat() if since_dt else "all-time",
     )
     return {
-        "imported": imported,
-        "errors":   errors,
-        "since":    since_dt.isoformat() if since_dt else "all-time",
+        "imported":          imported,
+        "cancelled_updated": cancelled_updated,
+        "refunds_synced":    refunds_synced,
+        "errors":            errors,
+        "since":             since_dt.isoformat() if since_dt else "all-time",
     }
 
 
@@ -336,7 +384,7 @@ def run_hourly_for_all_clients() -> None:
         rows = (
             sb.table("clients")
             .select(
-                "id, shopify_domain, shopify_access_token, "
+                "id, shopify_domain, shopify_store_domain, shopify_access_token, "
                 "shopify_last_sync_at, shopify_sync_enabled, "
                 "meta_pixel_id, meta_access_token, "
                 "ga4_measurement_id, ga4_api_secret"
