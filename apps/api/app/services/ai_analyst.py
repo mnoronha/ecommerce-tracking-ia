@@ -20,6 +20,7 @@ from typing import Optional
 import anthropic
 
 from ..config import settings
+from ..core.model_router import select_model
 from ..database import get_supabase
 
 logger = logging.getLogger(__name__)
@@ -271,7 +272,7 @@ Analise os dados acima e gere insights estratégicos incluindo:
 5. Ações prioritárias para os próximos 7 dias"""
 
     message = client.messages.create(
-        model=settings.ANTHROPIC_MODEL,
+        model=select_model("strategic_diagnosis"),
         max_tokens=4096,
         messages=[{"role": "user", "content": prompt}],
         system=_SYSTEM_PROMPT,
@@ -391,7 +392,7 @@ Analise os dados e gere insights diários focando em:
 3. Padrão relevante para agir hoje"""
 
     message = client.messages.create(
-        model="claude-haiku-4-5-20251001",
+        model=select_model("daily_insights"),
         max_tokens=1500,
         messages=[{"role": "user", "content": prompt}],
         system=_DAILY_SYSTEM_PROMPT,

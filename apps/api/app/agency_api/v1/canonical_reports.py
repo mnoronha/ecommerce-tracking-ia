@@ -329,6 +329,19 @@ def list_pending_analysis_requests(
    .execute()).data or []
  except Exception as exc:
   raise HTTPException(503,f'database error:{str(exc)[:80]}')
+ # Deduplication by artifact_hash: collect hashes already COMPLETED so Hermes never reprocesses them.
+ completed_hashes:set[str]=set()
+ try:
+  done_rows=(sb.table('core_canonical_report_records')
+   .select('document')
+   .like('entity_key','analysis-request:%')
+   .contains('document',{'status':'COMPLETED'})
+   .limit(500)
+   .execute()).data or []
+  for dr in done_rows:
+   dh=(dr.get('document') or {}).get('artifact_hash')
+   if dh:completed_hashes.add(str(dh))
+ except Exception:pass
  out=[]
  for row in rows:
   doc=row.get('document') or {}
@@ -336,21 +349,26 @@ def list_pending_analysis_requests(
   if auth.client_ids is not None and doc.get('client_id') not in auth.client_ids:continue
   rid=doc.get('report_id');rver=doc.get('report_version')
   if not rid or rver is None:continue
+  req_hash=doc.get('artifact_hash')
+  if req_hash and str(req_hash) in completed_hashes:continue
   # SUPERSEDED filter: skip if v(N+1) already exists (analysis was processed or draft superseded).
   next_key=f'report:{rid}:v{rver+1}'
   try:
    next_exists=sb.table('core_canonical_report_records').select('entity_key').eq('entity_key',next_key).limit(1).execute().data
    if next_exists:continue
   except Exception:pass
-  # BLOCKED_BY_DATA filter: skip if the base report version has data_label=BLOCKED (no snapshot).
+  # BLOCKED_BY_DATA + base artifact_hash dedup filter
   base_key=f'report:{rid}:v{rver}'
   try:
    base_rows=sb.table('core_canonical_report_records').select('document').eq('entity_key',base_key).limit(1).execute().data or []
    if base_rows:
-    qs=(base_rows[0].get('document') or {}).get('quality_scores') or {}
+    base_doc=base_rows[0].get('document') or {}
+    qs=base_doc.get('quality_scores') or {}
     if qs.get('data_label')=='BLOCKED':continue
+    base_hash=base_doc.get('artifact_hash')
+    if base_hash and str(base_hash) in completed_hashes:continue
   except Exception:pass
-  out.append({'analysis_request_id':doc.get('analysis_request_id'),'report_id':rid,'client_id':doc.get('client_id'),'report_type':doc.get('report_type'),'report_version':rver,'period_start':doc.get('period_start'),'period_end':doc.get('period_end'),'created_at':doc.get('requested_at')})
+  out.append({'analysis_request_id':doc.get('analysis_request_id'),'report_id':rid,'client_id':doc.get('client_id'),'report_type':doc.get('report_type'),'report_version':rver,'artifact_hash':req_hash,'source_snapshot_id':doc.get('source_snapshot_id') or (doc.get('context_manifest') or {}).get('source_snapshot_id'),'recommended_model_tier':doc.get('recommended_model_tier','strategic'),'period_start':doc.get('period_start'),'period_end':doc.get('period_end'),'created_at':doc.get('requested_at')})
  return out
 
 @router.post('/{report_id}/analysis',tags=['canonical-reports'],summary='Hermes analysis callback — posts structured analysis for a WAITING report')

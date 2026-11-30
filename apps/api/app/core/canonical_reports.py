@@ -170,10 +170,22 @@ class Reports:
   return self.mutate('delivery:'+delivery_id,reset)
  def dispatch(self,*args,**kwargs):raise ReportError('NO_DELIVERY_TRANSPORT_INSTALLED')
  def write_analysis_request(self,analysis_request_id,document):
-  """Store a Hermes handoff contract in CAS. Idempotent — returns existing if same id.
+  """Store a Hermes handoff contract in CAS. Idempotent — returns existing if same id
+  or if a COMPLETED analysis request already exists for the exact same artifact_hash
+  (token cost deduplication: never re-enqueue or re-invoke Hermes for an unchanged artifact).
   When a new PENDING request is written, triggers an async non-blocking Core -> Hermes
   webhook (PRD §3 & §16) while keeping the 10-min polling loop intact as fallback."""
   key=f'analysis-request:{analysis_request_id}'
+  # 1. Exact artifact_hash / snapshot deduplication before creating a new PENDING handoff
+  target_hash=(document or {}).get('artifact_hash') or ''
+  target_snap=(document or {}).get('source_snapshot_id') or (document or {}).get('context_manifest',{}).get('source_snapshot_id') or ''
+  if target_hash and hasattr(self.store,'find_completed_analysis_by_hash'):
+   try:
+    completed=self.store.find_completed_analysis_by_hash(target_hash,source_snapshot_id=target_snap or None,client_id=(document or {}).get('client_id'))
+    if completed:
+     return{**deepcopy(completed),'deduplicated_by_hash':True}
+   except Exception:
+    pass
   created_new=[False]
   def create(old):
    if old:return old
@@ -249,3 +261,15 @@ class CoreStore:
  def cas(self,key,revision,document):
   value=self.db.rpc('canonical_report_cas',{'p_key':key,'p_revision':revision,'p_document':document}).execute().data
   return value is True
+ def find_completed_analysis_by_hash(self,artifact_hash,*,source_snapshot_id=None,client_id=None):
+  """Return an existing COMPLETED analysis-request document matching artifact_hash (and optional client_id)."""
+  if not artifact_hash:return None
+  q=(self.db.table('core_canonical_report_records')
+   .select('document')
+   .like('entity_key','analysis-request:%')
+   .contains('document',{'status':'COMPLETED','artifact_hash':artifact_hash}))
+  if client_id:
+   q=q.contains('document',{'client_id':client_id})
+  rows=q.limit(1).execute().data or []
+  if rows:return deepcopy(rows[0].get('document'))
+  return None

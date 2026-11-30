@@ -523,6 +523,15 @@ def sync_order_refunds(
                     pass
                 ref_currency = tx.get("currency") or ref_currency
         if amount <= 0:
+            # Fallback for non-gateway / store-credit refunds where transactions[] is empty
+            for li in (ref.get("refund_line_items") or []):
+                if not isinstance(li, dict):
+                    continue
+                try:
+                    amount += float(li.get("subtotal") or 0) + float(li.get("total_tax") or 0)
+                except (ValueError, TypeError):
+                    pass
+        if amount <= 0:
             continue
         cumulative_refund += amount
         if rid and rid in existing_ids:
