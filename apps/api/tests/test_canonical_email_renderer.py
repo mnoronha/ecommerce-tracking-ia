@@ -15,6 +15,8 @@ import copy
 import datetime as dt
 
 from app.core.canonical_email_renderer import (
+    _actions_section,
+    _clean,
     _should_show_provisional_badge,
     render_monthly_email,
     render_weekly_email,
@@ -306,3 +308,251 @@ def test_renderer_never_mutates_artifact_or_invalidates_artifact_hash():
 
     assert doc == snapshot_before
     assert verify_artifact_hash(doc) is True
+
+
+def test_enutri_monthly_meta_not_contracted_computes_spend_mer_and_hides_empty_meta_tables():
+    artifact = {
+        "report_id": "rep-enutri-m",
+        "client_id": "enutri",
+        "report_type": "monthly",
+        "version": 2,
+        "status": "READY_FOR_REVIEW",
+        "period_start": "2026-11-01",
+        "period_end": "2026-11-30",
+        "quality_scores": {"data_quality": 80, "data_label": "GOOD"},
+        "source_state": [
+            {"source_system": "business", "source_state": "READY"},
+            {"source_system": "meta_ads", "source_state": "NOT_CONTRACTED"},
+            {"source_system": "google_ads", "source_state": "READY"},
+            {"source_system": "total_spend", "source_state": "NOT_CONTRACTED"},
+            {"source_system": "mer", "source_state": "NOT_CONTRACTED"},
+            {"source_system": "ga4", "source_state": "READY"},
+        ],
+        "content": {
+            "client_id": "enutri",
+            "analysis_period": {"start": "2026-11-01", "end": "2026-11-30"},
+            "facts": [
+                {"metric_key": "revenue_business", "value": 331356.52, "target": 410000, "value_status": "OK"},
+                {"metric_key": "orders_count", "value": 866, "value_status": "OK"},
+                {"metric_key": "google_spend", "value": 24536.89, "value_status": "OK"},
+                {"metric_key": "google_purchase_conversions", "value": 543.44, "value_status": "OK"},
+                {"metric_key": "google_purchase_conversion_value", "value": 184953.05, "value_status": "OK"},
+                {"metric_key": "google_roas_ecommerce", "value": 7.5378, "value_status": "OK"},
+                {"metric_key": "google_cpa_ecommerce", "value": 45.15, "value_status": "OK"},
+                {"metric_key": "google_conversions", "value": 650.44, "value_status": "OK"},
+            ],
+            "campaign_performance": {
+                "google": {
+                    "platform": "google",
+                    "source_state": "READY",
+                    "data_validation": "PASS",
+                    "rows": [
+                        {
+                            "campaign_id": "g1",
+                            "campaign_name": "Shopping TOP Produtos",
+                            "status": "ENABLED",
+                            "campaign_type": "SHOPPING",
+                            "spend": 9200.0,
+                            "purchase_conversions": 210.0,
+                            "purchase_value": 75000.0,
+                            "ecommerce_roas": 8.15,
+                            "ecommerce_cpa": 43.81,
+                        }
+                    ],
+                }
+            },
+            "analysis_layer": {"status": "ANALYSIS_COMPLETE"},
+        },
+        "cta_authorized": False,
+    }
+    html, _ = render_monthly_email(artifact)
+
+    # Spend & MER computed from contracted Google Ads spend
+    assert "R$&nbsp;24.536,89" in html
+    assert "13,50x" in html  # 331356.52 / 24536.89 = 13.5044x
+    # Meta section shows clean NOT_CONTRACTED card without empty table or campaign gap notice
+    assert "N&#227;o contratado neste per&#237;odo." in html
+    assert "META ADS &#8212; CAMPANHAS" not in html
+    assert "Granularidade de campanha n&#227;o dispon&#237;vel neste per&#237;odo." not in html
+
+
+def test_enutri_weekly_meta_not_contracted_computes_spend_and_mer():
+    artifact = {
+        "report_id": "rep-enutri-w",
+        "client_id": "enutri",
+        "report_type": "weekly",
+        "version": 2,
+        "status": "READY_FOR_REVIEW",
+        "period_start": "2026-11-23",
+        "period_end": "2026-11-29",
+        "quality_scores": {"data_quality": 80, "data_label": "GOOD"},
+        "source_state": [
+            {"source_system": "business", "source_state": "READY"},
+            {"source_system": "meta_ads", "source_state": "NOT_CONTRACTED"},
+            {"source_system": "google_ads", "source_state": "READY"},
+        ],
+        "content": {
+            "client_id": "enutri",
+            "analysis_period": {"start": "2026-11-23", "end": "2026-11-29"},
+            "facts": [
+                {"metric_key": "revenue_business", "value": 4337.30, "value_status": "OK"},
+                {"metric_key": "orders_count", "value": 12, "value_status": "OK"},
+                {"metric_key": "google_spend", "value": 779.38, "value_status": "OK"},
+                {"metric_key": "google_purchase_conversions", "value": 8.0, "value_status": "OK"},
+                {"metric_key": "google_purchase_conversion_value", "value": 2551.65, "value_status": "OK"},
+                {"metric_key": "google_roas_ecommerce", "value": 3.2739, "value_status": "OK"},
+                {"metric_key": "google_cpa_ecommerce", "value": 97.42, "value_status": "OK"},
+            ],
+            "analysis_layer": {"status": "ANALYSIS_COMPLETE"},
+        },
+        "cta_authorized": False,
+    }
+    html, _ = render_weekly_email(artifact)
+
+    assert "R$&nbsp;779,38" in html
+    assert "5,57x" in html  # 4337.30 / 779.38 = 5.565x
+
+
+def test_dipua_monthly_ga4_fallback_populates_hero_kpis_and_target_block():
+    artifact = {
+        "report_id": "rep-dipua-m",
+        "client_id": "dipua",
+        "report_type": "monthly",
+        "version": 2,
+        "status": "READY_FOR_REVIEW",
+        "period_start": "2026-11-01",
+        "period_end": "2026-11-30",
+        "quality_scores": {"data_quality": 96, "data_label": "COMPLETE"},
+        "source_state": [
+            {"source_system": "business", "source_state": "NOT_CONTRACTED"},
+            {"source_system": "mer", "source_state": "NOT_CONTRACTED"},
+            {"source_system": "ga4", "source_state": "READY"},
+            {"source_system": "meta_ads", "source_state": "READY"},
+            {"source_system": "google_ads", "source_state": "READY"},
+            {"source_system": "total_spend", "source_state": "READY"},
+        ],
+        "client_targets": {"revenue_business": {"period": "monthly", "target": 550000, "currency": "BRL"}},
+        "content": {
+            "client_id": "dipua",
+            "analysis_period": {"start": "2026-11-01", "end": "2026-11-30"},
+            "facts": [
+                {"metric_key": "meta_spend", "value": 50153.29, "value_status": "OK"},
+                {"metric_key": "meta_conversions", "value": 1367, "value_status": "OK"},
+                {"metric_key": "meta_conversion_value", "value": 464855.09, "value_status": "OK"},
+                {"metric_key": "roas_meta", "value": 9.2687, "value_status": "OK"},
+                {"metric_key": "cpa_meta", "value": 36.69, "value_status": "OK"},
+                {"metric_key": "google_spend", "value": 27557.58, "value_status": "OK"},
+                {"metric_key": "google_purchase_conversions", "value": 983.59, "value_status": "OK"},
+                {"metric_key": "google_purchase_conversion_value", "value": 372072.54, "value_status": "OK"},
+                {"metric_key": "google_roas_ecommerce", "value": 13.5016, "value_status": "OK"},
+                {"metric_key": "google_cpa_ecommerce", "value": 28.02, "value_status": "OK"},
+                {"metric_key": "google_conversions", "value": 983.59, "value_status": "OK"},
+                {"metric_key": "total_spend", "value": 77710.87, "value_status": "OK"},
+                {"metric_key": "ga4_sessions", "value": 119812, "value_status": "OK"},
+                {"metric_key": "ga4_purchases", "value": 2189, "value_status": "OK"},
+                {"metric_key": "ga4_revenue", "value": 745469.50, "value_status": "OK"},
+            ],
+            "analysis_layer": {"status": "ANALYSIS_COMPLETE"},
+        },
+        "cta_authorized": False,
+    }
+    html, _ = render_monthly_email(artifact)
+
+    # Hero populated from GA4
+    assert "R$&nbsp;745.469,50" in html
+    assert "2.189 compras (GA4)" in html
+    # KPIs populated: PEDIDOS=2.189, MER=9,59x, TICKET MEDIO=R$ 340,55
+    assert "2.189" in html
+    assert "9,59x" in html
+    assert "R$&nbsp;340,55" in html
+    # Target block populated: R$ 550.000,00 -> 136% da meta
+    assert "META DO M&#202;S" in html
+    assert "136% da meta" in html
+    assert "R$&nbsp;550.000,00" in html
+
+
+def test_actions_section_wraps_string_observed_changes_without_char_iteration():
+    html = _actions_section({
+        "status": "PARTIAL",
+        "agency_actions": "UNKNOWN",
+        "observed_platform_changes": "O Core registrou mudanças de orçamento, status e entrega durante novembro.",
+    })
+    assert "&#183; O Core registrou mudanças de orçamento, status e entrega durante novembro." in html
+    assert "&#183; O</div>" not in html
+    assert "&#183; C</div>" not in html
+
+
+def test_clean_removes_internal_tokens_and_fixes_orphan_connectors():
+    assert _clean("A receita foi R$ 599.768,42 frente à meta; ambos PROVISIONAL.") == (
+        "A receita foi R$ 599.768,42 frente à meta; ambos observados."
+    )
+    assert _clean("Meta e Google ficaram ambos OBSERVED_ONLY.") == (
+        "Meta e Google ficaram ambos observados."
+    )
+    assert _clean("Sessões, compras e receita, todos PROVISIONAL, com status NOT_VERIFIED.") == (
+        "Sessões, compras e receita, todos observados, com status não verificado."
+    )
+    assert _clean("A leitura permanece PROVISIONAL e sem resultado de negócio canônico.") == (
+        "A leitura permanece sem resultado de negócio."
+    )
+    assert " ." not in _clean("Resultado de negócio canônico .")
+
+
+def test_weekly_scheduler_queries_exact_period_start_and_period_end():
+    from app.core.canonical_weekly_scheduler import _build_artifact, _fetch_prev_week_snapshot
+
+    class _QueryCapture:
+        def __init__(self):
+            self.calls: list[dict] = []
+            self._cur: dict = {}
+
+        def table(self, name: str):
+            self._cur = {"table": name, "eq": {}}
+            return self
+
+        def select(self, *_a, **_kw):
+            return self
+
+        def eq(self, col: str, val: str):
+            self._cur["eq"][col] = val
+            return self
+
+        def order(self, *_a, **_kw):
+            return self
+
+        def limit(self, *_a, **_kw):
+            return self
+
+        def execute(self):
+            self.calls.append(dict(self._cur))
+            if self._cur["table"] == "core_metric_snapshots":
+                # Only return a snapshot when BOTH period_start and period_end match the 7d window
+                eq = self._cur["eq"]
+                if eq.get("period_start") == "2026-11-23" and eq.get("period_end") == "2026-11-29":
+                    return type("R", (), {"data": [{
+                        "id": "snap-7d",
+                        "metrics": [{"metric_key": "google_spend", "value": 6401.29, "value_status": "OK", "unit": "BRL"}],
+                        "health": {"google_ads": "READY", "meta_ads": "NOT_CONTRACTED"},
+                    }]})()
+                if eq.get("period_start") == "2026-11-16" and eq.get("period_end") == "2026-11-22":
+                    return type("R", (), {"data": [{
+                        "metrics": [{"metric_key": "google_spend", "value": 6259.93, "value_status": "OK", "unit": "BRL"}],
+                        "health": {"google_ads": "READY"},
+                    }]})()
+            return type("R", (), {"data": []})()
+
+    sb = _QueryCapture()
+    art = _build_artifact("enutri", dt.date(2026, 11, 23), dt.date(2026, 11, 29), sb)
+    snap_calls = [c for c in sb.calls if c["table"] == "core_metric_snapshots"]
+    assert any(
+        c["eq"].get("period_start") == "2026-11-23" and c["eq"].get("period_end") == "2026-11-29"
+        for c in snap_calls
+    )
+    facts_by_key = {f["metric_key"]: f["value"] for f in art["content"]["facts"]}
+    assert facts_by_key["google_spend"] == 6401.29
+
+    sb2 = _QueryCapture()
+    prev = _fetch_prev_week_snapshot(sb2, "enutri", dt.date(2026, 11, 23))
+    assert prev is not None
+    assert sb2.calls[0]["eq"]["period_start"] == "2026-11-16"
+    assert sb2.calls[0]["eq"]["period_end"] == "2026-11-22"

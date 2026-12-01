@@ -141,6 +141,52 @@ def build_canonical_subject(report: dict, *, test_mode: bool = False) -> str:
     return f"{INTERNAL_TEST_SUBJECT_PREFIX} {base}" if test_mode else base
 
 
+def _load_client_targets_best_effort(client_id: str | None) -> dict:
+    """Read-only lookup of client target_truth for monthly target rendering (e.g. VNDA/GA4 fallback).
+    Never mutates the stored artifact, skips during isolated unit tests, and never raises."""
+    import os
+    if not client_id or os.getenv("PYTEST_CURRENT_TEST"):
+        return {}
+    try:
+        from ..database import get_supabase
+        res = (
+            get_supabase()
+            .table("core_client_truth")
+            .select("target_truth")
+            .eq("client_id", client_id)
+            .order("valid_from", desc=True)
+            .limit(1)
+            .execute()
+        )
+        if res and res.data and isinstance(res.data[0].get("target_truth"), dict):
+            return res.data[0]["target_truth"]
+    except Exception:
+        pass
+    return {}
+
+
+def _needs_client_target_lookup(report: dict, content: dict, facts: list) -> bool:
+    """Only query core_client_truth for monthly reports that lack an embedded target AND
+    have no revenue_business fact (e.g. VNDA / GA4_FALLBACK clients like Dipua)."""
+    if report.get("report_type") == "weekly":
+        return False
+    if report.get("client_targets"):
+        return False
+    has_embedded_target = any(
+        isinstance(f, dict)
+        and f.get("metric_key") in ("revenue_business", "ga4_revenue")
+        and f.get("target") is not None
+        for f in facts
+    )
+    if has_embedded_target:
+        return False
+    has_business_rev = any(
+        isinstance(f, dict) and f.get("metric_key") == "revenue_business" and f.get("value") is not None
+        for f in facts
+    )
+    return not has_business_rev
+
+
 def render_canonical_report_email(
     report: dict,
     *,
@@ -155,6 +201,17 @@ def render_canonical_report_email(
     try:
         from .canonical_email_renderer import render_weekly_email, render_monthly_email
 
+        content = report.get("content") or {}
+        facts = content.get("facts") or []
+        client_targets = (
+            report.get("client_targets")
+            or (
+                _load_client_targets_best_effort(report.get("client_id"))
+                if _needs_client_target_lookup(report, content, facts)
+                else {}
+            )
+        )
+
         artifact = {
             "report_id":      report.get("report_id"),
             "client_id":      report.get("client_id"),
@@ -163,8 +220,10 @@ def render_canonical_report_email(
             "report_type":    report.get("report_type"),
             "version":        report.get("version"),
             "status":         report.get("status"),
-            "content":        report.get("content") or {},
+            "source_state":   report.get("source_state") or [],
+            "content":        content,
             "quality_scores": report.get("quality_scores") or {},
+            "client_targets": client_targets,
             "cta_authorized": bool(cta_authorized),
         }
         if report.get("report_type") == "weekly":
