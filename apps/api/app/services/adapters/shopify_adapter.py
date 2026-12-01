@@ -474,6 +474,7 @@ class ShopifyAdapter(BaseAdapter):
                     else None
                 ),
                 "cancelled_at":      payload.get("cancelled_at"),
+                "total_outstanding": payload.get("total_outstanding"),
                 "is_test_order":     bool(payload.get("test")),
                 "refunds":           payload.get("refunds") if isinstance(payload.get("refunds"), list) else [],
                 "refund_id":         str(payload.get("id")) if event_type == EventType.ORDER_REFUNDED else None,

@@ -474,12 +474,42 @@ def _normalize_source_name(raw: Any) -> Optional[str]:
     return s or None
 
 
+def _parse_outstanding(raw: Any) -> Optional[float]:
+    """Parse Shopify `total_outstanding` balance into float (None when absent/invalid)."""
+    if raw is None or raw == "":
+        return None
+    try:
+        return float(raw)
+    except (ValueError, TypeError):
+        return None
+
+
+def _blocks_partial_refund_promotion(
+    source_financial_status: Optional[str],
+    total_outstanding: Optional[float],
+) -> bool:
+    """Return True when an order must NOT be promoted to `partially_refunded`.
+
+    Shopify orders with `financial_status == 'partially_paid'` or open balance
+    (`total_outstanding > 0`) are not fully settled sales and must stay excluded
+    from net-revenue `ELIGIBLE_FINANCIAL_STATUSES = {'paid', 'partially_refunded'}`.
+    """
+    if (source_financial_status or "").strip().lower() == "partially_paid":
+        return True
+    if total_outstanding is not None and total_outstanding > 0:
+        return True
+    return False
+
+
 def sync_order_refunds(
     client_uuid: str,
     order_uuid: str,
     original_total: float,
     currency: str,
     raw_refunds: list[dict],
+    *,
+    source_financial_status: Optional[str] = None,
+    total_outstanding: Optional[float] = None,
 ) -> int:
     """
     Idempotently persist Shopify order `refunds[]` entries into `public.refunds`.
@@ -555,15 +585,20 @@ def sync_order_refunds(
             logger.warning("sync_order_refunds: insert failed order=%s refund=%s: %s", order_uuid, rid, exc)
 
     if cumulative_refund > 0:
-        new_fin = (
-            "refunded"
-            if (original_total > 0 and cumulative_refund >= original_total - 0.01)
-            else "partially_refunded"
-        )
-        try:
-            sb.table("orders").update({"financial_status": new_fin}).eq("id", order_uuid).execute()
-        except Exception as exc:
-            logger.debug("sync_order_refunds: status update failed for %s: %s", order_uuid, exc)
+        is_full_refund = original_total > 0 and cumulative_refund >= original_total - 0.01
+        if is_full_refund:
+            new_fin: Optional[str] = "refunded"
+        elif _blocks_partial_refund_promotion(source_financial_status, total_outstanding):
+            # Never promote a partially_paid order (or one with open balance) into
+            # `partially_refunded` — keep it excluded from net-revenue Business Truth.
+            new_fin = None
+        else:
+            new_fin = "partially_refunded"
+        if new_fin is not None:
+            try:
+                sb.table("orders").update({"financial_status": new_fin}).eq("id", order_uuid).execute()
+            except Exception as exc:
+                logger.debug("sync_order_refunds: status update failed for %s: %s", order_uuid, exc)
 
     return inserted
 
@@ -748,6 +783,11 @@ def write_order(
 
     incoming_status = (order.status or "").strip().lower() or None
     existing_status_norm = (existing_status or "").strip().lower() or None
+    incoming_outstanding = _parse_outstanding(
+        meta.get("total_outstanding")
+        if meta.get("total_outstanding") is not None
+        else (event.raw_payload or {}).get("total_outstanding")
+    )
     incoming_cancelled_at = (
         meta.get("cancelled_at")
         or (event.raw_payload or {}).get("cancelled_at")
@@ -761,6 +801,10 @@ def write_order(
         )
     elif existing_status_norm in _CANCELLED_OR_REVERSED_STATUSES:
         effective_status = existing_status_norm
+    elif incoming_status == "partially_paid":
+        # Shopify explicitly reports an open balance (`partially_paid`) — never keep
+        # a stale `paid` or `partially_refunded` status that would inflate net revenue.
+        effective_status = "partially_paid"
     elif existing_status_norm in _PAID_OR_PARTIAL_STATUSES and incoming_status not in (
         _PAID_OR_PARTIAL_STATUSES | _CANCELLED_OR_REVERSED_STATUSES
     ):
@@ -863,6 +907,8 @@ def write_order(
                         float(order.total or 0),
                         order.currency or "BRL",
                         raw_refunds,
+                        source_financial_status=effective_status,
+                        total_outstanding=incoming_outstanding,
                     )
                 except Exception as exc_ref:
                     logger.warning("sync_order_refunds failed for order %s: %s", order_uuid, exc_ref)
@@ -1159,12 +1205,22 @@ def write_refund(
             .execute()
         )
         total_refunded = sum(float(r.get("amount") or 0) for r in (all_refs.data or [])) or refund_amount
-        new_status = (
-            "refunded"
-            if (original_total > 0 and total_refunded >= original_total - 0.01)
-            else "partially_refunded"
+        existing_fin = (order.get("financial_status") or "").strip().lower() or None
+        raw_meta = event.metadata or {}
+        incoming_outstanding = _parse_outstanding(
+            raw_meta.get("total_outstanding")
+            if raw_meta.get("total_outstanding") is not None
+            else (event.raw_payload or {}).get("total_outstanding")
         )
-        sb.table("orders").update({"financial_status": new_status}).eq("id", order_uuid).execute()
+        is_full_refund = original_total > 0 and total_refunded >= original_total - 0.01
+        if is_full_refund:
+            new_status: Optional[str] = "refunded"
+        elif _blocks_partial_refund_promotion(existing_fin, incoming_outstanding):
+            new_status = None
+        else:
+            new_status = "partially_refunded"
+        if new_status is not None:
+            sb.table("orders").update({"financial_status": new_status}).eq("id", order_uuid).execute()
     except Exception as exc:
         logger.debug("write_refund: status update failed for %s: %s", order_uuid, exc)
 
