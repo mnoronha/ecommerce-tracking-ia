@@ -93,8 +93,8 @@ def _classify(row: dict) -> Optional[tuple[str, str, dict]]:
     Return (change_type, impact, extra) or None if noise.
     impact: 'high' | 'medium' | 'low'
     """
-    # MANUAL source: pass through using change_type as the classifier key.
-    if row.get("source") == "MANUAL":
+    # MANUAL / HUMAN source: pass through using change_type as the classifier key.
+    if row.get("source") in ("MANUAL", "HUMAN"):
         ct = row.get("change_type") or "OTHER"
         impact = _MANUAL_CHANGE_TYPE_IMPACT.get(ct, "low")
         extra: dict = {}

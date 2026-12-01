@@ -384,6 +384,7 @@ def _build_artifact(client_id: str, period_start: date, period_end: date, sb, ve
         "channels":                 channels,
         "business_truth":           business_truth,
         "change_summary":           change_summary,
+        "manual_media_changes":     context.get("manual_changes") or [],
         "hermes_weekly_brief":      hermes_brief,
         "anomalies_detected":       anomalies,
         "analysis_layer":           analysis_layer,

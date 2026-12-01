@@ -219,8 +219,8 @@ def load_manual_changes(
     period_end: date,
 ) -> list[dict]:
     """
-    Load manually-recorded change log entries (source=HUMAN) for the period.
-    Uses client_slug (TEXT) because core_change_log.client_id is the pixel/slug, not UUID.
+    Load manually-recorded media change log entries (source IN ('MANUAL', 'HUMAN')) for the period.
+    Uses client_slug (TEXT) because core_change_log.client_id is the canonical client slug.
     """
     start_iso = datetime(
         period_start.year, period_start.month, period_start.day,
@@ -240,7 +240,7 @@ def load_manual_changes(
                 "source, confidence"
             )
             .eq("client_id", client_slug)
-            .eq("source", "HUMAN")
+            .in_("source", ["MANUAL", "HUMAN"])
             .gte("occurred_at", start_iso)
             .lte("occurred_at", end_iso)
             .order("occurred_at", desc=True)
@@ -266,6 +266,7 @@ def load_manual_changes(
             "after_state":         r.get("after_state"),
             "reason":              r.get("reason"),
             "reported_by":         r.get("reported_by"),
+            "source":              r.get("source"),
             "confidence":          r.get("confidence"),
         }
         for r in rows
