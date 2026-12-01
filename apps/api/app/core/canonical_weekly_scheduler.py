@@ -130,13 +130,15 @@ def _build_change_summary(sb, client_id: str, period_start: date, period_end: da
 
 
 def _fetch_prev_week_snapshot(sb, client_id: str, period_start: date) -> Optional[dict]:
-    """Fetch the previous week's snapshot (period_end = period_start - 1 day)."""
-    prev_end = period_start - timedelta(days=1)
+    """Fetch the previous week's 7-day snapshot ([period_start - 7d, period_start - 1d])."""
+    prev_start = period_start - timedelta(days=7)
+    prev_end   = period_start - timedelta(days=1)
     try:
         res = (
             sb.table("core_metric_snapshots")
             .select("metrics, health")
             .eq("client_id", client_id)
+            .eq("period_start", prev_start.isoformat())
             .eq("period_end", prev_end.isoformat())
             .order("computed_at", desc=True)
             .limit(1)
@@ -227,6 +229,7 @@ def _build_artifact(client_id: str, period_start: date, period_end: date, sb, ve
             sb.table("core_metric_snapshots")
             .select("metrics, health, id")
             .eq("client_id", client_id)
+            .eq("period_start", period_start.isoformat())
             .eq("period_end", period_end.isoformat())
             .order("computed_at", desc=True)
             .limit(1)

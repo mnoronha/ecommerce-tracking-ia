@@ -6,6 +6,7 @@ Email-safe: inline styles only, no JavaScript, Gmail + Outlook compatible.
 from __future__ import annotations
 from typing import Optional
 import logging
+import re
 
 log = logging.getLogger(__name__)
 
@@ -96,6 +97,15 @@ _TEXT_REPLACEMENTS = [
     ("Business Truth", "dados de negócio"),
     ("business truth", "dados de negócio"),
     ("dados PROVISIONAL", "dados disponíveis"),
+    ("OBSERVED_ONLY", ""),
+    ("NOT_VERIFIED", "não verificado"),
+    ("UNVERIFIED", "não verificado"),
+    ("NOT_AVAILABLE", "indisponível"),
+    ("estão NOT_APPLICABLE", "não se aplicam"),
+    ("está NOT_APPLICABLE", "não se aplica"),
+    ("NOT_APPLICABLE", "não aplicável"),
+    ("está PARTIAL", "está parcial"),
+    ("está MISSING", "está ausente"),
     ("PROVISIONAL", ""),
     ("UNKNOWN", "não verificado"),
     (
@@ -120,13 +130,139 @@ _TEXT_REPLACEMENTS = [
     ("  ", " "),
 ]
 
+_ORPHAN_CLEANUP_RULES: list[tuple[re.Pattern[str], str]] = [
+    # Fix orphaned pronouns when a trailing token (PROVISIONAL / OBSERVED_ONLY) was removed:
+    # "ambos ." -> "ambos observados.", "todos ," -> "todos observados,"
+    (re.compile(r"\b(ambos)\s*(?=[.,;:])", re.IGNORECASE), r"\1 observados"),
+    (re.compile(r"\b(ambas)\s*(?=[.,;:])", re.IGNORECASE), r"\1 observadas"),
+    (re.compile(r"\b(todos)\s*(?=[.,;:])", re.IGNORECASE), r"\1 observados"),
+    (re.compile(r"\b(todas)\s*(?=[.,;:])", re.IGNORECASE), r"\1 observadas"),
+    # Fix orphaned conjunction after verb when adjective token was stripped:
+    # "A leitura permanece e sem..." -> "A leitura permanece sem..."
+    (
+        re.compile(
+            r"\b(permanece|permanecem|segue|seguem|continua|continuam)\s+e\s+(?=(?:sem|com|em|fora|indispon))",
+            re.IGNORECASE,
+        ),
+        r"\1 ",
+    ),
+    (re.compile(r"\b(permanece|permanecem)\s*(?=[.,;:])", re.IGNORECASE), r"\1 em observação"),
+    # Normalize spaces left before punctuation and collapse duplicate spaces
+    (re.compile(r"\s+([.,;:!?])"), r"\1"),
+    (re.compile(r"[ \t]{2,}"), " "),
+]
+
 
 def _clean(text: str) -> str:
     if not text:
         return text
     for old, new in _TEXT_REPLACEMENTS:
         text = text.replace(old, new)
+    for pattern, repl in _ORPHAN_CLEANUP_RULES:
+        text = pattern.sub(repl, text)
     return text.strip()
+
+
+# ── Source-state, spend/MER, GA4 fallback & target helpers ─────────────────────
+
+def _source_state_map(artifact: dict, content: dict) -> dict[str, str]:
+    """Build {source_system: source_state} from artifact.source_state / content.observations."""
+    entries = (
+        artifact.get("source_state")
+        or content.get("source_state")
+        or content.get("observations")
+        or []
+    )
+    out: dict[str, str] = {}
+    if isinstance(entries, list):
+        for s in entries:
+            if isinstance(s, dict) and s.get("source_system") and s.get("source_state"):
+                out[str(s["source_system"])] = str(s["source_state"]).upper()
+    return out
+
+
+def _is_channel_not_contracted(ss_map: dict[str, str], source_key: str) -> bool:
+    return ss_map.get(source_key) == "NOT_CONTRACTED"
+
+
+def _is_ga4_revenue_fallback(
+    artifact: dict,
+    content: dict,
+    facts: dict,
+    ss_map: dict[str, str],
+) -> bool:
+    """True when Shopify/Business Truth is NOT_CONTRACTED (e.g. VNDA) and GA4 is READY."""
+    if facts.get("revenue_business") is not None:
+        return False
+    if facts.get("ga4_revenue") is None:
+        return False
+    rev_src = (
+        artifact.get("revenue_source")
+        or content.get("revenue_source")
+        or ""
+    ).upper()
+    if rev_src == "GA4_FALLBACK":
+        return True
+    return ss_map.get("business") == "NOT_CONTRACTED" and ss_map.get("ga4") == "READY"
+
+
+def _resolve_spend_and_mer(
+    revenue: Optional[float],
+    spend: Optional[float],
+    mer: Optional[float],
+    meta_spend: Optional[float],
+    goog_spend: Optional[float],
+    ss_map: dict[str, str],
+) -> tuple[Optional[float], Optional[float]]:
+    """Compute effective total spend from contracted/available channels and MER = rev / spend."""
+    eff_spend = spend
+    if eff_spend is None:
+        parts: list[float] = []
+        if meta_spend is not None and not _is_channel_not_contracted(ss_map, "meta_ads"):
+            parts.append(meta_spend)
+        if goog_spend is not None and not _is_channel_not_contracted(ss_map, "google_ads"):
+            parts.append(goog_spend)
+        if parts:
+            eff_spend = sum(parts)
+    eff_mer = mer
+    if eff_mer is None and revenue is not None and revenue > 0 and eff_spend is not None and eff_spend > 0:
+        eff_mer = revenue / eff_spend
+    return eff_spend, eff_mer
+
+
+def _resolve_revenue_target(
+    facts_list: list[dict],
+    artifact: dict,
+    content: dict,
+) -> Optional[float]:
+    """Find monthly revenue target from facts, context_manifest/content targets, or artifact.client_targets."""
+    for key in ("revenue_business", "ga4_revenue"):
+        f = next((x for x in facts_list if x.get("metric_key") == key and x.get("target") is not None), None)
+        if f is not None:
+            try:
+                val = float(f["target"])
+                if val > 0:
+                    return val
+            except (TypeError, ValueError):
+                pass
+    for container in (
+        content.get("targets"),
+        (content.get("context_manifest") or {}).get("targets"),
+        artifact.get("client_targets"),
+    ):
+        if not isinstance(container, dict):
+            continue
+        for key in ("revenue_business", "ga4_revenue"):
+            entry = container.get(key)
+            raw_t = entry.get("target") if isinstance(entry, dict) else entry
+            if raw_t is not None:
+                try:
+                    val = float(raw_t)
+                    if val > 0:
+                        return val
+                except (TypeError, ValueError):
+                    pass
+    return None
 
 
 # ── KPI validation ────────────────────────────────────────────────────────────
@@ -357,7 +493,8 @@ def _hero(revenue: Optional[float], orders: int, revenue_wow: Optional[float],
 # ── Section: Hero (monthly) ───────────────────────────────────────────────────
 
 def _hero_monthly(revenue: Optional[float], orders: int, revenue_mom: Optional[float],
-                  provisional: bool = False) -> str:
+                  provisional: bool = False,
+                  is_ga4_fallback: bool = False) -> str:
     wow_color = _delta_color(revenue_mom)
     wow_txt   = _pct(revenue_mom)
     prov      = _provisional_badge() if provisional else ""
@@ -372,7 +509,10 @@ def _hero_monthly(revenue: Optional[float], orders: int, revenue_mom: Optional[f
             f'</td></tr></table></td>'
         )
     rev_display = _brl(revenue) if revenue is not None else f'<span style="color:{_C["text_3"]};font-size:20px;">Dados indisponíveis</span>'
-    orders_display = f'{_num(orders)} pedidos' if orders else '— pedidos'
+    if is_ga4_fallback:
+        orders_display = f'{_num(orders)} compras (GA4)' if orders else '— compras (GA4)'
+    else:
+        orders_display = f'{_num(orders)} pedidos' if orders else '— pedidos'
     return f"""<tr>
   <td bgcolor="{_C['card']}" style="background-color:{_C['card']};padding:28px 28px 24px;border-bottom:1px solid {_C['sep']};">
     <table width="100%" cellpadding="0" cellspacing="0" border="0">
@@ -512,10 +652,12 @@ def _kpis_row_monthly(orders: int, orders_mom: Optional[float],
                       spend: Optional[float], spend_mom: Optional[float],
                       mer: Optional[float], mer_mom: Optional[float],
                       avg_ticket: Optional[float],
-                      avg_ticket_mom: Optional[float] = None) -> str:
+                      avg_ticket_mom: Optional[float] = None,
+                      mer_scope_note: Optional[str] = None) -> str:
     return _kpis_row(orders, orders_mom, spend, spend_mom, mer, mer_mom, avg_ticket,
                      avg_ticket_wow=avg_ticket_mom,
-                     section_label="KPIs DO M&#202;S")
+                     section_label="KPIs DO M&#202;S",
+                     mer_scope_note=mer_scope_note or "Receita &divide; investimento total em m&iacute;dia")
 
 
 # ── Section: Mini bar charts ──────────────────────────────────────────────────
@@ -1084,23 +1226,36 @@ def _month_pacing_row(facts_with_targets: list[dict],
 </tr>"""
 
 
-def _monthly_target_block(facts_list: list[dict]) -> str:
+def _monthly_target_block(
+    facts_list: list[dict],
+    *,
+    revenue_override: Optional[float] = None,
+    target_override: Optional[float] = None,
+    is_ga4_fallback: bool = False,
+) -> str:
     rev_fact = next(
         (f for f in facts_list
-         if f.get("metric_key") == "revenue_business" and f.get("target") is not None),
+         if f.get("metric_key") in ("revenue_business", "ga4_revenue") and f.get("target") is not None),
         None,
     )
-    if rev_fact is None:
+    if rev_fact is not None:
+        revenue = rev_fact.get("value")
+        target  = rev_fact.get("target")
+    else:
+        revenue = revenue_override
+        target  = target_override
+    if revenue is None or not target:
         return ""
-    revenue = rev_fact.get("value") or 0
-    target  = rev_fact.get("target") or 0
-    if target == 0:
+    revenue = float(revenue)
+    target  = float(target)
+    if target <= 0:
         return ""
     realized_pct = revenue / target * 100
     achieved     = revenue >= target
     status_color = _C["positive"] if achieved else _C["negative"]
     status_txt   = "META SUPERADA" if realized_pct > 101 else ("META ATINGIDA" if achieved else "ABAIXO DA META")
     bar_pct      = min(int(realized_pct), 100)
+    source_tag   = " (GA4)" if is_ga4_fallback else ""
     return f"""<tr>
   <td bgcolor="{_C['card']}" style="background-color:{_C['card']};padding:20px 28px;border-bottom:1px solid {_C['sep']};">
     {_section_label("META DO M&#202;S")}
@@ -1109,7 +1264,7 @@ def _monthly_target_block(facts_list: list[dict]) -> str:
         <td width="50%" class="col-50 col-50-first" valign="top" style="padding-right:8px;">
           <table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
             <td bgcolor="{_C['card_hi']}" style="background-color:{_C['card_hi']};border-radius:8px;border:1px solid {_C['border']};padding:14px 16px;">
-              <div style="font-size:9px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:{_C['text_3']};font-family:Arial,Helvetica,sans-serif;margin-bottom:8px;">REALIZADO</div>
+              <div style="font-size:9px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:{_C['text_3']};font-family:Arial,Helvetica,sans-serif;margin-bottom:8px;">REALIZADO{source_tag}</div>
               <div style="font-size:18px;font-weight:700;color:{_C['text_1']};font-family:Arial,Helvetica,sans-serif;">{_brl(revenue)}</div>
               <div style="font-size:11px;color:{_C['text_2']};margin-top:4px;font-family:Arial,Helvetica,sans-serif;">{realized_pct:.0f}% da meta</div>
               <table width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:10px;">
@@ -1329,6 +1484,20 @@ def _canal_visao_mensal(
         </table>
       </td></tr>
     </table>
+  </td>
+</tr>"""
+
+
+def _canal_not_contracted_monthly(
+    channel_name: str,
+    channel_color: str,
+    section_title: str,
+) -> str:
+    """Compact monthly section card when a channel is NOT_CONTRACTED (mirrors weekly card)."""
+    return f"""<tr>
+  <td bgcolor="{_C['card']}" style="background-color:{_C['card']};padding:24px 28px;border-bottom:1px solid {_C['sep']};">
+    {_section_label(section_title)}
+    {_not_contracted_card(channel_name, channel_color)}
   </td>
 </tr>"""
 
@@ -1620,16 +1789,30 @@ def _diagnostico_mensal_v2(diagnosis: list) -> str:
 
 def _actions_section(actions: dict) -> str:
     """Show executed actions and observed platform changes when available."""
-    if not actions:
+    if not actions or not isinstance(actions, dict):
         return ""
     state    = actions.get("state") or ""
-    executed = actions.get("executed_actions") or []
-    # observed_platform_changes can be a list or a {meta, google} dict
-    _obs_raw = actions.get("observed_platform_changes") or []
-    if isinstance(_obs_raw, dict):
-        observed = [v for v in _obs_raw.values() if v]
+    _exec_raw = actions.get("executed_actions")
+    if isinstance(_exec_raw, str):
+        executed = [{"description": _exec_raw}] if _exec_raw.strip() and _exec_raw.strip().upper() != "UNKNOWN" else []
+    elif isinstance(_exec_raw, dict):
+        executed = [v for v in _exec_raw.values() if v]
+    elif isinstance(_exec_raw, (list, tuple)):
+        executed = [v for v in _exec_raw if v]
     else:
-        observed = list(_obs_raw)
+        executed = []
+
+    # observed_platform_changes can be a str, a list, or a {meta, google} dict.
+    # Always wrap a single str in [val] so Python never iterates character-by-character.
+    _obs_raw = actions.get("observed_platform_changes")
+    if isinstance(_obs_raw, str):
+        observed = [_obs_raw] if _obs_raw.strip() and _obs_raw.strip().upper() != "UNKNOWN" else []
+    elif isinstance(_obs_raw, dict):
+        observed = [v for v in _obs_raw.values() if v and str(v).strip().upper() != "UNKNOWN"]
+    elif isinstance(_obs_raw, (list, tuple)):
+        observed = [v for v in _obs_raw if v and str(v).strip().upper() != "UNKNOWN"]
+    else:
+        observed = []
 
     if not executed and not observed:
         return ""
@@ -1642,9 +1825,14 @@ def _actions_section(actions: dict) -> str:
             f'color:{_C["positive"]};font-family:Arial,Helvetica,sans-serif;margin-bottom:8px;">A&#199;&#213;ES EXECUTADAS</div>'
         )
         for a in executed[:5]:
-            desc    = _clean(a.get("description", a.get("action_type", "")))
-            channel = a.get("channel", "")
-            outcome = _clean(a.get("outcome", a.get("result", "")))
+            if isinstance(a, str):
+                desc, channel, outcome = _clean(a), "", ""
+            elif isinstance(a, dict):
+                desc    = _clean(a.get("description", a.get("action_type", "")))
+                channel = a.get("channel", "")
+                outcome = _clean(a.get("outcome", a.get("result", "")))
+            else:
+                continue
             channel_badge = (
                 f' <span style="font-size:9px;font-weight:700;color:{_C["meta_blue"] if "meta" in channel.lower() else _C["goog_green"]};'
                 f'font-family:Arial,Helvetica,sans-serif;text-transform:uppercase;">{channel}</span>'
@@ -1668,6 +1856,8 @@ def _actions_section(actions: dict) -> str:
         )
         for obs_item in observed[:5]:
             desc = _clean(obs_item if isinstance(obs_item, str) else obs_item.get("description", ""))
+            if not desc:
+                continue
             items_html += (
                 f'<div style="font-size:12px;color:{_C["text_2"]};font-family:Arial,Helvetica,sans-serif;'
                 f'padding:5px 0;border-bottom:1px solid {_C["sep"]};">&#183; {desc}</div>'
@@ -1898,12 +2088,16 @@ def render_weekly_email(artifact: dict) -> tuple[str, dict]:
     if not ok:
         log.error("DATA_PRESENTATION_VALIDATION_FAIL: %s", errors)
 
-    revenue    = facts.get("revenue_business")
-    orders_raw = facts.get("orders_count") or 0
+    ss_map = _source_state_map(artifact, content)
+    ga4_fallback = _is_ga4_revenue_fallback(artifact, content, facts, ss_map)
+
+    if ga4_fallback:
+        revenue    = facts.get("ga4_revenue")
+        orders_raw = facts.get("ga4_purchases") or 0
+    else:
+        revenue    = facts.get("revenue_business")
+        orders_raw = facts.get("orders_count") or 0
     orders     = int(round(orders_raw))
-    spend      = facts.get("total_spend")
-    mer        = facts.get("mer")
-    avg_ticket = (revenue / orders) if revenue and orders else None
 
     meta_spend  = facts.get("meta_spend")
     meta_conv   = facts.get("meta_conversions")
@@ -1916,6 +2110,16 @@ def render_weekly_email(artifact: dict) -> tuple[str, dict]:
     goog_roas   = facts.get("google_roas_ecommerce")
     goog_cpa    = facts.get("google_cpa_ecommerce")
 
+    spend, mer = _resolve_spend_and_mer(
+        revenue,
+        facts.get("total_spend"),
+        facts.get("mer"),
+        meta_spend,
+        goog_spend,
+        ss_map,
+    )
+    avg_ticket = (revenue / orders) if revenue and orders else None
+
     # WoW deltas — prefer wow_comparison.deltas, fall back to executive_summary
     wow_src = (
         al.get("wow_comparison", {}).get("deltas")
@@ -1923,8 +2127,8 @@ def render_weekly_email(artifact: dict) -> tuple[str, dict]:
         or {}
     )
     wows = {
-        "revenue":    _wow_pct(wow_src, "revenue_business"),
-        "orders":     _wow_pct(wow_src, "orders_count"),
+        "revenue":    _wow_pct(wow_src, "ga4_revenue" if ga4_fallback else "revenue_business"),
+        "orders":     _wow_pct(wow_src, "ga4_purchases" if ga4_fallback else "orders_count"),
         "spend":      _wow_pct(wow_src, "total_spend"),
         "mer":        _wow_pct(wow_src, "mer"),
         "meta_spend": _wow_pct(wow_src, "meta_spend"),
@@ -1936,6 +2140,11 @@ def render_weekly_email(artifact: dict) -> tuple[str, dict]:
         "goog_roas":  _wow_pct(wow_src, "google_roas_ecommerce"),
         "goog_cpa":   _wow_pct(wow_src, "google_cpa_ecommerce"),
     }
+    if wows["spend"] is None:
+        if meta_spend is None and goog_spend is not None:
+            wows["spend"] = wows["goog_spend"]
+        elif goog_spend is None and meta_spend is not None:
+            wows["spend"] = wows["meta_spend"]
 
     # Previous values for charts and AOV delta
     def _prev(key: str) -> Optional[float]:
@@ -2018,12 +2227,18 @@ def render_monthly_email(artifact: dict) -> tuple[str, dict]:
     if not ok:
         log.error("DATA_PRESENTATION_VALIDATION_FAIL: %s", errors)
 
-    revenue    = facts.get("revenue_business")
-    orders_raw = facts.get("orders_count") or 0
+    ss_map = _source_state_map(artifact, content)
+    ga4_fallback = _is_ga4_revenue_fallback(artifact, content, facts, ss_map)
+    meta_not_contracted = _is_channel_not_contracted(ss_map, "meta_ads")
+    goog_not_contracted = _is_channel_not_contracted(ss_map, "google_ads")
+
+    if ga4_fallback:
+        revenue    = facts.get("ga4_revenue")
+        orders_raw = facts.get("ga4_purchases") or 0
+    else:
+        revenue    = facts.get("revenue_business")
+        orders_raw = facts.get("orders_count") or 0
     orders     = int(round(orders_raw))
-    spend      = facts.get("total_spend")
-    mer        = facts.get("mer")
-    avg_ticket = (revenue / orders) if revenue and orders else None
 
     meta_spend  = facts.get("meta_spend")
     meta_conv   = facts.get("meta_conversions")
@@ -2037,11 +2252,21 @@ def render_monthly_email(artifact: dict) -> tuple[str, dict]:
     goog_cpa    = facts.get("google_cpa_ecommerce")
     goog_total  = facts.get("google_conversions")
 
+    spend, mer = _resolve_spend_and_mer(
+        revenue,
+        facts.get("total_spend"),
+        facts.get("mer"),
+        meta_spend,
+        goog_spend,
+        ss_map,
+    )
+    avg_ticket = (revenue / orders) if revenue and orders else None
+
     # MoM from monthly_comparison
     mc   = al.get("monthly_comparison") or {}
     moms: dict = {
-        "revenue":    _mc_pct(mc, "business",        "revenue_business"),
-        "orders":     _mc_pct(mc, "business",        "orders_count"),
+        "revenue":    _mc_pct(mc, "journey" if ga4_fallback else "business", "ga4_revenue" if ga4_fallback else "revenue_business"),
+        "orders":     _mc_pct(mc, "journey" if ga4_fallback else "business", "ga4_purchases" if ga4_fallback else "orders_count"),
         "spend":      _mc_pct(mc, "aggregate_media", "total_spend"),
         "mer":        _mc_pct(mc, "aggregate_media", "mer"),
         "meta_spend": _mc_pct(mc, "meta",            "spend"),
@@ -2051,6 +2276,11 @@ def render_monthly_email(artifact: dict) -> tuple[str, dict]:
         "goog_roas":  _mc_pct(mc, "google",          "roas_ecommerce"),
         "goog_cpa":   _mc_pct(mc, "google",          "cpa_ecommerce"),
     }
+    if moms["spend"] is None:
+        if meta_spend is None and goog_spend is not None:
+            moms["spend"] = moms["goog_spend"]
+        elif goog_spend is None and meta_spend is not None:
+            moms["spend"] = moms["meta_spend"]
 
     # Previous month context for channel detail tables
     meta_ctx = (al.get("meta_analysis") or {}).get("monthly_context", {}).get("august", {})
@@ -2131,39 +2361,73 @@ def render_monthly_email(artifact: dict) -> tuple[str, dict]:
     actions        = al.get("actions") or {}
     cta_authorized = artifact.get("cta_authorized", False)
 
-    target_html  = _monthly_target_block(facts_list)
+    target_override = _resolve_revenue_target(facts_list, artifact, content)
+    target_html  = _monthly_target_block(
+        facts_list,
+        revenue_override=revenue,
+        target_override=target_override,
+        is_ga4_fallback=ga4_fallback,
+    )
     period_label = _fmt_period_monthly(p_start, p_end)
     client_name  = _fmt_client(client_id)
 
     provisional = _should_show_provisional_badge(artifact, al)
+    mer_note = (
+        "Receita (GA4) &divide; investimento total em m&iacute;dia"
+        if ga4_fallback
+        else "Receita &divide; investimento total em m&iacute;dia"
+    )
+
+    if meta_not_contracted:
+        meta_sections = [
+            _canal_not_contracted_monthly(
+                "Meta Ads", _C["meta_blue"], "META ADS &#8212; VIS&#195;O DO M&#202;S",
+            ),
+        ]
+    else:
+        meta_sections = [
+            _canal_visao_mensal(
+                "Meta Ads", _C["meta_blue"], "META ADS &#8212; VIS&#195;O DO M&#202;S",
+                meta_rows,
+                "* Receita e compras atribu&#237;das pela plataforma; n&#227;o somar &#224; receita Shopify.",
+                cur_month_label=cur_month_label, prev_month_label=prev_month_label,
+            ),
+            meta_campaign_html if meta_camp_avail else _limitation_card_campaigns(
+                "Meta Ads", _C["meta_blue"], "META ADS &#8212; CAMPANHAS",
+            ),
+        ]
+
+    if goog_not_contracted:
+        goog_sections = [
+            _canal_not_contracted_monthly(
+                "Google Ads", _C["goog_green"], "GOOGLE ADS &#8212; VIS&#195;O DO M&#202;S",
+            ),
+        ]
+    else:
+        goog_sections = [
+            _canal_visao_mensal(
+                "Google Ads", _C["goog_green"], "GOOGLE ADS &#8212; VIS&#195;O DO M&#202;S",
+                goog_rows,
+                "* Convers&#245;es totais incluem a&#231;&#245;es al&#233;m de compras; usar KPIs de ecommerce para decis&#245;es.",
+                cur_month_label=cur_month_label, prev_month_label=prev_month_label,
+            ),
+            google_campaign_html if goog_camp_avail else _limitation_card_campaigns(
+                "Google Ads", _C["goog_green"], "GOOGLE ADS &#8212; CAMPANHAS",
+            ),
+        ]
 
     body = "".join([
         _header(client_name, "Performance Mensal", period_label),
-        _hero_monthly(revenue, orders, moms.get("revenue"), provisional=provisional),
+        _hero_monthly(revenue, orders, moms.get("revenue"), provisional=provisional, is_ga4_fallback=ga4_fallback),
         _executive_summary(al, section_label_text="RESUMO DO M&#202;S", provisional=provisional),
         _kpis_row_monthly(orders, moms.get("orders"), spend, moms.get("spend"),
-                          mer, moms.get("mer"), avg_ticket, avg_ticket_mom=avg_ticket_mom),
+                          mer, moms.get("mer"), avg_ticket, avg_ticket_mom=avg_ticket_mom,
+                          mer_scope_note=mer_note),
         target_html,
         _mix_de_canais_table(meta_spend, meta_conv, meta_value, meta_roas, meta_cpa,
                               goog_spend, goog_purch, goog_value, goog_roas, goog_cpa, spend),
-        _canal_visao_mensal(
-            "Meta Ads", _C["meta_blue"], "META ADS &#8212; VIS&#195;O DO M&#202;S",
-            meta_rows,
-            "* Receita e compras atribu&#237;das pela plataforma; n&#227;o somar &#224; receita Shopify.",
-            cur_month_label=cur_month_label, prev_month_label=prev_month_label,
-        ),
-        meta_campaign_html if meta_camp_avail else _limitation_card_campaigns(
-            "Meta Ads", _C["meta_blue"], "META ADS &#8212; CAMPANHAS",
-        ),
-        _canal_visao_mensal(
-            "Google Ads", _C["goog_green"], "GOOGLE ADS &#8212; VIS&#195;O DO M&#202;S",
-            goog_rows,
-            "* Convers&#245;es totais incluem a&#231;&#245;es al&#233;m de compras; usar KPIs de ecommerce para decis&#245;es.",
-            cur_month_label=cur_month_label, prev_month_label=prev_month_label,
-        ),
-        google_campaign_html if goog_camp_avail else _limitation_card_campaigns(
-            "Google Ads", _C["goog_green"], "GOOGLE ADS &#8212; CAMPANHAS",
-        ),
+        *meta_sections,
+        *goog_sections,
         _change_digest_mensal(change_digest),
         _diagnostico_mensal_v2(diag),
         _actions_section(actions),
