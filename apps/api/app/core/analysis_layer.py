@@ -174,7 +174,7 @@ def detect_anomalies(metrics_dict: dict, channels: dict) -> list[dict]:
     return anomalies
 
 
-# ── WoW Comparison ────────────────────────────────────────────────────────────
+# ── WoW / MoM Comparison ──────────────────────────────────────────────────────
 
 _WOW_KEYS = (
     "meta_spend", "meta_conversions", "meta_conversion_value", "roas_meta", "cpa_meta",
@@ -183,11 +183,80 @@ _WOW_KEYS = (
     "total_spend", "revenue_business", "orders_count", "mer",
 )
 
+_DEGRADED_PREV_HEALTH = frozenset({
+    "PARTIAL", "ERROR", "PERMISSION_DENIED", "MISSING", "ACCESS_MISSING", "STALE", "NO_DATA",
+})
 
-def build_wow(current_metrics: dict, prev_snapshot: Optional[dict]) -> dict:
-    """Build WoW/MoM comparison dict. Pure logic, no network."""
+_METRIC_TO_HEALTH_DOMAIN = {
+    "revenue_business": "business",
+    "orders_count": "business",
+    "meta_spend": "meta_ads",
+    "meta_conversions": "meta_ads",
+    "meta_conversion_value": "meta_ads",
+    "roas_meta": "meta_ads",
+    "cpa_meta": "meta_ads",
+    "google_spend": "google_ads",
+    "google_purchase_conversions": "google_ads",
+    "google_purchase_conversion_value": "google_ads",
+    "google_roas_ecommerce": "google_ads",
+    "google_cpa_ecommerce": "google_ads",
+    "total_spend": "total_spend",
+    "mer": "business",
+}
+
+
+def _is_full_calendar_month_span(period_start_raw, period_end_raw) -> tuple[bool, Optional[str]]:
+    """Verify [period_start, period_end] spans day 1 through last calendar day of the same month."""
+    if not period_start_raw or not period_end_raw:
+        return True, None
+    try:
+        from calendar import monthrange
+        from datetime import date as _date
+        ps = _date.fromisoformat(str(period_start_raw)[:10])
+        pe = _date.fromisoformat(str(period_end_raw)[:10])
+    except (TypeError, ValueError):
+        return False, "INVALID_PREVIOUS_PERIOD_DATES"
+    last_day = monthrange(ps.year, ps.month)[1]
+    if ps.day != 1 or pe.year != ps.year or pe.month != ps.month or pe.day != last_day:
+        return False, "PARTIAL_MONTH_SPAN"
+    return True, None
+
+
+def build_wow(
+    current_metrics: dict,
+    prev_snapshot: Optional[dict],
+    *,
+    period_type: str = "weekly",
+) -> dict:
+    """Build WoW/MoM comparison dict. Pure logic, no network.
+
+    For monthly (H8) comparisons, blocks MoM deltas whenever the previous month's
+    snapshot has incomplete day coverage (e.g. partial onboarding window) or does
+    not span a full calendar month — preventing distorted percentage badges.
+    """
     if not prev_snapshot:
         return {"available": False, "note": "Snapshot do período anterior não encontrado"}
+
+    mom_cov = prev_snapshot.get("mom_coverage")
+    if isinstance(mom_cov, dict) and mom_cov.get("complete") is False:
+        return {
+            "available": False,
+            "mom_blocked_reason": mom_cov.get("reason") or "INCOMPLETE_PREVIOUS_PERIOD",
+            "mom_coverage": mom_cov,
+            "note": "Comparativo MoM omitido: mês anterior com cobertura parcial de dias.",
+        }
+
+    if period_type == "monthly":
+        span_ok, span_reason = _is_full_calendar_month_span(
+            prev_snapshot.get("period_start"),
+            prev_snapshot.get("period_end"),
+        )
+        if not span_ok:
+            return {
+                "available": False,
+                "mom_blocked_reason": span_reason or "PARTIAL_MONTH_SPAN",
+                "note": "Comparativo MoM omitido: snapshot do mês anterior não cobre o mês completo.",
+            }
 
     prev_raw = prev_snapshot.get("metrics") or []
     if isinstance(prev_raw, dict):
@@ -197,9 +266,13 @@ def build_wow(current_metrics: dict, prev_snapshot: Optional[dict]) -> dict:
         for m in prev_raw
         if isinstance(m, dict) and "metric_key" in m
     }
+    prev_health = prev_snapshot.get("health") if isinstance(prev_snapshot.get("health"), dict) else {}
 
     deltas: dict = {}
     for k in _WOW_KEYS:
+        domain = _METRIC_TO_HEALTH_DOMAIN.get(k)
+        if domain and str(prev_health.get(domain) or "").upper() in _DEGRADED_PREV_HEALTH:
+            continue
         curr_v = (current_metrics.get(k) or {}).get("value")
         prev_v = (prev_dict.get(k) or {}).get("value")
         if curr_v is not None and prev_v is not None and prev_v != 0:
@@ -211,7 +284,10 @@ def build_wow(current_metrics: dict, prev_snapshot: Optional[dict]) -> dict:
                 "direction":  "up" if delta_pct > 0 else "down",
             }
 
-    return {"available": True, "deltas": deltas}
+    out: dict = {"available": True, "deltas": deltas}
+    if isinstance(mom_cov, dict):
+        out["mom_coverage"] = mom_cov
+    return out
 
 
 # ── Prompt Builder ────────────────────────────────────────────────────────────
@@ -686,7 +762,7 @@ def build_analysis_layer(
         return _fallback("ANALYSIS_DISABLED", ["CANONICAL_ANALYSIS_ENABLED=false"])
 
     anomalies = detect_anomalies(metrics_dict, channels)
-    wow       = build_wow(metrics_dict, prev_snapshot)
+    wow       = build_wow(metrics_dict, prev_snapshot, period_type=period_type)
 
     return {
         "status":               "WAITING_FOR_HERMES_ANALYSIS",

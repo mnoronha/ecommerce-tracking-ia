@@ -2262,25 +2262,40 @@ def render_monthly_email(artifact: dict) -> tuple[str, dict]:
     )
     avg_ticket = (revenue / orders) if revenue and orders else None
 
-    # MoM from monthly_comparison
-    mc   = al.get("monthly_comparison") or {}
-    moms: dict = {
-        "revenue":    _mc_pct(mc, "journey" if ga4_fallback else "business", "ga4_revenue" if ga4_fallback else "revenue_business"),
-        "orders":     _mc_pct(mc, "journey" if ga4_fallback else "business", "ga4_purchases" if ga4_fallback else "orders_count"),
-        "spend":      _mc_pct(mc, "aggregate_media", "total_spend"),
-        "mer":        _mc_pct(mc, "aggregate_media", "mer"),
-        "meta_spend": _mc_pct(mc, "meta",            "spend"),
-        "meta_conv":  _mc_pct(mc, "meta",            "conversions"),
-        "goog_spend": _mc_pct(mc, "google",          "spend"),
-        "goog_purch": _mc_pct(mc, "google",          "purchase_conversions"),
-        "goog_roas":  _mc_pct(mc, "google",          "roas_ecommerce"),
-        "goog_cpa":   _mc_pct(mc, "google",          "cpa_ecommerce"),
-    }
-    if moms["spend"] is None:
-        if meta_spend is None and goog_spend is not None:
-            moms["spend"] = moms["goog_spend"]
-        elif goog_spend is None and meta_spend is not None:
-            moms["spend"] = moms["meta_spend"]
+    # MoM from monthly_comparison — suppressed whenever previous month has incomplete coverage
+    mc       = al.get("monthly_comparison") or {}
+    wow_comp = al.get("wow_comparison") or {}
+    mom_cov  = wow_comp.get("mom_coverage") if isinstance(wow_comp.get("mom_coverage"), dict) else {}
+    mom_blocked = (
+        (wow_comp.get("available") is False and bool(wow_comp.get("mom_blocked_reason")))
+        or (mom_cov.get("complete") is False)
+        or (mc.get("coverage_complete") is False)
+        or (mc.get("available") is False)
+    )
+    if mom_blocked:
+        moms: dict = {
+            "revenue": None, "orders": None, "spend": None, "mer": None,
+            "meta_spend": None, "meta_conv": None,
+            "goog_spend": None, "goog_purch": None, "goog_roas": None, "goog_cpa": None,
+        }
+    else:
+        moms = {
+            "revenue":    _mc_pct(mc, "journey" if ga4_fallback else "business", "ga4_revenue" if ga4_fallback else "revenue_business"),
+            "orders":     _mc_pct(mc, "journey" if ga4_fallback else "business", "ga4_purchases" if ga4_fallback else "orders_count"),
+            "spend":      _mc_pct(mc, "aggregate_media", "total_spend"),
+            "mer":        _mc_pct(mc, "aggregate_media", "mer"),
+            "meta_spend": _mc_pct(mc, "meta",            "spend"),
+            "meta_conv":  _mc_pct(mc, "meta",            "conversions"),
+            "goog_spend": _mc_pct(mc, "google",          "spend"),
+            "goog_purch": _mc_pct(mc, "google",          "purchase_conversions"),
+            "goog_roas":  _mc_pct(mc, "google",          "roas_ecommerce"),
+            "goog_cpa":   _mc_pct(mc, "google",          "cpa_ecommerce"),
+        }
+        if moms["spend"] is None:
+            if meta_spend is None and goog_spend is not None:
+                moms["spend"] = moms["goog_spend"]
+            elif goog_spend is None and meta_spend is not None:
+                moms["spend"] = moms["meta_spend"]
 
     # Previous month context for channel detail tables
     meta_ctx = (al.get("meta_analysis") or {}).get("monthly_context", {}).get("august", {})
@@ -2291,19 +2306,27 @@ def render_monthly_email(artifact: dict) -> tuple[str, dict]:
     if not goog_ctx:
         goog_ctx = (al.get("google_analysis") or {}).get("monthly_context", {}).get("previous", {})
 
-    aug_meta_spend = meta_ctx.get("spend")
-    aug_meta_conv  = meta_ctx.get("conversions")
-    aug_meta_value = meta_ctx.get("conversion_value")
-    aug_meta_roas  = meta_ctx.get("roas")
-    aug_meta_cpa   = meta_ctx.get("cpa")
+    def _wow_prev(key: str) -> Optional[float]:
+        if mom_blocked:
+            return None
+        d = (wow_comp.get("deltas") or {}).get(key)
+        return d.get("previous") if isinstance(d, dict) else None
 
-    aug_goog_spend = goog_ctx.get("spend")
-    aug_goog_purch = goog_ctx.get("purchase_conversions")
-    aug_goog_roas  = goog_ctx.get("roas_ecommerce")
-    aug_goog_cpa   = goog_ctx.get("cpa_ecommerce")
+    aug_meta_spend = meta_ctx.get("spend") if meta_ctx.get("spend") is not None else _wow_prev("meta_spend")
+    aug_meta_conv  = meta_ctx.get("conversions") if meta_ctx.get("conversions") is not None else _wow_prev("meta_conversions")
+    aug_meta_value = meta_ctx.get("conversion_value") if meta_ctx.get("conversion_value") is not None else _wow_prev("meta_conversion_value")
+    aug_meta_roas  = meta_ctx.get("roas") if meta_ctx.get("roas") is not None else _wow_prev("roas_meta")
+    aug_meta_cpa   = meta_ctx.get("cpa") if meta_ctx.get("cpa") is not None else _wow_prev("cpa_meta")
+
+    aug_goog_spend = goog_ctx.get("spend") if goog_ctx.get("spend") is not None else _wow_prev("google_spend")
+    aug_goog_purch = goog_ctx.get("purchase_conversions") if goog_ctx.get("purchase_conversions") is not None else _wow_prev("google_purchase_conversions")
+    aug_goog_roas  = goog_ctx.get("roas_ecommerce") if goog_ctx.get("roas_ecommerce") is not None else _wow_prev("google_roas_ecommerce")
+    aug_goog_cpa   = goog_ctx.get("cpa_ecommerce") if goog_ctx.get("cpa_ecommerce") is not None else _wow_prev("google_cpa_ecommerce")
     aug_goog_total = goog_ctx.get("total_conversions")
 
     def _mom(cur: Optional[float], aug: Optional[float]) -> Optional[float]:
+        if mom_blocked:
+            return None
         if cur and aug and aug != 0:
             return (cur - aug) / abs(aug) * 100
         return None
@@ -2311,16 +2334,19 @@ def render_monthly_email(artifact: dict) -> tuple[str, dict]:
     moms["meta_roas"] = _mom(meta_roas, aug_meta_roas)
     moms["meta_cpa"]  = _mom(meta_cpa, aug_meta_cpa)
 
-    aug_goog_value = (aug_goog_roas * aug_goog_spend) if aug_goog_roas and aug_goog_spend else None
+    aug_goog_value = (
+        _wow_prev("google_purchase_conversion_value")
+        or ((aug_goog_roas * aug_goog_spend) if aug_goog_roas and aug_goog_spend else None)
+    )
 
-    # AOV MoM — from monthly_comparison business section
+    # AOV MoM — from monthly_comparison business section (omitted when MoM is blocked)
     mc_biz    = (mc or {}).get("business") or {}
     prev_rev_mc  = mc_biz.get("revenue_business", {}).get("previous") if isinstance(mc_biz.get("revenue_business"), dict) else None
     prev_ord_mc  = mc_biz.get("orders_count", {}).get("previous")     if isinstance(mc_biz.get("orders_count"),     dict) else None
     prev_avg_ticket_m = (prev_rev_mc / prev_ord_mc) if (prev_rev_mc and prev_ord_mc and prev_ord_mc > 0) else None
     avg_ticket_mom = (
         (avg_ticket - prev_avg_ticket_m) / prev_avg_ticket_m * 100
-        if avg_ticket and prev_avg_ticket_m and prev_avg_ticket_m > 0
+        if (not mom_blocked and avg_ticket and prev_avg_ticket_m and prev_avg_ticket_m > 0)
         else None
     )
 
