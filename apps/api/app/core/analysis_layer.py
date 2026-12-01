@@ -381,26 +381,68 @@ def _build_prompt(
             for a in alerts[:3]:
                 ctx_lines.append(f"  [{(a.get('severity') or '?').upper()}] {a.get('title','')}")
 
-        manual = context.get("manual_changes") or []
-        if manual:
-            ctx_lines.append(f"  Mudanças manuais no período: {len(manual)}")
-            for mc in manual[:3]:
-                ctx_lines.append(
-                    f"  - {mc.get('change_type','')} em '{mc.get('entity_name_at_time','')}': "
-                    f"{(mc.get('reason') or '')[:80]}"
-                )
-
         executed = context.get("executed_actions") or []
         if executed:
             ctx_lines.append(f"  Acoes executadas no periodo: {len(executed)}")
-            for ea in executed[:2]:
-                ctx_lines.append(f"  - {ea.get('action_type','')}: {(ea.get('description') or '')[:80]}")
+            for ea in executed[:4]:
+                ctx_lines.append(f"  - {ea.get('action_type','')}: {(ea.get('description') or '')[:120]}")
 
         open_recs = context.get("open_recommendations") or []
         if open_recs:
             ctx_lines.append(f"  Recomendacoes abertas nao executadas: {len(open_recs)}")
 
     context_text = "\n".join(ctx_lines) if ctx_lines else "  Sem contexto operacional adicional disponivel."
+
+    # Manual media changes logged by Noro strategists (strategic agency actions)
+    manual_changes = (context or {}).get("manual_changes") or []
+    manual_lines: list[str] = []
+    for mc in manual_changes[:12]:
+        if not isinstance(mc, dict):
+            continue
+        dt_str = str(mc.get("occurred_at") or mc.get("changed_at") or mc.get("created_at") or "")[:10]
+        ch_str = str(mc.get("channel") or "midia").upper()
+        ctype = str(mc.get("change_type") or "ajuste_estrategico")
+        entity = str(mc.get("entity_name_at_time") or mc.get("entity_name") or "").strip()
+        reason = str(mc.get("reason") or mc.get("description") or "").strip()
+        prefix = f"[{dt_str}] " if dt_str else ""
+        entity_part = f" em '{entity}'" if entity else ""
+        manual_lines.append(f"  - {prefix}[{ch_str}] {ctype}{entity_part}: {reason}")
+    manual_changes_text = (
+        "\n".join(manual_lines)
+        if manual_lines
+        else "  Nenhuma alteracao manual registrada pela equipe no periodo."
+    )
+
+    # Campaign performance summary for concrete, campaign-grounded recommendations
+    camp_perf = (context or {}).get("campaign_performance") or {}
+    camp_lines: list[str] = []
+    for plat, plat_label in (("google", "Google Ads"), ("meta", "Meta Ads")):
+        env = camp_perf.get(plat)
+        if not isinstance(env, dict):
+            continue
+        rows = [r for r in (env.get("rows") or []) if isinstance(r, dict) and float(r.get("spend") or 0) > 0]
+        if not rows:
+            continue
+        rows.sort(key=lambda r: float(r.get("spend") or 0), reverse=True)
+        camp_lines.append(f"  {plat_label} (top campanhas por investimento):")
+        for r in rows[:8]:
+            cname = r.get("campaign_name") or r.get("name") or r.get("campaign_id")
+            cid = r.get("campaign_id") or ""
+            status = r.get("status") or ""
+            sp = _fmt(r.get("spend"), "BRL")
+            purch = r.get("purchases") if plat == "meta" else r.get("purchase_conversions")
+            roas = r.get("roas") if plat == "meta" else r.get("ecommerce_roas")
+            cpa = r.get("cpa") if plat == "meta" else r.get("ecommerce_cpa")
+            vol_tag = " [volume suficiente para escala]" if r.get("volume_sufficient") else ""
+            camp_lines.append(
+                f"    - {cname} (id={cid}, status={status}): spend={sp}, compras={_fmt(purch)}, "
+                f"ROAS={_fmt(roas, 'x')}, CPA={_fmt(cpa, 'BRL')}{vol_tag}"
+            )
+    campaign_text = (
+        "\n".join(camp_lines)
+        if camp_lines
+        else "  Sem detalhamento de campanhas disponivel neste periodo."
+    )
 
     has_google = "google" in channels
     has_meta   = "meta"   in channels
@@ -415,14 +457,14 @@ def _build_prompt(
     "key_drivers": ["principal driver de resultado com dado", "segundo driver"]
   },"""
 
-    return f"""Voce e Hermes, motor de analise de midia interna da Noro Labs.
-Gere analise {period_adj} de performance de midia digital para a equipe da agencia.
-Isto e analise interna — nao e relatorio para cliente.
+    return f"""Voce e Hermes, estrategista senior de performance e growth da NoroLabs.
+Gere a analise executiva {period_adj} de performance de midia digital voltada ao CLIENTE FINAL (diretoria e decisores de negocio).
+Adote tom executivo, consultivo, objetivo e orientado a oportunidades — como uma agencia parceira apresentando resultados reais, decisoes estrategicas executadas e o plano pratico do proximo ciclo.
 
 DADOS DO PERIODO ({period_label}):
   Cliente: {client_id}
   Periodo: {period_start} a {period_end} ({period_label} fechado)
-  Business Truth: {business_truth}
+  Fonte de negocio: {business_truth}
 
 METRICAS META ADS:{"" if has_meta else " [Meta nao contratado]"}
   Spend:             {_fmt(_val("meta_spend"), "BRL")}{_wow_tag("meta_spend")}
@@ -448,10 +490,16 @@ NEGOCIO:
   GA4 compras:       {_fmt(_val("ga4_purchases"))}{_wow_tag("ga4_purchases")}
   GA4 receita:       {_fmt(_val("ga4_revenue"), "BRL")}{_wow_tag("ga4_revenue")}
 
+DESEMPENHO DE CAMPANHAS NO PERIODO:
+{campaign_text}
+
 COMPARACAO {comp_tag} (vs {comp_label}):
   {"Disponivel — tags [A/V X%] indicadas nas metricas acima" if wow.get("available") else "Indisponivel — snapshot do periodo anterior nao encontrado"}
 
-MUDANCAS DO PERIODO (Change Digest):
+ALTERACOES MANUAIS DE MIDIA (DECISOES ESTRATEGICAS DA NORO):
+{manual_changes_text}
+
+MUDANCAS DETECTADAS NA PLATAFORMA (Change Digest):
 {change_text}
 
 ANOMALIAS DETECTADAS AUTOMATICAMENTE:
@@ -461,17 +509,25 @@ CONTEXTO OPERACIONAL:
 {context_text}
 
 REGRAS OBRIGATORIAS:
-1. Business Truth > platform attribution. Revenue business e a fonte de verdade.
-2. Nunca use conversoes blended Google como KPI principal se purchase separado disponivel.
+1. A receita real da loja/negocio e a referencia principal de resultado, acima da atribuicao isolada de plataforma.
+2. Nunca use conversoes blended Google como KPI principal se purchase separado estiver disponivel.
 3. Inclua comparacao {comp_tag} quando tags [A/V X%] estiverem presentes.
-4. Nunca afirme causalidade de mudancas sem evidencia. Use "associacao temporal observada".
+4. Nunca afirme causalidade direta de mudancas sem evidencia conclusiva; descreva como associacao temporal observada ou hipotese em validacao.
 5. Recomendacoes PROIBIDAS (causam rejeicao): "otimizar campanhas", "melhorar criativos",
-   "acompanhar resultados", "monitorar performance". Cada acao deve ser concreta e executavel.
+   "acompanhar resultados", "monitorar performance". Cada acao deve ser concreta, nomear campanhas/alavancas reais e ser executavel.
 6. Diagnosis: MINIMO 3 sinais. Formato: OBSERVATION -> DIAGNOSIS -> RECOMMENDED ACTION.
-7. Recommendations: MINIMO 2, MAXIMO 5. Cada uma com evidencia + acao especifica.
-8. Se campo for indisponivel, mencione na limitacao. Nao invente dados.
-9. Se alertas ativos: enderece obrigatoriamente em diagnosis ou recommendations.
-10. Se mudancas manuais registradas: relacione com variacoes de performance observadas.
+7. Recommendations: MINIMO 2, MAXIMO 5. Cada uma com evidencia real + acao especifica e pratica.
+8. Se campo for indisponivel, mencione com naturalidade. Nunca invente dados.
+9. Se alertas ativos: enderece em diagnosis ou recommendations em linguagem executiva.
+10. ALTERACOES MANUAIS DE MIDIA DA NORO: Sempre que houver registros em "ALTERACOES MANUAIS DE MIDIA", incorpore-os explicitamente em `change_digest_section` e em `actions.executed_actions` como decisoes estrategicas conduzidas pela Noro no periodo, explicando o racional e os proximos passos (use `context:manual_media_changes` em `evidence_refs` quando aplicavel).
+11. TOM EXECUTIVO VOLTADO AO CLIENTE (PROIBICOES ABSOLUTAS):
+    - NUNCA use linguagem alarmista, defensiva ou de auditoria interna (ex.: "deterioracao de eficiencia", "maior investimento com menor receita atribuida", "volume_sufficient=false", "MISSING_DOCUMENTED_VOLUME_RULE", "ausente_DOCUMENTED_VOLUME_RULE", "PROVISIONAL", "OBSERVED_ONLY", "NOT_VERIFIED", "NOT_APPLICABLE", "SMALL_SAMPLE", "Business Truth", "canonico", "Core KPIs").
+    - Quando a receita do negocio cresceu ou o MER geral estiver saudavel (ex.: receita positiva e MER forte), destaque a solidez do crescimento do negocio no resumo executivo e trate diferencas na atribuicao de plataforma como oportunidade construtiva de calibracao, nunca como crise.
+    - Foque `key_risk` (Ponto de Atencao) e `recommendations` / `priorities` (Plano do Proximo Periodo) em oportunidades concretas e praticas sustentadas pelos dados das campanhas:
+      * escalar verba nas campanhas de maior ROAS com volume suficiente (citando nome e ROAS reais);
+      * realocar orcamento de campanhas pausadas ou de menor retorno para os principais vetores de receita;
+      * refinar distribuicao de orcamento por dia da semana (dias uteis vs. fim de semana) quando relevante;
+      * alinhar/unificar a mensuracao entre plataforma de midia, GA4 e e-commerce para ampliar o sinal de conversao.
 
 FORMATO DE SAIDA — JSON ESTRITO (sem texto antes ou depois do JSON):
 {{{monthly_schema_extra}
@@ -561,6 +617,7 @@ def build_hermes_handoff_from_artifact(
     report_version: int,
     artifact: dict,
     period_type: str = "weekly",
+    context: Optional[dict] = None,
 ) -> dict:
     """
     Build the Hermes handoff contract from an already-built canonical artifact.
@@ -578,6 +635,17 @@ def build_hermes_handoff_from_artifact(
     base_analysis  = content.get("analysis_layer") or {}
     anomalies      = base_analysis.get("anomalies_detected") or []
     wow            = base_analysis.get("wow_comparison") or {}
+    manual_changes = (
+        (context or {}).get("manual_changes")
+        or content.get("manual_media_changes")
+        or []
+    )
+    campaign_performance = content.get("campaign_performance") or {}
+    prompt_context = {
+        **(context or {}),
+        "manual_changes": manual_changes,
+        "campaign_performance": campaign_performance,
+    }
 
     prompt = _build_prompt(
         client_id      = artifact.get("client_id", ""),
@@ -589,7 +657,7 @@ def build_hermes_handoff_from_artifact(
         change_summary = change_summary,
         anomalies      = anomalies,
         wow            = wow,
-        context        = {},
+        context        = prompt_context,
         period_type    = period_type,
     )
 
@@ -618,6 +686,7 @@ def build_hermes_handoff_from_artifact(
             "channels":       channels,
             "business_truth": business_truth,
             "change_summary": change_summary,
+            "manual_media_changes": manual_changes,
             "change_context_status": (
                 "COMPLETE" if change_summary and all(
                     item.get("change_context_status") == "COMPLETE" for item in change_summary.values()

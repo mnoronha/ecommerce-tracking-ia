@@ -88,6 +88,8 @@ def catalog(context):
         out['context:business_truth']={'kind':'CONTEXT','value':deepcopy(context['business_truth'])}
     for channel,value in (context.get('change_summary') or {}).items():
         if value:out['context:change_summary:'+channel]={'kind':'CONTEXT','value':deepcopy(value)}
+    if context.get('manual_media_changes'):
+        out['context:manual_media_changes']={'kind':'CONTEXT','value':deepcopy(context['manual_media_changes'])}
     for index,value in enumerate(context.get('anomalies') or []):
         if isinstance(value,dict):out['anomaly:'+str(index)]={'kind':'ANOMALY','value':deepcopy(value)}
     return out
@@ -148,6 +150,7 @@ def bound_context(client_id,period,manifest):
             'approved_numeric_rules':manifest.get('approved_numeric_rules') or [],
             'business_truth':manifest.get('business_truth'),
             'change_summary':manifest.get('change_summary') or {},
+            'manual_media_changes':manifest.get('manual_media_changes') or [],
             'anomalies':manifest.get('anomalies') or (manifest.get('analysis_layer') or {}).get('anomalies_detected') or [],
             'explicit_gaps':manifest.get('explicit_gaps') or {}}
 
@@ -203,7 +206,15 @@ def evaluate(payload,context):
         safe_detail=purpose=='INVESTIGATE_CAMPAIGN_DETAIL' and text(action).strip(' .')==text(SAFE_CAMPAIGN_DETAIL).strip(' .')
         if scaling and not safe_detail:
             campaign_refs=[v for v in linked if v['kind']=='CAMPAIGN']
-            if not campaign_refs or not all(v['volume_sufficient'] for v in campaign_refs):
+            # For REALLOCATE_BUDGET (shifting spend out of a low-volume/paused campaign into a
+            # proven winner), at least one referenced campaign must meet the documented volume rule.
+            # For SCALE_CAMPAIGN, all referenced campaigns must meet the volume rule.
+            volume_ok=(
+                any(v['volume_sufficient'] for v in campaign_refs)
+                if purpose=='REALLOCATE_BUDGET'
+                else all(v['volume_sufficient'] for v in campaign_refs)
+            )
+            if not campaign_refs or not volume_ok:
                 unsupported+=1;issues.append({'claim':ref,'code':'CAMPAIGN_EVIDENCE_OR_VOLUME_MISSING',
                     'safe_alternative':SAFE_CAMPAIGN_DETAIL})
         ga4_refs=any(x in ('metric:ga4_sessions','metric:sessions','metric:ga4_cvr') for x in refs)

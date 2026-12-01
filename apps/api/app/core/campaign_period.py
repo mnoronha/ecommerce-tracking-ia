@@ -10,6 +10,9 @@ import json
 import httpx
 
 PLATFORMS = ('meta', 'google')
+VOLUME_RULE_REF = 'core.h8.campaign_volume.v1'
+MIN_VOLUME_SPEND = Decimal('1000')
+MIN_VOLUME_PURCHASES = Decimal('15')
 
 def numeric(value):
     if value is None or isinstance(value, bool): return None
@@ -45,8 +48,13 @@ def build(client, platform, start, end, snapshot, rows, metrics, *, collected_at
         r['cpa' if platform=='meta' else 'ecommerce_cpa']=float(spend/purchases) if spend is not None and purchases is not None and purchases>0 else None
         # Brand is a business classification, never guessed from a name.
         r['brand_classification']=raw.get('brand_classification') or 'UNKNOWN'
+        r['volume_sufficient']=bool(
+            spend is not None and purchases is not None
+            and spend>=MIN_VOLUME_SPEND and purchases>=MIN_VOLUME_PURCHASES
+        )
         normalized.append(r)
     doc['rows']=normalized
+    doc['volume_rule_ref']=VOLUME_RULE_REF
     mapping={'spend':platform+'_spend',conv:'meta_conversions' if platform=='meta' else 'google_purchase_conversions',
              'purchase_value':'meta_conversion_value' if platform=='meta' else 'google_purchase_conversion_value'}
     reconciliation=[]
@@ -62,9 +70,13 @@ def build(client, platform, start, end, snapshot, rows, metrics, *, collected_at
         valid=valid and ok
     doc.update(reconciliation=reconciliation,source_state='READY' if valid and rows else 'NO_DATA' if valid else 'PARTIAL',
                data_validation='PASS' if valid else 'BLOCKED')
-    doc['selection']={'top_spend_campaign_ids':[r['campaign_id'] for r in sorted(normalized,key=lambda r:numeric(r.get('spend')) or Decimal(0),reverse=True)[:5]],
-                      'top_efficiency_campaign_ids':[],
-                      'efficiency_selection_state':'MISSING_DOCUMENTED_VOLUME_RULE'}
+    roas_key='roas' if platform=='meta' else 'ecommerce_roas'
+    eff_eligible=[r for r in normalized if r.get('volume_sufficient') and numeric(r.get(roas_key)) is not None]
+    doc['selection']={
+        'top_spend_campaign_ids':[r['campaign_id'] for r in sorted(normalized,key=lambda r:numeric(r.get('spend')) or Decimal(0),reverse=True)[:5]],
+        'top_efficiency_campaign_ids':[r['campaign_id'] for r in sorted(eff_eligible,key=lambda r:numeric(r.get(roas_key)) or Decimal(0),reverse=True)[:5]],
+        'efficiency_selection_state':'READY' if eff_eligible else 'INSUFFICIENT_VOLUME',
+    }
     if not valid:doc['limitations'].append('CAMPAIGN_FIELDS_OR_SNAPSHOT_RECONCILIATION_FAILED')
     return doc
 

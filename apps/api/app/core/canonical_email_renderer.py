@@ -84,6 +84,17 @@ def _delta_color(v: Optional[float], invert: bool = False) -> str:
 # ── Text cleaner ──────────────────────────────────────────────────────────────
 
 _TEXT_REPLACEMENTS = [
+    ("(ausente_DOCUMENTED_VOLUME_RULE)", ""),
+    ("(MISSING_DOCUMENTED_VOLUME_RULE)", ""),
+    ("ausente_DOCUMENTED_VOLUME_RULE", ""),
+    ("MISSING_DOCUMENTED_VOLUME_RULE", ""),
+    ("(volume_sufficient=false)", ""),
+    ("(volume_sufficient=true)", ""),
+    ("volume_sufficient=false", ""),
+    ("volume_sufficient=true", ""),
+    ("volume_sufficient", ""),
+    ("deterioração de eficiência", "ajuste de eficiência"),
+    ("deterioracao de eficiencia", "ajuste de eficiência"),
     ("SMALL_SAMPLE", "amostra reduzida"),
     ("small_sample", "amostra reduzida"),
     ("WoW ROAS", "comp. semanal de ROAS"),
@@ -131,7 +142,11 @@ _TEXT_REPLACEMENTS = [
 ]
 
 _ORPHAN_CLEANUP_RULES: list[tuple[re.Pattern[str], str]] = [
-    # Fix orphaned pronouns when a trailing token (PROVISIONAL / OBSERVED_ONLY) was removed:
+    # Remove empty parentheses left after stripping internal tokens like (volume_sufficient=false)
+    (re.compile(r"\(\s*\)"), ""),
+    # Fix orphaned phrases when trailing internal tokens (PROVISIONAL / OBSERVED_ONLY / etc.) were removed:
+    (re.compile(r"\b(com valores)\s*(?=[.,;:])", re.IGNORECASE), r"\1 observados"),
+    (re.compile(r"\b(os dados est[ãa]o)\s*(?=[.,;:])", re.IGNORECASE), r"\1 consolidados"),
     # "ambos ." -> "ambos observados.", "todos ," -> "todos observados,"
     (re.compile(r"\b(ambos)\s*(?=[.,;:])", re.IGNORECASE), r"\1 observados"),
     (re.compile(r"\b(ambas)\s*(?=[.,;:])", re.IGNORECASE), r"\1 observadas"),
@@ -147,6 +162,8 @@ _ORPHAN_CLEANUP_RULES: list[tuple[re.Pattern[str], str]] = [
         r"\1 ",
     ),
     (re.compile(r"\b(permanece|permanecem)\s*(?=[.,;:])", re.IGNORECASE), r"\1 em observação"),
+    # Remove trailing dangling prepositions when a rule code at the end was stripped (e.g. "bloqueado por .")
+    (re.compile(r"\s+\b(?:por|via)\s*(?=[.,;:])", re.IGNORECASE), ""),
     # Normalize spaces left before punctuation and collapse duplicate spaces
     (re.compile(r"\s+([.,;:!?])"), r"\1"),
     (re.compile(r"[ \t]{2,}"), " "),
@@ -1088,11 +1105,98 @@ def _campaign_highlights_weekly(al: dict) -> str:
 </tr>"""
 
 
+# ── Section: Manual media changes (Noro strategic actions) ───────────────────
+
+_MANUAL_CHANGE_TYPE_LABELS = {
+    "budget": "Ajuste de or&#231;amento",
+    "budget_change": "Ajuste de or&#231;amento",
+    "budget_strategy": "Estrat&#233;gia de or&#231;amento",
+    "budget_schedule": "Distribui&#231;&#227;o de or&#231;amento",
+    "target_roas": "Ajuste de ROAS alvo",
+    "target_cpa": "Ajuste de CPA alvo",
+    "bid_strategy": "Estrat&#233;gia de lances",
+    "campaign_pause": "Pausa de campanha",
+    "campaign_activation": "Ativa&#231;&#227;o de campanha",
+    "campaign_launch": "Lan&#231;amento de campanha",
+    "creative_launch": "Novos criativos",
+    "creative_pause": "Pausa de criativos",
+    "creative_refresh": "Atualiza&#231;&#227;o de criativos",
+    "audience": "Ajuste de p&#250;blico",
+    "audience_update": "Ajuste de segmenta&#231;&#227;o",
+    "landing_page": "Ajuste de p&#225;gina de destino",
+    "offer": "Ajuste de oferta/campanha",
+    "tracking": "Ajuste de mensura&#231;&#227;o",
+    "structure_change": "Reestrutura&#231;&#227;o de conta",
+    "other": "Ajuste estrat&#233;gico",
+}
+
+
+def _fmt_short_date(iso_str: str) -> str:
+    if not iso_str or len(iso_str) < 10:
+        return ""
+    try:
+        y, m, d = iso_str[:10].split("-")
+        return f"{d}/{m}"
+    except Exception:
+        return ""
+
+
+def _manual_media_changes_block(manual_changes: list | None) -> str:
+    """Render Noro's manual strategic media changes logged in core_change_log."""
+    from html import escape
+    items = [m for m in (manual_changes or []) if isinstance(m, dict)]
+    if not items:
+        return ""
+
+    rows_html = (
+        f'<div style="font-size:9px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;'
+        f'color:{_C["accent"]};font-family:Arial,Helvetica,sans-serif;margin-bottom:8px;">'
+        f'A&#199;&#213;ES ESTRAT&#201;GICAS DA AG&#202;NCIA (NORO)</div>'
+    )
+    for mc in items[:8]:
+        dt_lbl = _fmt_short_date(str(mc.get("occurred_at") or mc.get("changed_at") or mc.get("created_at") or ""))
+        ch_raw = str(mc.get("channel") or "").strip().lower()
+        if "meta" in ch_raw:
+            ch_lbl, ch_color = "META ADS", _C["meta_blue"]
+        elif "google" in ch_raw:
+            ch_lbl, ch_color = "GOOGLE ADS", _C["goog_green"]
+        elif ch_raw:
+            ch_lbl, ch_color = escape(ch_raw.upper()), _C["accent"]
+        else:
+            ch_lbl, ch_color = "M&#205;DIA", _C["accent"]
+
+        ctype_raw = str(mc.get("change_type") or "").strip().lower()
+        ctype_lbl = _MANUAL_CHANGE_TYPE_LABELS.get(
+            ctype_raw,
+            escape(_clean(ctype_raw.replace("_", " ").capitalize())) if ctype_raw else "Ajuste estrat&#233;gico",
+        )
+        entity = escape(_clean(str(mc.get("entity_name_at_time") or mc.get("entity_name") or "").strip()))
+        reason = escape(_clean(str(mc.get("reason") or mc.get("description") or "").strip()))
+
+        meta_prefix = f'{dt_lbl} &middot; ' if dt_lbl else ""
+        title_text = f"{ctype_lbl} &#8212; {entity}" if entity else ctype_lbl
+        reason_html = (
+            f'<div style="font-size:12px;color:{_C["text_2"]};font-family:Arial,Helvetica,sans-serif;'
+            f'line-height:1.55;margin-top:3px;">{reason}</div>'
+            if reason else ""
+        )
+        rows_html += (
+            f'<div style="padding:8px 0;border-bottom:1px solid {_C["sep"]};">'
+            f'<div style="font-size:12px;font-weight:700;color:{_C["text_1"]};font-family:Arial,Helvetica,sans-serif;">'
+            f'<span style="font-size:10px;font-weight:700;color:{_C["text_3"]};">{meta_prefix}</span>'
+            f'{title_text} '
+            f'<span style="font-size:9px;font-weight:700;color:{ch_color};letter-spacing:0.05em;">{ch_lbl}</span>'
+            f'</div>'
+            f'{reason_html}'
+            f'</div>'
+        )
+    return rows_html
+
+
 # ── Section: Change digest (weekly) ──────────────────────────────────────────
 
-def _change_digest_weekly(cd: dict) -> str:
-    if not cd:
-        return ""
+def _change_digest_weekly(cd: dict, manual_changes: list | None = None) -> str:
+    cd = cd or {}
     meta_cd    = cd.get("meta") or {}
     goog_cd    = cd.get("google") or {}
     main_ch    = (meta_cd.get("main_changes")
@@ -1100,11 +1204,16 @@ def _change_digest_weekly(cd: dict) -> str:
                   or meta_cd.get("changes") or [])
     budget_ch  = meta_cd.get("budget_changes") or meta_cd.get("budget") or []
     interp     = _clean(meta_cd.get("interpretation") or "")
+    manual_html = _manual_media_changes_block(manual_changes)
 
-    if not main_ch and not budget_ch and not interp:
+    if not main_ch and not budget_ch and not interp and not manual_html:
         return ""
 
     items_html = ""
+    if manual_html:
+        items_html += manual_html
+        if budget_ch or main_ch or interp:
+            items_html += '<div style="height:12px;"></div>'
 
     if budget_ch:
         items_html += (
@@ -1672,20 +1781,37 @@ def _limitation_card_campaigns(channel: str, channel_color: str, section_title: 
 
 # ── Section: Change digest (monthly) ─────────────────────────────────────────
 
-def _change_digest_mensal(change_digest: dict) -> str:
-    if not change_digest:
+def _change_digest_mensal(
+    change_digest: dict,
+    manual_changes: list | None = None,
+    meta_not_contracted: bool = False,
+) -> str:
+    change_digest = change_digest or {}
+    manual_html = _manual_media_changes_block(manual_changes)
+    if not change_digest and not manual_html:
         return ""
     meta_cd   = change_digest.get("meta") or {}
     goog_cd   = change_digest.get("google") or {}
     causality = change_digest.get("causality", "")
-    items_html = (
-        f'<div style="font-size:11px;font-weight:700;color:{_C["meta_blue"]};font-family:Arial,Helvetica,sans-serif;'
-        f'text-transform:uppercase;letter-spacing:0.06em;margin-bottom:10px;">Meta Ads</div>'
-    )
+    items_html = ""
+    if manual_html:
+        items_html += manual_html
+        if change_digest:
+            items_html += '<div style="height:14px;"></div>'
+
     budgets     = meta_cd.get("budget_changes") or []
     pauses      = meta_cd.get("campaign_pauses") or []
     activations = meta_cd.get("campaign_activations") or []
     interp      = meta_cd.get("interpretation", "")
+    show_meta_block = (
+        bool(budgets or pauses or activations or interp)
+        or (bool(change_digest) and not meta_not_contracted)
+    )
+    if show_meta_block:
+        items_html += (
+            f'<div style="font-size:11px;font-weight:700;color:{_C["meta_blue"]};font-family:Arial,Helvetica,sans-serif;'
+            f'text-transform:uppercase;letter-spacing:0.06em;margin-bottom:10px;">Meta Ads</div>'
+        )
     if budgets:
         items_html += (
             f'<div style="font-size:9px;font-weight:700;letter-spacing:0.07em;text-transform:uppercase;'
@@ -1724,22 +1850,29 @@ def _change_digest_mensal(change_digest: dict) -> str:
             f'line-height:1.5;margin-top:10px;">{_clean(interp)}</div>'
         )
     goog_interp = goog_cd.get("interpretation", "")
-    items_html += (
-        f'<div style="font-size:11px;font-weight:700;color:{_C["goog_green"]};font-family:Arial,Helvetica,sans-serif;'
-        f'text-transform:uppercase;letter-spacing:0.06em;margin:16px 0 6px;">Google Ads</div>'
-        f'<div style="font-size:12px;color:{_C["text_2"]};font-family:Arial,Helvetica,sans-serif;line-height:1.6;">'
-        + _clean(goog_interp or "Nenhum evento registrado no per&#237;odo.")
-        + f'</div>'
-    )
+    if change_digest:
+        goog_margin_top = "16px" if show_meta_block else "0"
+        items_html += (
+            f'<div style="font-size:11px;font-weight:700;color:{_C["goog_green"]};font-family:Arial,Helvetica,sans-serif;'
+            f'text-transform:uppercase;letter-spacing:0.06em;margin:{goog_margin_top} 0 6px;">Google Ads</div>'
+            f'<div style="font-size:12px;color:{_C["text_2"]};font-family:Arial,Helvetica,sans-serif;line-height:1.6;">'
+            + _clean(goog_interp or "Nenhum evento registrado no per&#237;odo.")
+            + f'</div>'
+        )
     if causality:
         items_html += (
             f'<div style="font-size:10px;color:{_C["text_3"]};font-family:Arial,Helvetica,sans-serif;'
             f'line-height:1.5;margin-top:12px;padding-top:10px;border-top:1px solid {_C["sep"]};">'
             + _clean(causality) + f'</div>'
         )
+    section_title = (
+        "CHANGE DIGEST &amp; A&#199;&#213;ES DA AG&#202;NCIA"
+        if manual_html
+        else "CHANGE DIGEST"
+    )
     return f"""<tr>
   <td bgcolor="{_C['card']}" style="background-color:{_C['card']};padding:24px 28px;border-bottom:1px solid {_C['sep']};">
-    {_section_label("CHANGE DIGEST")}
+    {_section_label(section_title)}
     <table width="100%" cellpadding="0" cellspacing="0" border="0">
       <tr><td bgcolor="{_C['card_hi']}" style="background-color:{_C['card_hi']};border-radius:8px;border:1px solid {_C['border']};padding:16px;">
         {items_html}
@@ -1787,10 +1920,9 @@ def _diagnostico_mensal_v2(diagnosis: list) -> str:
 
 # ── Section: Ações executadas (monthly) ──────────────────────────────────────
 
-def _actions_section(actions: dict) -> str:
-    """Show executed actions and observed platform changes when available."""
-    if not actions or not isinstance(actions, dict):
-        return ""
+def _actions_section(actions: dict, manual_changes: list | None = None) -> str:
+    """Show executed actions, manual agency media changes, and observed platform changes."""
+    actions = actions if isinstance(actions, dict) else {}
     state    = actions.get("state") or ""
     _exec_raw = actions.get("executed_actions")
     if isinstance(_exec_raw, str):
@@ -1814,10 +1946,18 @@ def _actions_section(actions: dict) -> str:
     else:
         observed = []
 
-    if not executed and not observed:
+    # Fallback: if Hermes didn't populate executed_actions, include manual media changes logged by Noro
+    manual_fallback_html = _manual_media_changes_block(manual_changes) if not executed else ""
+
+    if not executed and not observed and not manual_fallback_html:
+        return ""
+
+    if state and "MISSING" in state.upper() and not manual_fallback_html:
         return ""
 
     items_html = ""
+    if manual_fallback_html:
+        items_html += manual_fallback_html
 
     if executed:
         items_html += (
@@ -1850,9 +1990,10 @@ def _actions_section(actions: dict) -> str:
             )
 
     if observed:
+        has_prev_block = bool(executed or manual_fallback_html)
         items_html += (
             f'<div style="font-size:9px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;'
-            f'color:{_C["text_3"]};font-family:Arial,Helvetica,sans-serif;margin:{("16px" if executed else "0")} 0 8px;">MUDAN&#199;AS OBSERVADAS NA PLATAFORMA</div>'
+            f'color:{_C["text_3"]};font-family:Arial,Helvetica,sans-serif;margin:{("16px" if has_prev_block else "0")} 0 8px;">MUDAN&#199;AS OBSERVADAS NA PLATAFORMA</div>'
         )
         for obs_item in observed[:5]:
             desc = _clean(obs_item if isinstance(obs_item, str) else obs_item.get("description", ""))
@@ -1862,9 +2003,6 @@ def _actions_section(actions: dict) -> str:
                 f'<div style="font-size:12px;color:{_C["text_2"]};font-family:Arial,Helvetica,sans-serif;'
                 f'padding:5px 0;border-bottom:1px solid {_C["sep"]};">&#183; {desc}</div>'
             )
-
-    if state and "MISSING" in state.upper():
-        return ""
 
     return f"""<tr>
   <td bgcolor="{_C['card']}" style="background-color:{_C['card']};padding:24px 28px;border-bottom:1px solid {_C['sep']};">
@@ -2174,6 +2312,12 @@ def render_weekly_email(artifact: dict) -> tuple[str, dict]:
     client_name   = _fmt_client(client_id)
     cta_authorized = artifact.get("cta_authorized", False)
 
+    manual_changes = (
+        content.get("manual_media_changes")
+        or (content.get("context_manifest") or {}).get("manual_media_changes")
+        or []
+    )
+
     body = "".join([
         _header(client_name, "Performance Semanal", period_label),
         _hero(revenue, orders, wows["revenue"], provisional=provisional),
@@ -2192,7 +2336,7 @@ def render_weekly_email(artifact: dict) -> tuple[str, dict]:
                   wows["goog_spend"], wows["goog_purch"],
                   wows["goog_roas"], wows["goog_cpa"]),
         _campaign_highlights_weekly(al),
-        _change_digest_weekly(al.get("change_digest_section") or {}),
+        _change_digest_weekly(al.get("change_digest_section") or {}, manual_changes=manual_changes),
         pacing_html,
         _insights(diag),
         _priorities(recs, prios),
@@ -2385,6 +2529,11 @@ def render_monthly_email(artifact: dict) -> tuple[str, dict]:
     recs           = al.get("recommendations", [])
     change_digest  = al.get("change_digest_section") or {}
     actions        = al.get("actions") or {}
+    manual_changes = (
+        content.get("manual_media_changes")
+        or (content.get("context_manifest") or {}).get("manual_media_changes")
+        or []
+    )
     cta_authorized = artifact.get("cta_authorized", False)
 
     target_override = _resolve_revenue_target(facts_list, artifact, content)
@@ -2454,9 +2603,13 @@ def render_monthly_email(artifact: dict) -> tuple[str, dict]:
                               goog_spend, goog_purch, goog_value, goog_roas, goog_cpa, spend),
         *meta_sections,
         *goog_sections,
-        _change_digest_mensal(change_digest),
+        _change_digest_mensal(
+            change_digest,
+            manual_changes=manual_changes,
+            meta_not_contracted=meta_not_contracted,
+        ),
         _diagnostico_mensal_v2(diag),
-        _actions_section(actions),
+        _actions_section(actions, manual_changes=manual_changes),
         _plano_proximo_mes(prios, recs),
         _cta(client_id) if cta_authorized else _cta_blocked(),
         _footer(),
@@ -2471,7 +2624,7 @@ def render_monthly_email(artifact: dict) -> tuple[str, dict]:
         "meta_campaigns_rendered":  meta_camp_avail,
         "goog_campaigns_rendered":  goog_camp_avail,
         "meta_creatives_rendered":  False,
-        "change_digest_rendered":   bool(change_digest),
+        "change_digest_rendered":   bool(change_digest or manual_changes),
         "aov_delta_available":      avg_ticket_mom is not None,
         "cta_authorized":           cta_authorized,
         "template_version":         TEMPLATE_VERSION,

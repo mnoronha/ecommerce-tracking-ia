@@ -605,6 +605,7 @@ def _build_artifact(
         "measurement_confidence":   {"ga4":"UNKNOWN"},
         "business_truth":           bt,
         "change_summary":           change_summary,
+        "manual_media_changes":     context.get("manual_changes") or [],
         "hermes_monthly_brief":     hermes_brief,
         "analysis_layer":           analysis_layer,
         "context_manifest":         context_manifest,
