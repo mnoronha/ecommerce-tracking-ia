@@ -245,3 +245,75 @@ def test_renderer_only_claims_campaigns_rendered_when_actual_html_exists():
     html,validation=render_monthly_email(artifact)
     assert not validation['meta_campaigns_rendered'] and not validation['goog_campaigns_rendered']
     assert validation['h8_evidence_quality_gate']['H8_CLIENT_READY']=='NO'
+
+
+def vnda_ga4_fallback_manifest(ga4_state='READY', include_ga4_revenue=True, include_ga4_purchases=True, business_state='NOT_CONTRACTED'):
+    facts=[
+        {'metric_key':'meta_spend','value':50153.29,'value_status':'OK','unit':'BRL'},
+        {'metric_key':'google_spend','value':27557.58,'value_status':'OK','unit':'BRL'},
+        {'metric_key':'total_spend','value':77710.87,'value_status':'OK','unit':'BRL'},
+        {'metric_key':'ga4_sessions','value':119812,'value_status':'OK','unit':'sessions'},
+    ]
+    if include_ga4_revenue:
+        facts.append({'metric_key':'ga4_revenue','value':745469.50,'value_status':'OK','unit':'BRL'})
+    if include_ga4_purchases:
+        facts.append({'metric_key':'ga4_purchases','value':2189,'value_status':'OK','unit':'purchases'})
+    return {
+        'facts':facts,
+        'source_snapshot_id':'snapshot-dipua-nov',
+        'observations':[
+            {'source_system':'business','source_state':business_state},
+            {'source_system':'mer','source_state':'NOT_CONTRACTED'},
+            {'source_system':'ga4','source_state':ga4_state},
+            {'source_system':'meta_ads','source_state':'READY'},
+            {'source_system':'google_ads','source_state':'READY'},
+            {'source_system':'total_spend','source_state':'READY'},
+        ],
+    }
+
+
+def test_vnda_business_not_contracted_with_ga4_ready_passes_gate():
+    period={'start':'2026-11-01','end':'2026-11-30'}
+    manifest=vnda_ga4_fallback_manifest()
+    c=bound_context('dipua',period,manifest)
+    assert c['data_validation']=='PASS'
+    assert c['revenue_source']=='GA4_FALLBACK'
+    assert 'revenue_business' not in c['metrics']
+    c['campaign_performance']={
+        'meta':build('dipua','meta','2026-11-01','2026-11-30','snapshot-dipua-nov',
+            [dict(campaign_id='m1',campaign_name='DP Vendas',status='ACTIVE',spend=50153.29,purchases=1367,purchase_value=464855.09)],
+            {'meta_spend':{'value':50153.29},'meta_conversions':{'value':1367},'meta_conversion_value':{'value':464855.09}},
+            collected_at='2026-12-01T11:30:00Z',complete=True),
+        'google':build('dipua','google','2026-11-01','2026-11-30','snapshot-dipua-nov',
+            [dict(campaign_id='g1',campaign_name='DP Search',status='ACTIVE',campaign_type='SEARCH',spend=27557.58,purchase_conversions=983.59,purchase_value=372072.54)],
+            {'google_spend':{'value':27557.58},'google_purchase_conversions':{'value':983.59},'google_purchase_conversion_value':{'value':372072.54}},
+            collected_at='2026-12-01T11:30:00Z',complete=True),
+    }
+    res=evaluate(payload(),c)
+    assert res['DATA_VALIDATION']=='PASS'
+    assert res['META_CAMPAIGNS']=='AVAILABLE'
+    assert res['GOOGLE_CAMPAIGNS']=='AVAILABLE'
+    assert res['H8_CLIENT_READY']=='YES'
+
+
+@pytest.mark.parametrize('ga4_state,inc_rev,inc_purch',[
+    ('PARTIAL',True,True),
+    ('MISSING',True,True),
+    ('ERROR',True,True),
+    ('READY',False,True),
+    ('READY',True,False),
+])
+def test_vnda_ga4_fallback_blocks_when_ga4_not_ready_or_incomplete(ga4_state,inc_rev,inc_purch):
+    manifest=vnda_ga4_fallback_manifest(ga4_state=ga4_state,include_ga4_revenue=inc_rev,include_ga4_purchases=inc_purch)
+    c=bound_context('dipua',{'start':'2026-11-01','end':'2026-11-30'},manifest)
+    assert c['data_validation']=='BLOCKED'
+    assert evaluate(payload(),c)['H8_CLIENT_READY']=='NO'
+
+
+@pytest.mark.parametrize('business_state',['MISSING','ERROR','PARTIAL'])
+def test_shopify_missing_business_cannot_fallback_to_ga4(business_state):
+    manifest=vnda_ga4_fallback_manifest(ga4_state='READY',business_state=business_state)
+    c=bound_context('lk-sneakers',{'start':'2026-11-01','end':'2026-11-30'},manifest)
+    assert c['revenue_source']=='BUSINESS_TRUTH'
+    assert c['data_validation']=='BLOCKED'
+    assert evaluate(payload(),c)['H8_CLIENT_READY']=='NO'

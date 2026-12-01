@@ -92,6 +92,9 @@ def catalog(context):
         if isinstance(value,dict):out['anomaly:'+str(index)]={'kind':'ANOMALY','value':deepcopy(value)}
     return out
 
+def _metric_ok(metric):
+    return isinstance(metric,dict) and number(metric.get('value')) is not None and metric.get('value_status') in GOOD
+
 def bound_context(client_id,period,manifest):
     """Only the immutable Core handoff/artifact may authorize numeric evidence."""
     metrics=dict(manifest.get('metrics') or {m['metric_key']:m for m in manifest.get('facts',[]) if isinstance(m,dict) and m.get('metric_key')})
@@ -99,20 +102,45 @@ def bound_context(client_id,period,manifest):
     # Artifacts store source state either as 'source_state' (test/handoff) or 'observations' (content).
     ss_map={s['source_system']:s['source_state'] for s in (manifest.get('source_state') or manifest.get('observations') or []) if isinstance(s,dict) and s.get('source_system')}
     not_contracted=[p for p,key in (('meta','meta_ads'),('google','google_ads')) if ss_map.get(key)=='NOT_CONTRACTED']
-    # For Google-only clients derive total_spend and mer from contracted data only.
+    # For single-channel clients derive total_spend (and mer when Business Truth exists) from contracted data only.
     if 'meta' in not_contracted:
         gm=metrics.get('google_spend');rm=metrics.get('revenue_business')
-        if isinstance(gm,dict) and gm.get('value_status') in GOOD:
+        if _metric_ok(gm):
             metrics.setdefault('total_spend',{**gm,'metric_key':'total_spend'})
-        if isinstance(gm,dict) and isinstance(rm,dict):
+        if _metric_ok(gm) and _metric_ok(rm):
             g,r=number(gm.get('value')),number(rm.get('value'))
             if g and g>0 and r is not None:
                 metrics.setdefault('mer',{'metric_key':'mer','value':float(r/g),'unit':'x','value_status':'OK'})
-    required=tuple(k for k in ('revenue_business','total_spend','mer','meta_spend','google_spend') if not(k=='meta_spend' and 'meta' in not_contracted))
-    valid=all(isinstance(metrics.get(k),dict) and number(metrics[k].get('value')) is not None and metrics[k].get('value_status') in GOOD for k in required)
+    elif 'google' in not_contracted:
+        mm=metrics.get('meta_spend')
+        if _metric_ok(mm):
+            metrics.setdefault('total_spend',{**mm,'metric_key':'total_spend'})
+    # Non-Shopify clients (e.g. VNDA) with business=NOT_CONTRACTED and GA4 READY over a closed period:
+    # accept GA4 revenue + purchases as valid primary revenue evidence without fabricating revenue_business.
+    business_not_contracted=ss_map.get('business')=='NOT_CONTRACTED'
+    ga4_ready=ss_map.get('ga4')=='READY'
+    closed_period=isinstance(period,dict) and bool(period.get('start')) and bool(period.get('end')) and str(period['end'])>=str(period['start'])
+    ga4_primary_fallback=(
+        business_not_contracted
+        and ga4_ready
+        and closed_period
+        and _metric_ok(metrics.get('ga4_revenue'))
+        and _metric_ok(metrics.get('ga4_purchases'))
+    )
+    if ga4_primary_fallback:
+        base_required=('ga4_revenue','ga4_purchases','total_spend','meta_spend','google_spend')
+    else:
+        base_required=('revenue_business','total_spend','mer','meta_spend','google_spend')
+    required=tuple(
+        k for k in base_required
+        if not(k=='meta_spend' and 'meta' in not_contracted)
+        and not(k=='google_spend' and 'google' in not_contracted)
+    )
+    valid=all(_metric_ok(metrics.get(k)) for k in required)
     return {'client_id':client_id,'period':period,'metrics':metrics,
             'source_snapshot_id':manifest.get('source_snapshot_id'),
             'data_validation':'PASS' if valid else 'BLOCKED',
+            'revenue_source':'GA4_FALLBACK' if ga4_primary_fallback else 'BUSINESS_TRUTH',
             'not_contracted_platforms':not_contracted,
             'campaign_performance':manifest.get('campaign_performance') or {},
             'measurement_confidence':manifest.get('measurement_confidence') or {'ga4':'UNKNOWN'},
