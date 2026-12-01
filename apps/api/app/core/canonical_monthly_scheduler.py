@@ -131,22 +131,173 @@ def _load_opted_in_clients(sb) -> list[dict]:
     ]
 
 
+_MOM_ONBOARDING_GRACE_DAYS = 3
+_MOM_MIN_DAY_COVERAGE_RATIO = 0.75
+
+
+def evaluate_prev_month_completeness(
+    prev_snapshot: Optional[dict],
+    prev_start: date,
+    prev_end: date,
+    *,
+    observed_days: Optional[int] = None,
+    first_observed_day: Optional[date] = None,
+    last_observed_day: Optional[date] = None,
+) -> dict:
+    """Pure completeness evaluation for the previous calendar month snapshot.
+
+    Returns `{complete: bool, expected_days, observed_days, first_observed_day,
+    period_start, period_end, reason}` so MoM comparisons are suppressed whenever
+    the previous month only has a partial onboarding window or incomplete span.
+    """
+    expected_days = (prev_end - prev_start).days + 1
+    base = {
+        "expected_days": expected_days,
+        "observed_days": observed_days,
+        "first_observed_day": str(first_observed_day) if first_observed_day else None,
+        "last_observed_day": str(last_observed_day) if last_observed_day else None,
+        "period_start": str(prev_start),
+        "period_end": str(prev_end),
+    }
+    if not prev_snapshot:
+        return {**base, "complete": False, "reason": "SNAPSHOT_NOT_FOUND"}
+
+    snap_ps = prev_snapshot.get("period_start")
+    snap_pe = prev_snapshot.get("period_end")
+    if snap_ps and str(snap_ps)[:10] != prev_start.isoformat():
+        return {**base, "complete": False, "reason": "PARTIAL_MONTH_SPAN"}
+    if snap_pe and str(snap_pe)[:10] != prev_end.isoformat():
+        return {**base, "complete": False, "reason": "PARTIAL_MONTH_SPAN"}
+
+    if first_observed_day is not None and first_observed_day > (prev_start + timedelta(days=_MOM_ONBOARDING_GRACE_DAYS)):
+        return {**base, "complete": False, "reason": "PARTIAL_ONBOARDING_WINDOW"}
+
+    if observed_days is not None and observed_days < int(expected_days * _MOM_MIN_DAY_COVERAGE_RATIO):
+        return {**base, "complete": False, "reason": "PARTIAL_DAY_COVERAGE"}
+
+    return {**base, "complete": True, "reason": None}
+
+
+def _probe_prev_month_day_coverage(
+    sb,
+    client_id: str,
+    prev_start: date,
+    prev_end: date,
+    prev_health: dict,
+) -> tuple[Optional[int], Optional[date], Optional[date]]:
+    """Best-effort read-only check of day-level coverage in the previous calendar month.
+
+    Inspects `orders` for Business-Truth clients or `ad_spend` for `business=NOT_CONTRACTED`
+    clients (e.g. VNDA). Returns `(None, None, None)` when unavailable (e.g. unit test mocks).
+    """
+    try:
+        c_res = sb.table("clients").select("id,timezone").eq("client_id", client_id).limit(1).execute()
+        if not (c_res and c_res.data and isinstance(c_res.data[0], dict) and c_res.data[0].get("id")):
+            return None, None, None
+        client_uuid = str(c_res.data[0]["id"])
+        tz_name = c_res.data[0].get("timezone") or "America/Sao_Paulo"
+    except Exception:
+        return None, None, None
+
+    if str((prev_health or {}).get("business") or "").upper() == "NOT_CONTRACTED":
+        try:
+            sp_res = (
+                sb.table("ad_spend")
+                .select("date")
+                .eq("client_id", client_uuid)
+                .gte("date", prev_start.isoformat())
+                .lte("date", prev_end.isoformat())
+                .execute()
+            )
+            days = {
+                date.fromisoformat(str(r["date"])[:10])
+                for r in (sp_res.data or [])
+                if isinstance(r, dict) and r.get("date")
+            }
+            if not days:
+                return 0, None, None
+            return len(days), min(days), max(days)
+        except Exception:
+            return None, None, None
+
+    try:
+        tz = ZoneInfo(tz_name)
+        start_utc = datetime.combine(prev_start, datetime.min.time(), tzinfo=tz).astimezone(timezone.utc)
+        end_utc = datetime.combine(prev_end, datetime.max.time(), tzinfo=tz).astimezone(timezone.utc)
+        ord_res = (
+            sb.table("orders")
+            .select("created_at,paid_at")
+            .eq("client_id", client_uuid)
+            .gte("created_at", start_utc.isoformat())
+            .lte("created_at", end_utc.isoformat())
+            .execute()
+        )
+        days: set[date] = set()
+        for r in (ord_res.data or []):
+            if not isinstance(r, dict):
+                continue
+            raw_ts = r.get("paid_at") or r.get("created_at")
+            if not raw_ts:
+                continue
+            try:
+                dt_local = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00")).astimezone(tz).date()
+                if prev_start <= dt_local <= prev_end:
+                    days.add(dt_local)
+            except Exception:
+                continue
+        if not days:
+            return 0, None, None
+        return len(days), min(days), max(days)
+    except Exception:
+        return None, None, None
+
+
+def _is_prev_snapshot_healthy(snap: dict) -> bool:
+    health = snap.get("health") if isinstance(snap.get("health"), dict) else {}
+    if not health:
+        return True
+    for src in ("business", "meta_ads", "google_ads", "ga4"):
+        st = str(health.get(src) or "").upper()
+        if st and st != "NOT_CONTRACTED" and st in _DEGRADED_STATES:
+            return False
+    return True
+
+
 def _fetch_prev_month_snapshot(sb, client_id: str, period_start: date) -> Optional[dict]:
-    """Fetch the previous month's full snapshot for MoM comparison."""
+    """Fetch the previous month's full snapshot for MoM comparison with completeness guard."""
     prev_end   = period_start - timedelta(days=1)
     prev_start = date(prev_end.year, prev_end.month, 1)
     try:
         res = (
             sb.table("core_metric_snapshots")
-            .select("metrics, health")
+            .select("metrics, health, period_start, period_end, computed_at")
             .eq("client_id", client_id)
             .eq("period_start", prev_start.isoformat())
             .eq("period_end", prev_end.isoformat())
             .order("computed_at", desc=True)
-            .limit(1)
+            .limit(10)
             .execute()
         )
-        return res.data[0] if res.data else None
+        rows = res.data or []
+        if not rows:
+            return None
+        # Prefer the most recent healthy closed-month snapshot over degraded transient retries
+        chosen = next((r for r in rows if _is_prev_snapshot_healthy(r)), rows[0])
+        snap = dict(chosen)
+        snap.setdefault("period_start", prev_start.isoformat())
+        snap.setdefault("period_end", prev_end.isoformat())
+        obs_days, first_day, last_day = _probe_prev_month_day_coverage(
+            sb, client_id, prev_start, prev_end, snap.get("health") or {}
+        )
+        snap["mom_coverage"] = evaluate_prev_month_completeness(
+            snap,
+            prev_start,
+            prev_end,
+            observed_days=obs_days,
+            first_observed_day=first_day,
+            last_observed_day=last_day,
+        )
+        return snap
     except Exception as exc:
         logger.warning("canonical_monthly: prev snapshot failed %s/%s: %s", client_id, prev_end, exc)
         return None
