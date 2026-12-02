@@ -99,13 +99,26 @@ def _load_client(sb, client_id: str) -> Optional[dict]:
         return None
 
 
-def _load_snapshot(sb, client_id: str, period_end: date) -> Optional[dict]:
-    """Latest snapshot for this client/period_end (may be multiple runs; take newest)."""
+def _load_snapshot(
+    sb,
+    client_id: str,
+    period_end: date,
+    period_start: Optional[date] = None,
+) -> Optional[dict]:
+    """
+    Latest snapshot matching exact [period_start, period_end] for this client.
+
+    Always filters by period_start (defaulting to period_end - 6 days for the
+    canonical 7-day weekly window) so daily 1-day snapshots sharing the same
+    period_end with a newer computed_at can never replace a 7-day snapshot.
+    """
+    resolved_start = period_start if period_start is not None else (period_end - timedelta(days=6))
     try:
         res = (
             sb.table("core_metric_snapshots")
             .select("id, metrics, health, computed_at, period_start, period_end")
             .eq("client_id", client_id)
+            .eq("period_start", resolved_start.isoformat())
             .eq("period_end", period_end.isoformat())
             .order("computed_at", desc=True)
             .limit(1)
@@ -113,7 +126,10 @@ def _load_snapshot(sb, client_id: str, period_end: date) -> Optional[dict]:
         )
         return res.data[0] if res.data else None
     except Exception as exc:
-        logger.warning("weekly_review: snapshot load failed %s/%s: %s", client_id, period_end, exc)
+        logger.warning(
+            "weekly_review: snapshot load failed %s/%s..%s: %s",
+            client_id, resolved_start, period_end, exc,
+        )
         return None
 
 
@@ -252,8 +268,8 @@ def build_weekly_review_contract(
 
     from .actions_loader import load_executed_actions, load_open_recommendations, load_manual_changes
 
-    snapshot       = _load_snapshot(sb, client_id, period_end)
-    prior_snapshot = _load_snapshot(sb, client_id, prior_end)
+    snapshot       = _load_snapshot(sb, client_id, period_end, period_start=period_start)
+    prior_snapshot = _load_snapshot(sb, client_id, prior_end, period_start=prior_start)
     target_truth   = _load_target_truth(sb, client_id)
     active_alerts  = _load_active_alerts(sb, client_uuid)
     executed_actions     = load_executed_actions(sb, client_uuid, period_start, period_end)
