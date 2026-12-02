@@ -30,10 +30,8 @@ _SCHEDULER_ACTOR = "delivery_scheduler_v1"
 
 def _delivery_id_for(report_id: str, version: int, recipient_hash: str) -> str:
     """Deterministic delivery_id; prevents duplicate receipts for the same target."""
-    return str(uuid.uuid5(
-        uuid.NAMESPACE_URL,
-        f"v2:delivery:{report_id}:v{version}:{recipient_hash}",
-    ))
+    from .canonical_reports import deterministic_delivery_id
+    return deterministic_delivery_id(report_id, version, recipient_hash)
 
 
 def _recipient_hash(email: str) -> str:
@@ -154,6 +152,11 @@ def run_pending_deliveries(*, _db=None, _flags=None) -> dict:
             email = rec["email"].strip().lower()
             rh    = _recipient_hash(email)
             did   = _delivery_id_for(report_id, version, rh)
+
+            # 0) Guard against legacy random-UUID manual sends already DELIVERED
+            if reports.has_delivered(report_id, version, rh):
+                summary["already_delivered"] += 1
+                continue
 
             # a) Prepare receipt (idempotent CAS)
             try:

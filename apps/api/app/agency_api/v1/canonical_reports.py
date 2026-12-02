@@ -50,7 +50,7 @@ class Transition(BaseModel):
  actor:str=Field(min_length=1)
  artifact_hash:str=Field(pattern='^[a-f0-9]{64}$')
 class Delivery(BaseModel):
- delivery_id:str
+ delivery_id:Optional[str]=None
  report_id:str
  report_version:int=Field(ge=1)
  channel:str
@@ -206,8 +206,12 @@ def list_report_deliveries(
   doc=r.get('document') or {}
   try:scope(auth,doc.get('client_id',''))
   except HTTPException:continue
-  # Never expose recipient plaintext; hash is already stored
-  out.append({k:v for k,v in doc.items() if k!='recipient'})
+  # Never expose recipient plaintext; expose only validated 64-hex SHA-256 hash
+  raw_rcpt=str(doc.get('recipient') or '').strip().lower()
+  safe_hash=raw_rcpt if len(raw_rcpt)==64 and all(c in '0123456789abcdef' for c in raw_rcpt) else None
+  item={k:v for k,v in doc.items() if k!='recipient'}
+  item['recipient_hash']=safe_hash
+  out.append(item)
  out.sort(key=lambda d:d.get('requested_at',''),reverse=True)
  return out
 
@@ -251,10 +255,17 @@ def preview_html(report_id:str,version:int=Query(1,ge=1),auth:AuthContext=Depend
 @router.post('/delivery-receipts')
 def prepare_delivery(body:Delivery,auth:AuthContext=Depends(SCOPE_PLATFORM_WRITE)):
  if not Flags.environment().REPORT_DELIVERY_ENABLED:raise HTTPException(409,'DELIVERY_DISABLED')
+ from ...core.canonical_reports import deterministic_delivery_id
  s=service()
  try:
   scope(auth,s.get(body.report_id,body.report_version)['client_id'])
-  return s.prepare_delivery(body.delivery_id,body.report_id,body.report_version,channel=body.channel,recipient_hash=body.recipient_hash,actor=auth.subject or body.actor,at=datetime.now(timezone.utc).isoformat())
+  if s.has_delivered(body.report_id,body.report_version,body.recipient_hash):
+   raise ReportError('ALREADY_DELIVERED')
+  canonical_id=deterministic_delivery_id(body.report_id,body.report_version,body.recipient_hash)
+  receipt=s.prepare_delivery(canonical_id,body.report_id,body.report_version,channel=body.channel,recipient_hash=body.recipient_hash,actor=auth.subject or body.actor,at=datetime.now(timezone.utc).isoformat())
+  if receipt.get('status')=='DELIVERED':
+   raise ReportError('ALREADY_DELIVERED')
+  return receipt
  except ReportError as e:fail(e)
 
 @router.post('/pilot-run',tags=['canonical-reports'],summary='Manual H7/H8 generation — bypasses env flags, agency admin only')
@@ -478,7 +489,11 @@ def send_delivery(delivery_id:str,body:DeliveryExecute,auth:AuthContext=Depends(
  try:
   receipt=s.get_delivery(delivery_id)
   scope(auth,receipt['client_id'])
-  result=dispatch_delivery(delivery_id,body.recipient,s)
+  if receipt.get('status')=='DELIVERED':
+   return {**receipt,'already_delivered':True,'code':'ALREADY_DELIVERED'}
+  if s.has_delivered(receipt['report_id'],receipt['report_version'],receipt['recipient']):
+   raise ReportError('ALREADY_DELIVERED')
+  result=dispatch_delivery(delivery_id,body.recipient.strip().lower(),s)
   if result['status']=='DELIVERY_FAILED':
    raise HTTPException(409,f"DELIVERY_FAILED:{result.get('error','TRANSPORT_UNAVAILABLE')}")
   return result

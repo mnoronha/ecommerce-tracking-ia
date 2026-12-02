@@ -37,6 +37,10 @@ def compute_artifact_hash(doc):
  payload={k:v for k,v in doc.items() if k not in ARTIFACT_HASH_EXCLUDE}
  return digest(_canonicalize_for_digest(payload))
 
+def deterministic_delivery_id(report_id,version,recipient_hash):
+ """Canonical UUID5 shared by manual send and canonical_delivery_scheduler."""
+ return str(uuid.uuid5(uuid.NAMESPACE_URL,f'v2:delivery:{report_id}:v{version}:{str(recipient_hash).strip().lower()}'))
+
 def verify_artifact_hash(doc):
  """Verify stored artifact_hash against canonical normalized hash (with legacy raw-digest fallback)."""
  stored=doc.get('artifact_hash') or ''
@@ -143,6 +147,28 @@ class Reports:
   row=self.store.get('delivery:'+delivery_id)
   if row is None:raise ReportError('DELIVERY_NOT_FOUND')
   return deepcopy(row['document'])
+ def find_delivered_receipt(self,report_id,version,recipient_hash):
+  """Return any DELIVERED receipt for (report_id, version, recipient_hash), checking both
+  the canonical deterministic UUID5 key and any legacy random-UUID delivery records."""
+  rh=str(recipient_hash or '').strip().lower()
+  if not rh:return None
+  canonical_key='delivery:'+deterministic_delivery_id(report_id,version,rh)
+  row=self.store.get(canonical_key)
+  if row and (row.get('document') or {}).get('status')=='DELIVERED':
+   return deepcopy(row['document'])
+  if hasattr(self.store,'find_delivered_delivery'):
+   found=self.store.find_delivered_delivery(report_id,version,rh)
+   if found:return deepcopy(found)
+  elif hasattr(self.store,'rows') and isinstance(self.store.rows,dict):
+   for k,entry in self.store.rows.items():
+    if not str(k).startswith('delivery:'):continue
+    d=(entry or {}).get('document') or {}
+    if (d.get('status')=='DELIVERED' and d.get('report_id')==report_id
+        and d.get('report_version')==version and str(d.get('recipient') or '').lower()==rh):
+     return deepcopy(d)
+  return None
+ def has_delivered(self,report_id,version,recipient_hash):
+  return self.find_delivered_receipt(report_id,version,recipient_hash) is not None
  def record_delivery_result(self,delivery_id,*,artifact_hash,provider_message_id=None,error_code=None):
   # Trusted future Core worker only. Not an API action, approval or a send.
   if bool(provider_message_id)==bool(error_code):raise ReportError('EXACT_PROVIDER_RESULT_REQUIRED')
@@ -261,6 +287,18 @@ class CoreStore:
  def cas(self,key,revision,document):
   value=self.db.rpc('canonical_report_cas',{'p_key':key,'p_revision':revision,'p_document':document}).execute().data
   return value is True
+ def find_delivered_delivery(self,report_id,version,recipient_hash):
+  """Scan delivery:* records for any DELIVERED receipt matching (report_id, version, recipient_hash)."""
+  rh=str(recipient_hash or '').strip().lower()
+  if not rh:return None
+  rows=(self.db.table('core_canonical_report_records')
+   .select('document')
+   .like('entity_key','delivery:%')
+   .contains('document',{'report_id':report_id,'report_version':version,'recipient':rh,'status':'DELIVERED'})
+   .limit(1)
+   .execute().data or [])
+  if rows:return deepcopy(rows[0].get('document'))
+  return None
  def find_completed_analysis_by_hash(self,artifact_hash,*,source_snapshot_id=None,client_id=None):
   """Return an existing COMPLETED analysis-request document matching artifact_hash (and optional client_id)."""
   if not artifact_hash:return None

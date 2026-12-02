@@ -84,6 +84,7 @@ interface DeliveryReceipt {
   channel: string
   status: string
   attempt: number
+  recipient_hash?: string | null
   sent_at?: string | null
   provider_message_id?: string | null
   error?: string | null
@@ -140,6 +141,26 @@ function fmtBRL(n?: number | null) {
 async function sha256hex(text: string): Promise<string> {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
   return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('')
+}
+
+// RFC 4122 UUIDv5 with NAMESPACE_URL (6ba7b811-9dad-11d1-80b4-00c04fd430c8)
+// Matches Python uuid.uuid5(uuid.NAMESPACE_URL, name) byte-for-byte.
+const UUID_NAMESPACE_URL_BYTES = new Uint8Array([
+  0x6b, 0xa7, 0xb8, 0x11, 0x9d, 0xad, 0x11, 0xd1,
+  0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8,
+])
+
+async function uuid5Url(name: string): Promise<string> {
+  const nameBytes = new TextEncoder().encode(name)
+  const combined = new Uint8Array(UUID_NAMESPACE_URL_BYTES.length + nameBytes.length)
+  combined.set(UUID_NAMESPACE_URL_BYTES, 0)
+  combined.set(nameBytes, UUID_NAMESPACE_URL_BYTES.length)
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-1', combined))
+  const bytes = digest.slice(0, 16)
+  bytes[6] = (bytes[6] & 0x0f) | 0x50
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
 }
 
 function periodLabel(r: Report) {
@@ -527,7 +548,7 @@ function ConfirmModal({
         <p className="text-sm text-slate-400 mb-4">
           {isApprove
             ? 'Confirme a aprovação. Após aprovado, o relatório poderá ser publicado.'
-            : 'Confirme a publicação. Versões anteriores publicadas serão substituídas.'}
+            : 'Confirme a publicação. Versões anteriores publicadas serão substituídas e, se o envio estiver habilitado para este cliente, o scheduler enviará automaticamente aos destinatários ativos em até 30 min.'}
         </p>
         <div className="bg-[#0f1117] rounded-xl border border-[#2a2f3e] px-4 py-3 mb-4 text-xs space-y-1.5 text-slate-400">
           <div className="flex justify-between">
@@ -580,11 +601,14 @@ function ConfirmModal({
 // ── Send Modal ───────────────────────────────────────────────────────────────
 
 function SendModal({
-  report, recipients, selectedRecipientId, step, error, settingsPath,
+  report, recipients, deliveredRecipientHashes, recipientHashByEmail,
+  selectedRecipientId, step, error, settingsPath,
   onSelectRecipient, onPreview, onConfirm, onClose,
 }: {
   report: Report
   recipients: Recipient[]
+  deliveredRecipientHashes: Set<string>
+  recipientHashByEmail: Record<string, string>
   selectedRecipientId: string | null
   step: string
   error?: string
@@ -595,8 +619,15 @@ function SendModal({
   onClose: () => void
 }) {
   const activeRecipients = recipients.filter(r => r.active)
-  const selectedRecipient = activeRecipients.find(r => r.id === selectedRecipientId) ?? null
-  const canSend = selectedRecipient != null
+  const isRecipientDelivered = (r: Recipient) => {
+    const hash = recipientHashByEmail[r.email.trim().toLowerCase()]
+    return Boolean(hash && deliveredRecipientHashes.has(hash))
+  }
+  const allRecipientsDelivered = activeRecipients.length > 0 && activeRecipients.every(isRecipientDelivered)
+  const selectedRecipient = activeRecipients.find(
+    r => r.id === selectedRecipientId && !isRecipientDelivered(r)
+  ) ?? null
+  const canSend = selectedRecipient != null && !allRecipientsDelivered
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -664,26 +695,47 @@ function SendModal({
                 </div>
               ) : (
                 <div className="space-y-2">
-                  {activeRecipients.map(r => (
-                    <button
-                      key={r.id}
-                      onClick={() => onSelectRecipient(r.id)}
-                      disabled={step === 'sending'}
-                      className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl border text-left transition-colors disabled:opacity-50 ${
-                        selectedRecipientId === r.id
-                          ? 'border-indigo-500 bg-indigo-600/15'
-                          : 'border-[#2a2f3e] hover:border-[#3a4050] bg-[#0f1117]'
-                      }`}
-                    >
-                      <div className={`w-3.5 h-3.5 rounded-full border-2 flex-shrink-0 ${
-                        selectedRecipientId === r.id ? 'border-indigo-400 bg-indigo-400' : 'border-slate-600'
-                      }`} />
-                      <div className="min-w-0">
-                        <p className="text-xs font-medium text-slate-200 truncate">{r.name}</p>
-                        <p className="text-[10px] text-slate-500 truncate">{r.email}</p>
-                      </div>
-                    </button>
-                  ))}
+                  {allRecipientsDelivered && (
+                    <div className="flex gap-2 p-3 bg-emerald-500/10 border border-emerald-500/25 rounded-xl mb-2">
+                      <CheckCircle size={14} className="text-emerald-400 shrink-0 mt-0.5" />
+                      <p className="text-xs text-emerald-300">
+                        Todos os destinatários ativos já receberam esta versão. Reenvio duplicado bloqueado.
+                      </p>
+                    </div>
+                  )}
+                  {activeRecipients.map(r => {
+                    const alreadySent = isRecipientDelivered(r)
+                    return (
+                      <button
+                        key={r.id}
+                        onClick={() => { if (!alreadySent) onSelectRecipient(r.id) }}
+                        disabled={step === 'sending' || alreadySent}
+                        className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl border text-left transition-colors disabled:opacity-60 ${
+                          alreadySent
+                            ? 'border-emerald-500/30 bg-emerald-500/5 cursor-not-allowed'
+                            : selectedRecipientId === r.id
+                            ? 'border-indigo-500 bg-indigo-600/15'
+                            : 'border-[#2a2f3e] hover:border-[#3a4050] bg-[#0f1117]'
+                        }`}
+                      >
+                        <div className={`w-3.5 h-3.5 rounded-full border-2 flex-shrink-0 ${
+                          alreadySent
+                            ? 'border-emerald-400 bg-emerald-400'
+                            : selectedRecipientId === r.id ? 'border-indigo-400 bg-indigo-400' : 'border-slate-600'
+                        }`} />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-medium text-slate-200 truncate">{r.name}</p>
+                          <p className="text-[10px] text-slate-500 truncate">{r.email}</p>
+                        </div>
+                        {alreadySent && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shrink-0">
+                            <CheckCircle size={10} />
+                            Enviado
+                          </span>
+                        )}
+                      </button>
+                    )
+                  })}
                 </div>
               )}
             </div>
@@ -947,10 +999,12 @@ function TestEmailModal({
 // ── Report Card ──────────────────────────────────────────────────────────────
 
 function ReportCard({
-  report, deliveryStatus, downloading, downloadingHtml,
+  report, deliveryStatus, allDelivered, deliveredCount, activeRecipientCount,
+  downloading, downloadingHtml,
   onView, onApprove, onPublish, onSend, onTestEmail, onHistory, onDownload, onPreviewHtml, onDownloadHtml,
 }: {
-  report: Report; deliveryStatus: string; downloading: boolean; downloadingHtml: boolean
+  report: Report; deliveryStatus: string; allDelivered: boolean; deliveredCount: number; activeRecipientCount: number
+  downloading: boolean; downloadingHtml: boolean
   onView: () => void; onApprove: () => void; onPublish: () => void
   onSend: () => void; onTestEmail: () => void; onHistory: () => void; onDownload: () => void
   onPreviewHtml: () => void; onDownloadHtml: () => void
@@ -976,9 +1030,23 @@ function ReportCard({
         </span>
         <span className="text-[10px] text-slate-600">v{report.version}</span>
         <span className="text-[9px] text-slate-700 font-mono">{report.canonical_engine}</span>
-        <div className={`flex items-center gap-1 ml-auto ${dm.cls}`}>
-          <DeliveryIcon size={11} />
-          <span className="text-[10px] font-medium">{dm.label}</span>
+        <div className={`flex items-center gap-1 ml-auto ${allDelivered ? 'text-emerald-400' : dm.cls}`}>
+          {allDelivered ? (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+              <CheckCircle size={11} />
+              Enviado{activeRecipientCount > 0 ? ` (${deliveredCount}/${activeRecipientCount})` : ''}
+            </span>
+          ) : deliveredCount > 0 && activeRecipientCount > 0 ? (
+            <span className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-400">
+              <CheckCircle size={11} />
+              Enviado ({deliveredCount}/{activeRecipientCount})
+            </span>
+          ) : (
+            <>
+              <DeliveryIcon size={11} />
+              <span className="text-[10px] font-medium">{dm.label}</span>
+            </>
+          )}
         </div>
       </div>
 
@@ -1030,9 +1098,18 @@ function ReportCard({
         )}
 
         {canSend && (
-          <button onClick={onSend} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600/20 border border-violet-600/30 text-violet-400 text-xs font-medium hover:bg-violet-600/30 transition-colors">
-            <Send size={12} />
-            Enviar
+          <button
+            onClick={onSend}
+            disabled={allDelivered}
+            title={allDelivered ? 'Esta versão já foi entregue para todos os destinatários ativos' : 'Enviar relatório por e-mail'}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+              allDelivered
+                ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-400/80 cursor-not-allowed opacity-75'
+                : 'bg-violet-600/20 border-violet-600/30 text-violet-400 hover:bg-violet-600/30'
+            }`}
+          >
+            {allDelivered ? <CheckCircle size={12} /> : <Send size={12} />}
+            {allDelivered ? 'Enviado' : 'Enviar'}
           </button>
         )}
 
@@ -1112,7 +1189,9 @@ export default function CanonicalReportsPage() {
   const [deliveries,      setDeliveries]      = useState<DeliveryReceipt[]>([])
   const [historyVersions, setHistoryVersions] = useState<Report[]>([])
   const [historyLoading,  setHistoryLoading]  = useState(false)
-  const [deliveryCache,  setDeliveryCache]  = useState<Record<string, string>>({})
+  const [deliveryCache,   setDeliveryCache]   = useState<Record<string, string>>({})
+  const [deliveriesByReport, setDeliveriesByReport] = useState<Record<string, DeliveryReceipt[]>>({})
+  const [recipientHashByEmail, setRecipientHashByEmail] = useState<Record<string, string>>({})
 
   const [deliverySettings, setDeliverySettings] = useState<DeliverySettings | null>(null)
   const [downloadingId,    setDownloadingId]    = useState<string | null>(null)
@@ -1169,6 +1248,86 @@ export default function CanonicalReportsPage() {
       .catch(() => {})
   }, [clientId])
 
+  // Precompute SHA-256 hashes of configured recipients so UI matches delivery receipts without plaintext
+  useEffect(() => {
+    let cancelled = false
+    const recs = deliverySettings?.recipients || []
+    if (recs.length === 0) {
+      setRecipientHashByEmail({})
+      return
+    }
+    Promise.all(
+      recs.map(async (r) => {
+        const email = r.email.trim().toLowerCase()
+        const h = await sha256hex(email)
+        return [email, h] as const
+      })
+    ).then((pairs) => {
+      if (!cancelled) setRecipientHashByEmail(Object.fromEntries(pairs))
+    }).catch(() => {})
+    return () => { cancelled = true }
+  }, [deliverySettings])
+
+  const refreshReportDeliveries = useCallback(async (reportId: string): Promise<DeliveryReceipt[]> => {
+    try {
+      const res = await fetch(`/api/v1/canonical-reports/${reportId}/deliveries`)
+      if (!res.ok) return []
+      const data: DeliveryReceipt[] = await res.json()
+      const list = Array.isArray(data) ? data : []
+      setDeliveriesByReport(prev => ({ ...prev, [reportId]: list }))
+      if (list.length > 0) {
+        const hasDelivered = list.some(d => d.status === 'DELIVERED')
+        setDeliveryCache(c => ({ ...c, [reportId]: hasDelivered ? 'DELIVERED' : list[0].status }))
+      }
+      return list
+    } catch {
+      return []
+    }
+  }, [])
+
+  // Auto-load delivery receipts for PUBLISHED reports so "Enviado" badge & button state are accurate on load
+  useEffect(() => {
+    const publishedIds = dedupedReports
+      .filter(r => r.status === 'PUBLISHED')
+      .map(r => r.report_id)
+    if (publishedIds.length === 0) return
+    let cancelled = false
+    Promise.all(
+      publishedIds.map(async (rid) => {
+        const res = await fetch(`/api/v1/canonical-reports/${rid}/deliveries`).catch(() => null)
+        if (!res || !res.ok) return null
+        const data = await res.json().catch(() => null)
+        return [rid, Array.isArray(data) ? (data as DeliveryReceipt[]) : []] as const
+      })
+    ).then((entries) => {
+      if (cancelled) return
+      const nextMap: Record<string, DeliveryReceipt[]> = {}
+      const nextCache: Record<string, string> = {}
+      for (const e of entries) {
+        if (!e) continue
+        const [rid, list] = e
+        nextMap[rid] = list
+        if (list.length > 0) {
+          nextCache[rid] = list.some(d => d.status === 'DELIVERED') ? 'DELIVERED' : list[0].status
+        }
+      }
+      setDeliveriesByReport(prev => ({ ...prev, ...nextMap }))
+      setDeliveryCache(prev => ({ ...prev, ...nextCache }))
+    }).catch(() => {})
+    return () => { cancelled = true }
+  }, [dedupedReports])
+
+  const getDeliveredHashesForReport = useCallback((report: Report): Set<string> => {
+    const list = deliveriesByReport[report.report_id] || []
+    const out = new Set<string>()
+    for (const d of list) {
+      if (d.status === 'DELIVERED' && d.report_version === report.version && d.recipient_hash) {
+        out.add(d.recipient_hash.toLowerCase())
+      }
+    }
+    return out
+  }, [deliveriesByReport])
+
   const openViewer = useCallback((report: Report) => {
     if (report.content) { setViewerReport(report); return }
     setViewerReport(report)
@@ -1213,10 +1372,14 @@ export default function CanonicalReportsPage() {
     const activeRecipients = (deliverySettings?.recipients || []).filter(r => r.active)
     const recipient = activeRecipients.find(r => r.id === sendModal.selectedRecipientId)
     if (!recipient) return
-    setSendModal(s => s ? { ...s, step: 'sending' } : null)
+    setSendModal(s => s ? { ...s, step: 'sending', error: undefined } : null)
     try {
-      const deliveryId    = crypto.randomUUID()
-      const recipientHash = await sha256hex(recipient.email.trim().toLowerCase())
+      const normalizedEmail = recipient.email.trim().toLowerCase()
+      const recipientHash   = await sha256hex(normalizedEmail)
+      // Deterministic UUID5 matching canonical_delivery_scheduler.py so manual & scheduled sends share one receipt
+      const deliveryId      = await uuid5Url(
+        `v2:delivery:${sendModal.report.report_id}:v${sendModal.report.version}:${recipientHash}`
+      )
 
       const prepRes = await fetch('/api/v1/canonical-reports/delivery-receipts', {
         method: 'POST',
@@ -1229,27 +1392,38 @@ export default function CanonicalReportsPage() {
           recipient_hash: recipientHash,
         }),
       })
+      const prepData = await prepRes.json().catch(() => ({}))
       if (!prepRes.ok) {
-        const d = await prepRes.json()
-        setSendModal(s => s ? { ...s, step: 'error', error: d?.detail || `Erro ${prepRes.status}` } : null)
+        if (prepData?.detail === 'ALREADY_DELIVERED') {
+          await refreshReportDeliveries(sendModal.report.report_id)
+          setSendModal(s => s ? { ...s, step: 'error', error: 'Este relatório já foi enviado para este destinatário.' } : null)
+          return
+        }
+        setSendModal(s => s ? { ...s, step: 'error', error: prepData?.detail || `Erro ${prepRes.status}` } : null)
         return
       }
-      const sendRes = await fetch(`/api/v1/canonical-reports/delivery-receipts/${deliveryId}/send`, {
+      const canonicalDeliveryId = prepData?.delivery_id || deliveryId
+      const sendRes = await fetch(`/api/v1/canonical-reports/delivery-receipts/${canonicalDeliveryId}/send`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ recipient: recipient.email.trim() }),
+        body: JSON.stringify({ recipient: normalizedEmail }),
       })
+      const sendData = await sendRes.json().catch(() => ({}))
       if (!sendRes.ok) {
-        const d = await sendRes.json()
-        setSendModal(s => s ? { ...s, step: 'error', error: d?.detail || `Erro ${sendRes.status}` } : null)
+        if (sendData?.detail === 'ALREADY_DELIVERED') {
+          await refreshReportDeliveries(sendModal.report.report_id)
+          setSendModal(s => s ? { ...s, step: 'error', error: 'Este relatório já foi enviado para este destinatário.' } : null)
+          return
+        }
+        setSendModal(s => s ? { ...s, step: 'error', error: sendData?.detail || `Erro ${sendRes.status}` } : null)
         return
       }
-      setDeliveryCache(c => ({ ...c, [sendModal.report.report_id]: 'DELIVERY_PENDING' }))
+      await refreshReportDeliveries(sendModal.report.report_id)
       setSendModal(s => s ? { ...s, step: 'done' } : null)
     } catch (e) {
       setSendModal(s => s ? { ...s, step: 'error', error: e instanceof Error ? e.message : String(e) } : null)
     }
-  }, [sendModal, deliverySettings])
+  }, [sendModal, deliverySettings, refreshReportDeliveries])
 
   const doTestEmail = useCallback(async () => {
     if (!testEmailModal || testSendInFlightRef.current) return
@@ -1479,28 +1653,44 @@ export default function CanonicalReportsPage() {
             </div>
           ) : (
             <div className="space-y-4">
-              {dedupedReports.map(r => (
-                <ReportCard
-                  key={`${r.report_id}-${r.version}`}
-                  report={r}
-                  deliveryStatus={deliveryCache[r.report_id] || 'NOT_SENT'}
-                  downloading={downloadingId === r.report_id}
-                  downloadingHtml={downloadingHtmlId === r.report_id}
-                  onView={() => openViewer(r)}
-                  onApprove={() => { setConfirm({ type: 'approve', report: r }); setTransitionError(null) }}
-                  onPublish={() => { setConfirm({ type: 'publish', report: r }); setTransitionError(null) }}
-                  onSend={() => setSendModal({ report: r, selectedRecipientId: null, step: 'preview' })}
-                  onTestEmail={() => setTestEmailModal({
-                    report: r,
-                    idempotencyKey: crypto.randomUUID(),
-                    step: 'confirm',
-                  })}
-                  onHistory={() => openHistory(r)}
-                  onDownload={() => doDownload(r)}
-                  onPreviewHtml={() => doPreviewHtml(r)}
-                  onDownloadHtml={() => doDownloadHtml(r)}
-                />
-              ))}
+              {dedupedReports.map(r => {
+                const activeRecs = (deliverySettings?.recipients || []).filter(rec => rec.active)
+                const deliveredHashes = getDeliveredHashesForReport(r)
+                const deliveredCount = activeRecs.filter(rec => {
+                  const h = recipientHashByEmail[rec.email.trim().toLowerCase()]
+                  return Boolean(h && deliveredHashes.has(h))
+                }).length
+                const allDelivered = r.status === 'PUBLISHED' && (
+                  activeRecs.length > 0
+                    ? deliveredCount >= activeRecs.length
+                    : deliveredHashes.size > 0
+                )
+                return (
+                  <ReportCard
+                    key={`${r.report_id}-${r.version}`}
+                    report={r}
+                    deliveryStatus={deliveryCache[r.report_id] || 'NOT_SENT'}
+                    allDelivered={allDelivered}
+                    deliveredCount={deliveredCount}
+                    activeRecipientCount={activeRecs.length}
+                    downloading={downloadingId === r.report_id}
+                    downloadingHtml={downloadingHtmlId === r.report_id}
+                    onView={() => openViewer(r)}
+                    onApprove={() => { setConfirm({ type: 'approve', report: r }); setTransitionError(null) }}
+                    onPublish={() => { setConfirm({ type: 'publish', report: r }); setTransitionError(null) }}
+                    onSend={() => setSendModal({ report: r, selectedRecipientId: null, step: 'preview' })}
+                    onTestEmail={() => setTestEmailModal({
+                      report: r,
+                      idempotencyKey: crypto.randomUUID(),
+                      step: 'confirm',
+                    })}
+                    onHistory={() => openHistory(r)}
+                    onDownload={() => doDownload(r)}
+                    onPreviewHtml={() => doPreviewHtml(r)}
+                    onDownloadHtml={() => doDownloadHtml(r)}
+                  />
+                )
+              })}
             </div>
           )}
         </div>
@@ -1562,6 +1752,8 @@ export default function CanonicalReportsPage() {
         <SendModal
           report={sendModal.report}
           recipients={deliverySettings?.recipients || []}
+          deliveredRecipientHashes={getDeliveredHashesForReport(sendModal.report)}
+          recipientHashByEmail={recipientHashByEmail}
           selectedRecipientId={sendModal.selectedRecipientId}
           step={sendModal.step}
           error={sendModal.error}
