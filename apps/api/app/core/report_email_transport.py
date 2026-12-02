@@ -253,12 +253,20 @@ def dispatch_delivery(delivery_id: str, recipient: str, reports: Reports) -> dic
 
     # Verify recipient without logging the raw address
     expected_hash = sha256(recipient.encode("utf-8")).hexdigest()
-    if receipt["recipient"] != expected_hash:
+    normalized_hash = sha256(recipient.strip().lower().encode("utf-8")).hexdigest()
+    if receipt["recipient"] not in (expected_hash, normalized_hash):
         raise ReportError("DELIVERY_HASH_MISMATCH")
 
     # Idempotency: already delivered
     if receipt["status"] == "DELIVERED":
         return receipt
+
+    # Cross-receipt duplicate guard: block if another delivery_id already DELIVERED this (report, version, recipient)
+    existing_delivered = reports.find_delivered_receipt(
+        receipt["report_id"], receipt["report_version"], receipt["recipient"]
+    )
+    if existing_delivered and existing_delivered.get("delivery_id") != delivery_id:
+        raise ReportError("ALREADY_DELIVERED")
 
     # Explicit retry from DELIVERY_FAILED
     if receipt["status"] == "DELIVERY_FAILED":
