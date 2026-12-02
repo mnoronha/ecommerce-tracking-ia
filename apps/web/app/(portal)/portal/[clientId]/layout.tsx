@@ -33,7 +33,9 @@ export default function PortalLayout({ children }: { children: React.ReactNode }
       .then(r => r.json())
       .then((d: any) => {
         const list: any[] = Array.isArray(d) ? d : (d.clients || [])
-        const c = list.find((x: any) => x.pixel_id === clientId)
+        const c = list.find((x: any) =>
+          x.pixel_id === clientId || x.client_id === clientId || x.id === clientId
+        )
         if (c) {
           setClientName(c.name || clientId)
           setLogoUrl(c.logo_url || null)

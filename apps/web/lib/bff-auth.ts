@@ -12,6 +12,7 @@ import { createClient } from '@supabase/supabase-js'
 import { NextResponse } from 'next/server'
 import type { User } from '@supabase/supabase-js'
 import { createSupabaseServerClient } from '@/lib/supabase-server'
+import { authorizeScopedClientAccess } from '@/lib/portal-auth-policy'
 
 export type AgencyRole = 'owner' | 'admin' | 'member'
 
@@ -23,6 +24,14 @@ export interface BffAgencyAuth {
 
 export type BffAuthResult =
   | { ok: true; auth: BffAgencyAuth }
+  | { ok: false; response: NextResponse }
+
+export type BffClientReadAuth =
+  | ({ kind: 'agency' } & BffAgencyAuth)
+  | { kind: 'portal'; user: User; allowedClientIds: Set<string> }
+
+export type BffClientReadAuthResult =
+  | { ok: true; auth: BffClientReadAuth }
   | { ok: false; response: NextResponse }
 
 const ALL_AGENCY_ROLES: AgencyRole[] = ['owner', 'admin', 'member']
@@ -150,6 +159,146 @@ export async function getAgencyClientIdentifierSet(agencyId: string): Promise<Se
     if (row.client_id) ids.add(String(row.client_id))
   }
   return ids
+}
+
+/**
+ * Resolve ALL canonical identifiers (`id` UUID, `pixel_id`, and `client_id` slug)
+ * for clients assigned to an authenticated portal user via `client_users` (by email)
+ * and/or `client_members` (by user_id). Only active clients are included.
+ */
+export async function getPortalUserClientIdentifierSet(user: User): Promise<Set<string>> {
+  const db = getAdminClient() ?? (await createSupabaseServerClient())
+  const directPixelIds = new Set<string>()
+  const directClientUuids = new Set<string>()
+
+  const email = (user.email ?? '').trim().toLowerCase()
+  if (email) {
+    const { data: portalRows } = await db
+      .from('client_users')
+      .select('pixel_id')
+      .ilike('email', email)
+    for (const r of portalRows ?? []) {
+      if (r.pixel_id) directPixelIds.add(String(r.pixel_id).trim())
+    }
+  }
+
+  const { data: memberRows } = await db
+    .from('client_members')
+    .select('client_id')
+    .eq('user_id', user.id)
+  for (const r of memberRows ?? []) {
+    if (r.client_id) directClientUuids.add(String(r.client_id).trim())
+  }
+
+  const ids = new Set<string>()
+  if (directPixelIds.size === 0 && directClientUuids.size === 0) {
+    return ids
+  }
+
+  const clientRows: Array<{ id?: unknown; pixel_id?: unknown; client_id?: unknown; is_active?: unknown }> = []
+
+  if (directPixelIds.size > 0) {
+    const { data } = await db
+      .from('clients')
+      .select('id, pixel_id, client_id, is_active')
+      .in('pixel_id', Array.from(directPixelIds))
+    if (data) clientRows.push(...data)
+  }
+
+  if (directClientUuids.size > 0) {
+    const { data } = await db
+      .from('clients')
+      .select('id, pixel_id, client_id, is_active')
+      .in('id', Array.from(directClientUuids))
+    if (data) clientRows.push(...data)
+  }
+
+  for (const row of clientRows) {
+    if (row.is_active === false) continue
+    if (row.id) ids.add(String(row.id))
+    if (row.pixel_id) ids.add(String(row.pixel_id))
+    if (row.client_id) ids.add(String(row.client_id))
+  }
+
+  return ids
+}
+
+/**
+ * Dual-path READ-ONLY BFF auth for endpoints shared between the Agency app
+ * and the Client Portal (`/portal/[slug]/dashboard` and subpages):
+ *   1. Valid Supabase Auth session -> 401
+ *   2. Active `agency_members` row -> agency scope (verifies `clientRef` belongs to agency)
+ *   3. Otherwise, authenticated client portal user (`client_users` or `client_members`)
+ *      -> strictly scoped to their own assigned client(s); any other `clientRef` -> 403.
+ *
+ * NEVER use this helper on write (POST/PUT/PATCH/DELETE) or admin routes.
+ */
+export async function requireClientReadBffAuth(options: {
+  clientRef: string | null
+}): Promise<BffClientReadAuthResult> {
+  const supabase = await createSupabaseServerClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) {
+    return {
+      ok: false,
+      response: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }),
+    }
+  }
+
+  const { data: member } = await supabase
+    .from('agency_members')
+    .select('agency_id, role')
+    .eq('user_id', user.id)
+    .in('role', ALL_AGENCY_ROLES)
+    .limit(1)
+    .maybeSingle()
+
+  if (member?.agency_id && member?.role) {
+    const agencyId = String(member.agency_id)
+    if (options.clientRef) {
+      const allowed = await verifyAgencyClientAccess(agencyId, options.clientRef)
+      if (!allowed) {
+        return {
+          ok: false,
+          response: NextResponse.json(
+            { error: 'Forbidden: client scope denied' },
+            { status: 403 },
+          ),
+        }
+      }
+    }
+    return {
+      ok: true,
+      auth: {
+        kind: 'agency',
+        user,
+        agencyId,
+        role: member.role as AgencyRole,
+      },
+    }
+  }
+
+  // Non-agency caller: verify client portal membership & strict own-client scope
+  const allowedClientIds = await getPortalUserClientIdentifierSet(user)
+  const decision = authorizeScopedClientAccess(
+    { kind: 'portal', allowedClientIds },
+    options.clientRef,
+  )
+  if (!decision.ok) {
+    return {
+      ok: false,
+      response: NextResponse.json({ error: decision.error }, { status: decision.status }),
+    }
+  }
+
+  return {
+    ok: true,
+    auth: {
+      kind: 'portal',
+      user,
+      allowedClientIds,
+    },
+  }
 }
 
 /**
