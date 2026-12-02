@@ -44,14 +44,73 @@ export async function proxy(request: NextRequest) {
 
     const clientId = pathname.split('/')[2]
     if (clientId && clientId !== 'acesso-negado') {
-      const { data: access } = await supabase
-        .from('client_users')
-        .select('id')
-        .eq('email', user.email ?? '')
-        .eq('pixel_id', clientId)
-        .maybeSingle()
+      const userEmail = (user.email ?? '').trim().toLowerCase()
+      let hasAccess = false
 
-      if (!access) {
+      // 1) Direct client_users match by email + pixel_id (case-insensitive email)
+      if (userEmail) {
+        const { data: cuMatch } = await supabase
+          .from('client_users')
+          .select('id')
+          .ilike('email', userEmail)
+          .eq('pixel_id', clientId)
+          .limit(1)
+          .maybeSingle()
+        if (cuMatch) hasAccess = true
+      }
+
+      // 2) Fallback: resolve via clients (supports client_members, canonical client_id slug, and agency_members)
+      if (!hasAccess) {
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clientId)
+        const filter = isUuid
+          ? `id.eq.${clientId},pixel_id.eq.${clientId},client_id.eq.${clientId}`
+          : `pixel_id.eq.${clientId},client_id.eq.${clientId}`
+
+        const { data: clientRow } = await supabase
+          .from('clients')
+          .select('id, pixel_id, agency_id')
+          .or(filter)
+          .limit(1)
+          .maybeSingle()
+
+        if (clientRow?.id) {
+          if (userEmail && clientRow.pixel_id) {
+            const { data: cuBySlug } = await supabase
+              .from('client_users')
+              .select('id')
+              .ilike('email', userEmail)
+              .eq('pixel_id', String(clientRow.pixel_id))
+              .limit(1)
+              .maybeSingle()
+            if (cuBySlug) hasAccess = true
+          }
+
+          if (!hasAccess) {
+            const { data: cmMatch } = await supabase
+              .from('client_members')
+              .select('id')
+              .eq('user_id', user.id)
+              .eq('client_id', String(clientRow.id))
+              .limit(1)
+              .maybeSingle()
+            if (cmMatch) hasAccess = true
+          }
+
+          if (!hasAccess && clientRow.agency_id) {
+            const { data: amMatch } = await supabase
+              .from('agency_members')
+              .select('agency_id')
+              .eq('user_id', user.id)
+              .eq('agency_id', String(clientRow.agency_id))
+              .in('role', ['owner', 'admin', 'member'])
+              .limit(1)
+              .maybeSingle()
+            if (amMatch) hasAccess = true
+          }
+        }
+      }
+
+      if (!hasAccess) {
         return NextResponse.redirect(new URL('/portal/acesso-negado', request.url))
       }
     }

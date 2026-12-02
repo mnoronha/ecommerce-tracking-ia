@@ -7,7 +7,10 @@
  */
 import { NextResponse }      from 'next/server'
 import { createSupabaseServerClient } from '@/lib/supabase-server'
-import { getAgencyClientIdentifierSet } from '@/lib/bff-auth'
+import {
+  getAgencyClientIdentifierSet,
+  getPortalUserClientIdentifierSet,
+} from '@/lib/bff-auth'
 
 const _BASE =
   process.env.AGENCY_API_BASE_URL ||
@@ -38,22 +41,9 @@ export async function GET() {
     agencyClients.forEach((id) => allowedIds.add(id))
   } else {
     // Portal user: restrict strictly to their own client_users / client_members rows
-    if (user.email) {
-      const { data: portalRows } = await supabase
-        .from('client_users')
-        .select('pixel_id')
-        .eq('email', user.email)
-      for (const r of portalRows ?? []) {
-        if (r.pixel_id) allowedIds.add(String(r.pixel_id))
-      }
-    }
-    const { data: memberRows } = await supabase
-      .from('client_members')
-      .select('client_id')
-      .eq('user_id', user.id)
-    for (const r of memberRows ?? []) {
-      if (r.client_id) allowedIds.add(String(r.client_id))
-    }
+    // (resolves id UUID, pixel_id, and canonical client_id slug consistently)
+    const portalClients = await getPortalUserClientIdentifierSet(user)
+    portalClients.forEach((id) => allowedIds.add(id))
 
     if (allowedIds.size === 0) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })

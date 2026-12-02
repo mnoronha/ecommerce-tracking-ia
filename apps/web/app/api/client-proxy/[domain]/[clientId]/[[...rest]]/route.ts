@@ -12,7 +12,11 @@
  */
 import type { NextRequest } from 'next/server'
 import { NextResponse } from 'next/server'
-import { hasUnsafePathSegments, requireAgencyBffAuth } from '@/lib/bff-auth'
+import {
+  hasUnsafePathSegments,
+  requireAgencyBffAuth,
+  requireClientReadBffAuth,
+} from '@/lib/bff-auth'
 import {
   buildClientProxyUpstreamPath,
   isClientProxyAllowed,
@@ -46,7 +50,12 @@ async function handleProxy(
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  const check = await requireAgencyBffAuth({ clientRef: clientId })
+  // GET allows authenticated agency members (own agency clients) AND portal users
+  // (strictly own client). POST triggers remain agency-only.
+  const check =
+    method === 'GET'
+      ? await requireClientReadBffAuth({ clientRef: clientId })
+      : await requireAgencyBffAuth({ clientRef: clientId })
   if (!check.ok) return check.response
 
   const key = process.env.AGENCY_API_PLATFORM_KEY || ''

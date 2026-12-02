@@ -13,8 +13,14 @@ import {
   getAgencyClientIdentifierSet,
   hasUnsafePathSegments,
   requireAgencyBffAuth,
+  requireClientReadBffAuth,
   verifyAgencyClientAccess,
 } from '@/lib/bff-auth'
+import {
+  applyPortalV1QueryGuards,
+  filterPortalV1ResponseBody,
+  isPortalV1GetAllowed,
+} from '@/lib/portal-auth-policy'
 
 const _BASE =
   process.env.AGENCY_API_BASE_URL ||
@@ -59,10 +65,27 @@ export async function GET(
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  // ── 1. Session + agency_members + client_id guard ───────────────────────────
+  // ── 1. Session + membership + client_id guard ───────────────────────────────
+  // Portal users are permitted ONLY on strictly allowlisted client-scoped GET routes.
+  // All other GET routes (lists, admin, jobs, delivery-settings, etc.) require agency_members.
   const clientRef = extractClientRef(segments, req)
-  const check = await requireAgencyBffAuth({ clientRef })
-  if (!check.ok) return check.response
+  const portalEligible = isPortalV1GetAllowed(segments, clientRef)
+
+  let callerKind: 'agency' | 'portal' = 'agency'
+  let agencyIdForList: string | null = null
+
+  if (portalEligible) {
+    const check = await requireClientReadBffAuth({ clientRef })
+    if (!check.ok) return check.response
+    callerKind = check.auth.kind
+    if (check.auth.kind === 'agency') {
+      agencyIdForList = check.auth.agencyId
+    }
+  } else {
+    const check = await requireAgencyBffAuth({ clientRef })
+    if (!check.ok) return check.response
+    agencyIdForList = check.auth.agencyId
+  }
 
   // ── 2. Build upstream URL ───────────────────────────────────────────────────
   const path = segments.join('/')
@@ -71,6 +94,10 @@ export async function GET(
   const upstream = new URL(`/agency/v1/${path}`, _BASE)
   req.nextUrl.searchParams.forEach((v, k) => upstream.searchParams.set(k, v))
 
+  if (callerKind === 'portal') {
+    applyPortalV1QueryGuards(segments, upstream.searchParams)
+  }
+
   // ── 3. Forward ──────────────────────────────────────────────────────────────
   try {
     const res  = await fetch(upstream.toString(), {
@@ -78,12 +105,23 @@ export async function GET(
       cache: 'no-store',
     })
     const body = await res.json().catch(() => null)
-    if (res.ok && segments.length === 1 && segments[0] === 'clients' && Array.isArray(body)) {
-      const allowed = await getAgencyClientIdentifierSet(check.auth.agencyId)
+    if (
+      res.ok &&
+      agencyIdForList &&
+      segments.length === 1 &&
+      segments[0] === 'clients' &&
+      Array.isArray(body)
+    ) {
+      const allowed = await getAgencyClientIdentifierSet(agencyIdForList)
       return NextResponse.json(
         body.filter((item) => isClientItemAllowed(item, allowed)),
         { status: res.status },
       )
+    }
+    if (res.ok && callerKind === 'portal') {
+      return NextResponse.json(filterPortalV1ResponseBody(segments, body), {
+        status: res.status,
+      })
     }
     return NextResponse.json(body, { status: res.status })
   } catch {
