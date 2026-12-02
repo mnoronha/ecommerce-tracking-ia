@@ -108,7 +108,7 @@ def run_token_health_check() -> None:
     try:
         result = (
             sb.table("clients")
-            .select("id, pixel_id, meta_access_token, meta_token_expires_at, meta_token_health, alert_email, slack_webhook_url")
+            .select("id, client_id, pixel_id, meta_access_token, meta_token_expires_at, meta_token_health, alert_email, slack_webhook_url")
             .eq("is_active", True)
             .not_.is_("meta_access_token", "null")
             .execute()
@@ -140,11 +140,41 @@ def run_token_health_check() -> None:
 
 
 def _notify_degraded(client: dict, new_health: str) -> None:
-    """Send Slack alert when token health degrades. Best-effort, never raises."""
+    """Send Slack + Telegram critical alert when token health degrades. Best-effort, never raises."""
+    pixel_id = client.get("pixel_id") or "unknown"
+    client_slug = client.get("client_id") or pixel_id
+
+    # Critical immediate Telegram alert ONLY when token actually expires (not expiring_soon)
+    if new_health == "expired":
+        try:
+            from ..core.telegram_outbox import (
+                CATEGORY_CRITICAL,
+                build_critical_dedupe_key,
+                send_with_outbox,
+                should_suppress_for_quiet_hours,
+            )
+            if not should_suppress_for_quiet_hours("META_TOKEN_EXPIRED"):
+                dedupe_key = build_critical_dedupe_key(client_slug, "META_TOKEN_EXPIRED", "meta")
+                tg_text = (
+                    f"🔑 <b>[{client_slug}] Token Meta Ads expirado</b>\n\n"
+                    f"A integração Meta Ads / CAPI parou de funcionar. "
+                    f"Reconecte em Settings → Meta."
+                )
+                send_with_outbox(
+                    get_supabase(),
+                    dedupe_key=dedupe_key,
+                    category=CATEGORY_CRITICAL,
+                    text=tg_text,
+                    client_id=client_slug,
+                    alert_type="META_TOKEN_EXPIRED",
+                    severity="HIGH",
+                )
+        except Exception as exc:
+            logger.debug("meta_token_health: telegram notification failed: %s", exc)
+
     webhook = client.get("slack_webhook_url")
     if not webhook:
         return
-    pixel_id = client.get("pixel_id") or "unknown"
     msg = (
         f":warning: Meta token *{new_health}* para cliente `{pixel_id}`. "
         f"Reconecte em Settings → Meta para evitar interrupção do CAPI."
