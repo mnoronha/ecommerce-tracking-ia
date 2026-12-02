@@ -24,6 +24,7 @@ from .canonical_weekly_scheduler import run_canonical_weekly_all_clients as _run
 from .change_history_scheduler import run_change_history_all_clients as _run_change_history
 from .core_scheduler import run_core_pipeline_all_clients
 from .monthly_review import run_monthly_review_all_clients
+from .morning_briefing import run_morning_briefing as _run_morning_briefing
 from .notion_adapter import NotionTaskAdapter as _NotionAdapter
 from .outcome_evaluator import evaluate_pending_outcomes as _evaluate_pending_outcomes
 from .scheduler_registry import register as _register_scheduler
@@ -263,6 +264,16 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
         id="notion_poll_updates",
         max_instances=1,
         misfire_grace_time=300,
+    )
+    # Single daily Morning Briefing at 08:00 BRT (11:00 UTC), idempotent via core_telegram_outbox
+    scheduler.add_job(
+        _run_morning_briefing,
+        "cron",
+        hour=11,
+        minute=0,
+        id="morning_briefing_brt",
+        max_instances=1,
+        misfire_grace_time=3600,
     )
 
     return scheduler, runs

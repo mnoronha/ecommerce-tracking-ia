@@ -586,3 +586,19 @@ def admin_shopify_reconciliation_ledger(
         raise HTTPException(422, detail=str(exc))
     except RuntimeError as exc:
         raise HTTPException(502, detail=str(exc))
+
+
+@admin_router.post(
+    "/telegram/morning-briefing",
+    summary="Preview or dispatch the daily 08:00 BRT Telegram Morning Briefing (agency_admin only)",
+)
+def admin_run_morning_briefing(
+    _auth: Annotated[AuthContext, Depends(SCOPE_ADMIN_ONLY)],
+    dry_run: bool = Query(
+        True,
+        description="When true (default), renders and returns the briefing without sending to Telegram.",
+    ),
+) -> dict[str, Any]:
+    from ...core.morning_briefing import run_morning_briefing
+
+    return run_morning_briefing(dry_run=dry_run)

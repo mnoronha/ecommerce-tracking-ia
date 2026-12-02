@@ -1,170 +1,129 @@
 """
-Telegram dispatcher for budget pacing and target pacing alerts.
+Telegram dispatcher for CRITICAL immediate operational/performance alerts.
 
-Uses the same persistent delivery dedup framework as balance_notifier.py:
-  - Never sent → send.
-  - Already sent (status='sent') → skip (restart-safe).
-  - Failed delivery (status='failed') → retry on next tick.
-  - Alert resolved → auto-resolved by evaluator; no action here.
-
-Alert types handled:
-  BUDGET_PACING_LOW / BUDGET_PACING_HIGH
-  PROJECTED_OVERSPEND / PROJECTED_UNDERSPEND
-  REVENUE_TARGET_AT_RISK / CONVERSIONS_TARGET_AT_RISK / LEADS_TARGET_AT_RISK
-  MER_BELOW_TARGET
-  ROAS_BELOW_TARGET / CPA_ABOVE_TARGET (performance alerts, piggybacked here)
+Consolidated policy (PR 2 — Telegram Unified Outbox):
+  - Immediate Telegram send ONLY for real critical HIGH-severity events:
+      * REVENUE_DROP (HIGH)
+      * CONVERSIONS_DROP (HIGH)
+      * SOURCE_ERROR (HIGH, NEW only: occurrence_count <= 1 or created within 24h)
+      * TOKEN_EXPIRED / META_TOKEN_EXPIRED / GOOGLE_TOKEN_EXPIRED (HIGH)
+  - All MEDIUM / pacing / target / informational alerts (BUDGET_PACING_*,
+    PROJECTED_OVERSPEND/UNDERSPEND, *_TARGET_AT_RISK, MER/ROAS/CPA, SPEND_DROP,
+    SOURCE_STALE) are silenced from immediate Telegram and consolidated into
+    the single 08:00 BRT Morning Briefing (`morning_briefing.py`).
+  - Persistent 24h deduplication via `core_telegram_outbox` (`dedupe_key`),
+    respecting `alerts.silenced_until`, BRT quiet hours (22:00–07:59 BRT),
+    `max_attempts = 3`, and fail-fast on permanent HTTP 4xx errors.
 """
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
-from typing import Optional
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Optional
 
 from ..database import get_supabase
-from ..services import telegram
+from .telegram_outbox import (
+    CATEGORY_CRITICAL,
+    build_critical_dedupe_key,
+    is_alert_silenced,
+    send_with_outbox,
+    should_suppress_for_quiet_hours,
+)
 
 logger = logging.getLogger(__name__)
 
-_PACING_TELEGRAM_TYPES = frozenset({
-    "BUDGET_PACING_LOW",
-    "BUDGET_PACING_HIGH",
-    "PROJECTED_OVERSPEND",
-    "PROJECTED_UNDERSPEND",
-    "REVENUE_TARGET_AT_RISK",
-    "CONVERSIONS_TARGET_AT_RISK",
-    "LEADS_TARGET_AT_RISK",
-    "MER_BELOW_TARGET",
-    "ROAS_BELOW_TARGET",
-    "CPA_ABOVE_TARGET",
+# Strict allowlist for immediate Telegram dispatch (all other alerts go to 08:00 BRT briefing).
+_CRITICAL_IMMEDIATE_TYPES = frozenset({
+    "REVENUE_DROP",
+    "CONVERSIONS_DROP",
+    "SOURCE_ERROR",
+    "TOKEN_EXPIRED",
+    "META_TOKEN_EXPIRED",
+    "GOOGLE_TOKEN_EXPIRED",
 })
 
 _EMOJI = {
-    "BUDGET_PACING_LOW":          "📉",
-    "BUDGET_PACING_HIGH":         "📈",
-    "PROJECTED_OVERSPEND":        "🔴",
-    "PROJECTED_UNDERSPEND":       "⚠️",
-    "REVENUE_TARGET_AT_RISK":     "🚨",
-    "CONVERSIONS_TARGET_AT_RISK": "🚨",
-    "LEADS_TARGET_AT_RISK":       "🚨",
-    "MER_BELOW_TARGET":           "📊",
-    "ROAS_BELOW_TARGET":          "📊",
-    "CPA_ABOVE_TARGET":           "📊",
+    "REVENUE_DROP":          "🚨",
+    "CONVERSIONS_DROP":      "🚨",
+    "SOURCE_ERROR":          "🔴",
+    "TOKEN_EXPIRED":         "🔑",
+    "META_TOKEN_EXPIRED":    "🔑",
+    "GOOGLE_TOKEN_EXPIRED":  "🔑",
 }
 
+_SOURCE_ERROR_NEW_WINDOW_HOURS = 24
 
-# ── Persistent dedup (identical to balance_notifier.py) ───────────────────────
 
-def _has_successful_delivery(sb, alert_id: str, channel: str = "telegram") -> bool:
+def _parse_dt(value: object) -> Optional[datetime]:
+    if not value:
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
     try:
-        res = (
-            sb.table("core_notification_deliveries")
-            .select("id")
-            .eq("alert_id", alert_id)
-            .eq("channel", channel)
-            .eq("status", "sent")
-            .limit(1)
-            .execute()
-        )
-        return bool(res.data)
-    except Exception as exc:
-        logger.warning("pacing_notifier: delivery lookup failed %s: %s", alert_id, exc)
-        return True  # conservative — skip to avoid flood on DB error
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except (ValueError, TypeError):
+        return None
 
 
-def _record_delivery(
-    sb,
-    alert_id: str,
-    channel: str,
-    status: str,
-    alert_type: str,
-    severity: str,
-    provider_response: Optional[dict] = None,
-    error: Optional[str] = None,
-) -> None:
-    try:
-        sb.table("core_notification_deliveries").insert({
-            "alert_id":           alert_id,
-            "channel":            channel,
-            "status":             status,
-            "alert_type_at_send": alert_type,
-            "severity_at_send":   severity,
-            "provider_response":  provider_response,
-            "error":              error,
-        }).execute()
-    except Exception as exc:
-        logger.error(
-            "pacing_notifier: failed to record delivery %s/%s/%s: %s",
-            alert_id, channel, status, exc,
-        )
+def _is_new_source_error(alert: dict, now_utc: datetime) -> bool:
+    """Only notify SOURCE_ERROR immediately when newly opened (not chronic legacy errors)."""
+    occ = alert.get("occurrence_count")
+    if occ is not None:
+        try:
+            if int(occ) <= 1:
+                return True
+        except (TypeError, ValueError):
+            pass
+    created_at = _parse_dt(alert.get("created_at"))
+    if created_at is not None:
+        return (now_utc - created_at) <= timedelta(hours=_SOURCE_ERROR_NEW_WINDOW_HOURS)
+    return False
 
 
-def _append_sent_via(sb, alert_id: str, channel: str) -> None:
-    try:
-        row = (
-            sb.table("alerts")
-            .select("sent_via")
-            .eq("id", alert_id)
-            .limit(1)
-            .execute()
-        ).data
-        current_via = list((row[0].get("sent_via") or []) if row else [])
-        if channel not in current_via:
-            current_via.append(channel)
-            sb.table("alerts").update({"sent_via": current_via}).eq("id", alert_id).execute()
-    except Exception as exc:
-        logger.warning("pacing_notifier: sent_via update failed %s: %s", alert_id, exc)
+def _extract_dimension(alert: dict) -> str:
+    data = alert.get("data") or {}
+    for key in ("source_key", "platform", "channel", "metric_key"):
+        val = data.get(key)
+        if val:
+            return str(val)
+    fp = str(alert.get("fingerprint") or "")
+    if fp:
+        parts = fp.split(":")
+        if len(parts) >= 3:
+            return ":".join(parts[2:])
+    return str(alert.get("id") or "default")[:16]
 
 
-# ── Message builder ────────────────────────────────────────────────────────────
-
-def _build_message(alert: dict) -> str:
-    data       = alert.get("data") or {}
-    alert_type = alert.get("type", "")
-    emoji      = _EMOJI.get(alert_type, "⚠️")
-    client_id  = str(data.get("client_id") or "—")
-    platform   = str(data.get("platform") or "")
-    plat_label = f" — {platform.capitalize()}" if platform else ""
-    period     = str(data.get("period_label") or "")
-    period_lbl = f" ({period})" if period else ""
-
-    # Use alert title/message stored in DB (already human-readable)
-    title   = str(alert.get("title") or alert_type)
+def _build_message(alert: dict, client_id: str) -> str:
+    alert_type = str(alert.get("type") or "")
+    emoji = _EMOJI.get(alert_type, "🚨")
+    title = str(alert.get("title") or alert_type)
     message = str(alert.get("message") or "")
-
     lines = [
-        f"{emoji} <b>{title}{period_lbl}</b>",
+        f"{emoji} <b>[{client_id}] {title}</b>",
         "",
         message,
     ]
-
-    # Append key numeric context from evidence when available
-    pacing_ratio = data.get("pacing_ratio")
-    if pacing_ratio is not None:
-        lines.append(f"Pacing: <b>{pacing_ratio*100:.1f}%</b> do esperado")
-
-    attainment = data.get("attainment_pct")
-    if attainment is not None:
-        lines.append(f"Atingimento MTD: <b>{attainment*100:.1f}%</b>")
-
-    actual_mer = data.get("actual_mer")
-    if actual_mer is not None:
-        target_mer = data.get("target_mer")
-        if target_mer:
-            lines.append(f"MER: <b>{actual_mer:.2f}x</b> vs meta <b>{target_mer:.2f}x</b>")
-
-    return "\n".join(lines)
+    return "\n".join(line for line in lines if line is not None)
 
 
-# ── Dispatcher ─────────────────────────────────────────────────────────────────
-
-def dispatch_pacing_notifications(client_id: str) -> dict:
+def dispatch_pacing_notifications(
+    client_id: str,
+    *,
+    _db=None,
+    now_utc: Optional[datetime] = None,
+    send_fn: Optional[Callable[[str], tuple[bool, dict[str, Any]]]] = None,
+) -> dict:
     """
-    Read OPEN pacing/target alerts for this client and dispatch
-    Telegram messages using persistent delivery dedup.
+    Evaluate OPEN critical alerts for `client_id` and dispatch immediate Telegram
+    notifications through `core_telegram_outbox`.
 
-    Called by core_scheduler after budget + target pacing evaluation.
+    Function name is preserved for backwards compatibility with `core_scheduler.py`
+    and existing unit test mocks.
     """
-    sb = get_supabase()
+    sb = _db or get_supabase()
+    now = now_utc or datetime.now(timezone.utc)
 
     # Resolve client UUID
     try:
@@ -183,13 +142,13 @@ def dispatch_pacing_notifications(client_id: str) -> dict:
     if not client_uuid:
         return {"error": f"client not found: {client_id}"}
 
-    # Load OPEN pacing alerts
+    # Load OPEN critical alerts in allowlist only
     try:
         alert_res = (
             sb.table("alerts")
-            .select("id, type, severity, title, message, data")
+            .select("id, type, severity, title, message, data, fingerprint, occurrence_count, silenced_until, created_at")
             .eq("client_id", client_uuid)
-            .in_("type", list(_PACING_TELEGRAM_TYPES))
+            .in_("type", list(_CRITICAL_IMMEDIATE_TYPES))
             .eq("status", "OPEN")
             .is_("resolved_at", "null")
             .execute()
@@ -199,49 +158,69 @@ def dispatch_pacing_notifications(client_id: str) -> dict:
         logger.error("pacing_notifier: alert load failed %s: %s", client_id, exc)
         return {"error": str(exc)}
 
-    sent    = 0
+    sent = 0
     skipped = 0
-    failed  = 0
+    suppressed = 0
+    failed = 0
 
     for alert in alerts:
-        alert_id   = alert["id"]
-        alert_type = alert.get("type", "")
-        severity   = alert.get("severity", "")
+        alert_id = alert["id"]
+        alert_type = str(alert.get("type") or "")
+        severity = str(alert.get("severity") or "").upper()
 
-        if _has_successful_delivery(sb, alert_id, "telegram"):
-            skipped += 1
+        # 1. Require HIGH / CRITICAL severity
+        if severity not in ("HIGH", "CRITICAL"):
+            suppressed += 1
             continue
 
-        text   = _build_message(alert)
-        ok, tg = telegram.send_message(text)
+        # 2. SOURCE_ERROR only fires immediately when newly opened (not chronic)
+        if alert_type == "SOURCE_ERROR" and not _is_new_source_error(alert, now):
+            suppressed += 1
+            continue
 
-        if ok:
-            _record_delivery(
-                sb, alert_id, "telegram", "sent",
-                alert_type=alert_type, severity=severity,
-                provider_response=tg,
-            )
-            _append_sent_via(sb, alert_id, "telegram")
+        # 3. Respect alerts.silenced_until
+        if is_alert_silenced(alert, now):
+            suppressed += 1
+            continue
+
+        # 4. Respect BRT quiet hours (22:00–07:59 BRT)
+        if should_suppress_for_quiet_hours(alert_type, now):
+            suppressed += 1
+            continue
+
+        dimension = _extract_dimension(alert)
+        dedupe_key = build_critical_dedupe_key(client_id, alert_type, dimension, now)
+        text = _build_message(alert, client_id)
+
+        outcome = send_with_outbox(
+            sb,
+            dedupe_key=dedupe_key,
+            category=CATEGORY_CRITICAL,
+            text=text,
+            client_id=client_id,
+            alert_id=alert_id,
+            alert_type=alert_type,
+            severity=severity,
+            now_utc=now,
+            send_fn=send_fn,
+        )
+
+        st = outcome.get("outcome")
+        if st == "sent":
             sent += 1
-            logger.info(
-                "pacing_notifier: sent telegram for %s/%s message_id=%s",
-                client_id, alert_id, tg.get("message_id"),
-            )
+        elif st in ("deduped", "skipped_permanent_failure", "skipped_max_attempts"):
+            skipped += 1
         else:
-            _record_delivery(
-                sb, alert_id, "telegram", "failed",
-                alert_type=alert_type, severity=severity,
-                provider_response=tg,
-                error=tg.get("reason", "unknown"),
-            )
             failed += 1
-            logger.warning(
-                "pacing_notifier: telegram delivery failed %s/%s reason=%s",
-                client_id, alert_id, tg.get("reason"),
-            )
 
     logger.info(
-        "pacing_notifier: %s — sent=%d skipped=%d failed=%d",
-        client_id, sent, skipped, failed,
+        "pacing_notifier: %s — sent=%d skipped=%d suppressed=%d failed=%d",
+        client_id, sent, skipped, suppressed, failed,
     )
-    return {"client_id": client_id, "sent": sent, "skipped": skipped, "failed": failed}
+    return {
+        "client_id":  client_id,
+        "sent":       sent,
+        "skipped":    skipped,
+        "suppressed": suppressed,
+        "failed":     failed,
+    }
