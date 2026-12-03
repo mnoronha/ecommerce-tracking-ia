@@ -90,6 +90,7 @@ def _run_one(
     period_end: date,
     *,
     persist_campaign_rows: bool = True,
+    capture_campaign_period: bool = False,
 ) -> tuple[str, Optional[str]]:
     """Run pipeline for one client. Returns (status, error)."""
     from ..core.pipeline import run_pipeline  # local import avoids circular at module load
@@ -101,6 +102,7 @@ def _run_one(
             period_start,
             period_end,
             persist_campaign_rows=persist_campaign_rows,
+            capture_campaign_period=capture_campaign_period,
         )
         snapshot_id = result.snapshot_id
         if result.error:
@@ -142,10 +144,19 @@ def run_core_pipeline_all_clients() -> None:
         len(client_ids), period_start, period_end, period_end,
     )
 
+    # On Mondays, the 7d window [period_start..period_end] is the exact closed Mon–Sun week:
+    # capture canonical campaign_period evidence alongside the snapshot for H7 weekly reports.
+    is_closed_weekly_window = (period_end.weekday() == 6 and (period_end - period_start).days == 6)
+
     for client_id in client_ids:
         # 1. Closed 7-day snapshot
         job_id = _insert_running_job(sb, client_id, period_end)
-        status, error = _run_one(client_id, period_start, period_end)
+        status, error = _run_one(
+            client_id,
+            period_start,
+            period_end,
+            capture_campaign_period=is_closed_weekly_window,
+        )
         if job_id:
             _finish_job(sb, job_id, status, error)
         logger.info("core_scheduler: %s (7d) → %s", client_id, status)
