@@ -29,6 +29,7 @@ import os
 import signal
 import sys
 import threading
+import time
 from typing import Any, Callable, Optional
 
 from .config import settings
@@ -37,6 +38,78 @@ from .core.worker_lock import DEFAULT_WORKER_LOCK_NAME, PostgresAdvisoryLock
 
 logger = logging.getLogger("app.worker")
 
+DEFAULT_LOCK_ACQUIRE_TIMEOUT_SECONDS = 90.0
+DEFAULT_LOCK_RETRY_INTERVAL_SECONDS = 3.0
+DEFAULT_LOCK_MAX_RETRY_INTERVAL_SECONDS = 10.0
+
+
+def _acquire_lock_with_retry(
+    worker_lock: PostgresAdvisoryLock,
+    *,
+    shutdown_evt: threading.Event,
+    timeout_seconds: float,
+    retry_interval_seconds: float,
+    max_retry_interval_seconds: float = DEFAULT_LOCK_MAX_RETRY_INTERVAL_SECONDS,
+    monotonic_fn: Callable[[], float] = time.monotonic,
+) -> tuple[bool, bool]:
+    """
+    Attempt to acquire `worker_lock`, retrying with capped exponential backoff
+    until `timeout_seconds` elapses or `shutdown_evt` is set.
+
+    Returns `(acquired, interrupted_by_shutdown)`.
+    """
+    start = monotonic_fn()
+    deadline = start + max(0.0, timeout_seconds)
+    base_interval = max(0.0, retry_interval_seconds)
+    cap_interval = max(base_interval, max_retry_interval_seconds)
+    attempt = 0
+
+    while True:
+        attempt += 1
+        if worker_lock.acquire():
+            if attempt > 1:
+                logger.info(
+                    "worker: acquired pg_try_advisory_lock (%s) on attempt %d after %.1fs",
+                    worker_lock.lock_name,
+                    attempt,
+                    max(0.0, monotonic_fn() - start),
+                )
+            return True, False
+
+        if shutdown_evt.is_set():
+            logger.info(
+                "worker: shutdown requested while waiting for pg_try_advisory_lock (%s) — exiting cleanly",
+                worker_lock.lock_name,
+            )
+            return False, True
+
+        remaining = deadline - monotonic_fn()
+        if remaining <= 0.0:
+            logger.error(
+                "worker: failed to acquire pg_try_advisory_lock (%s) after %.1fs (%d attempt(s)) — "
+                "exiting with code 1 so orchestrator restarts",
+                worker_lock.lock_name,
+                max(0.0, monotonic_fn() - start),
+                attempt,
+            )
+            return False, False
+
+        backoff = min(cap_interval, base_interval * (1.5 ** (attempt - 1))) if base_interval > 0 else 0.0
+        sleep_s = min(remaining, backoff)
+        logger.info(
+            "worker: pg_try_advisory_lock (%s) busy (attempt %d) — retrying in %.1fs (%.1fs remaining)",
+            worker_lock.lock_name,
+            attempt,
+            sleep_s,
+            remaining,
+        )
+        if sleep_s > 0.0 and shutdown_evt.wait(timeout=sleep_s):
+            logger.info(
+                "worker: shutdown requested while waiting for pg_try_advisory_lock (%s) — exiting cleanly",
+                worker_lock.lock_name,
+            )
+            return False, True
+
 
 def run_worker(
     *,
@@ -44,14 +117,19 @@ def run_worker(
     scheduler_factory: Optional[Callable[[], tuple[Any, dict]]] = None,
     heartbeat_seconds: float = 30.0,
     stop_event: Optional[threading.Event] = None,
+    acquire_timeout_seconds: float = DEFAULT_LOCK_ACQUIRE_TIMEOUT_SECONDS,
+    acquire_retry_interval_seconds: float = DEFAULT_LOCK_RETRY_INTERVAL_SECONDS,
+    acquire_max_retry_interval_seconds: float = DEFAULT_LOCK_MAX_RETRY_INTERVAL_SECONDS,
+    monotonic_fn: Callable[[], float] = time.monotonic,
 ) -> int:
     """
-    Acquire the PostgreSQL advisory lock, run APScheduler until stopped (or lock lost),
-    and release cleanly on shutdown.
+    Acquire the PostgreSQL advisory lock (retrying with backoff during rolling deploys),
+    run APScheduler until stopped (or lock lost), and release cleanly on shutdown.
 
     Returns:
-      0 — clean shutdown (SIGTERM/SIGINT or lock already held by another leader)
-      1 — lock connection lost mid-run (triggers orchestrator restart)
+      0 — clean shutdown (SIGTERM/SIGINT)
+      1 — failed to acquire lock before timeout or lock connection lost mid-run
+          (triggers orchestrator restart)
     """
     worker_lock = lock or PostgresAdvisoryLock(
         lock_name=os.getenv("WORKER_LOCK_NAME", DEFAULT_WORKER_LOCK_NAME),
@@ -59,12 +137,16 @@ def run_worker(
     shutdown_evt = stop_event or threading.Event()
     make_scheduler = scheduler_factory or build_scheduler
 
-    if not worker_lock.acquire():
-        logger.warning(
-            "worker: did not acquire pg_try_advisory_lock (%s) — exiting without starting APScheduler",
-            worker_lock.lock_name,
-        )
-        return 0
+    acquired, interrupted = _acquire_lock_with_retry(
+        worker_lock,
+        shutdown_evt=shutdown_evt,
+        timeout_seconds=acquire_timeout_seconds,
+        retry_interval_seconds=acquire_retry_interval_seconds,
+        max_retry_interval_seconds=acquire_max_retry_interval_seconds,
+        monotonic_fn=monotonic_fn,
+    )
+    if not acquired:
+        return 0 if interrupted else 1
 
     scheduler = None
     exit_code = 0
@@ -111,7 +193,18 @@ def main() -> None:
     signal.signal(signal.SIGINT, _handle_signal)
 
     heartbeat_s = float(os.getenv("WORKER_HEARTBEAT_SECONDS", "30"))
-    code = run_worker(heartbeat_seconds=heartbeat_s, stop_event=stop_event)
+    acquire_timeout_s = float(
+        os.getenv("WORKER_LOCK_ACQUIRE_TIMEOUT_SECONDS", str(DEFAULT_LOCK_ACQUIRE_TIMEOUT_SECONDS))
+    )
+    acquire_retry_s = float(
+        os.getenv("WORKER_LOCK_RETRY_INTERVAL_SECONDS", str(DEFAULT_LOCK_RETRY_INTERVAL_SECONDS))
+    )
+    code = run_worker(
+        heartbeat_seconds=heartbeat_s,
+        stop_event=stop_event,
+        acquire_timeout_seconds=acquire_timeout_s,
+        acquire_retry_interval_seconds=acquire_retry_s,
+    )
     sys.exit(code)
 
 
