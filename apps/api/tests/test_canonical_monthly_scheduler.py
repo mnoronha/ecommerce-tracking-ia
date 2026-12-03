@@ -43,6 +43,20 @@ from app.core.canonical_monthly_scheduler import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _isolate_monthly_scheduler_from_real_pipeline(monkeypatch):
+    """Default no-op stubs so monthly scheduler unit tests never invoke real pipeline/Supabase."""
+    import app.core.canonical_monthly_scheduler as _sched_mod
+    import app.core.monthly_backfill as _backfill_mod
+
+    monkeypatch.setattr(_sched_mod, "materialize_closed_month", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        _backfill_mod,
+        "run_pipeline",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("run_pipeline must be mocked in unit tests")),
+    )
+
+
 # -- In-memory CAS store -------------------------------------------------------
 
 class MemoryStore:
