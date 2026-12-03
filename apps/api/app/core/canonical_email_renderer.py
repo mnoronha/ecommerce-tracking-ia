@@ -935,12 +935,20 @@ def _campaign_highlights_weekly(al: dict) -> str:
                     or goog_ch.get("campaign_ranking") or [])
 
     # Text-based campaign evidence from analysis engine
-    ma = al.get("meta_analysis") or {}
-    ga = al.get("google_analysis") or {}
-    meta_evidence = (ma.get("campaign_evidence") or {}).get("items") or []
+    def _extract_evidence_items(raw) -> list[dict]:
+        if isinstance(raw, list):
+            return [x for x in raw if isinstance(x, dict)]
+        if isinstance(raw, dict):
+            items = raw.get("items") or raw.get("highlights") or []
+            return [x for x in items if isinstance(x, dict)] if isinstance(items, list) else []
+        return []
+
+    ma = al.get("meta_analysis") if isinstance(al.get("meta_analysis"), dict) else {}
+    ga = al.get("google_analysis") if isinstance(al.get("google_analysis"), dict) else {}
+    meta_evidence = _extract_evidence_items(ma.get("campaign_evidence"))
     goog_evidence = (
-        (ga.get("campaign_evidence") or {}).get("items")
-        or ga.get("campaign_findings") or []
+        _extract_evidence_items(ga.get("campaign_evidence"))
+        or _extract_evidence_items(ga.get("campaign_findings"))
     )
 
     def _roas_wow(camp: dict) -> Optional[float]:
@@ -1197,6 +1205,40 @@ def _manual_media_changes_block(manual_changes: list | None) -> str:
 
 # ── Section: Channel narrative analysis (weekly) ─────────────────────────────
 
+def _structured_channel_headline(analysis: dict) -> str:
+    """Build a factual single-line headline from structured channel fields when
+    Hermes returns spend_brl/roas/cpa/wow without a top-level summary string."""
+    parts: list[str] = []
+    wow = analysis.get("wow") if isinstance(analysis.get("wow"), dict) else {}
+    spend = analysis.get("spend_brl")
+    if isinstance(spend, (int, float)):
+        s_delta = wow.get("spend_delta_pct")
+        d_txt = f" ({_pct(s_delta)} WoW)" if isinstance(s_delta, (int, float)) else ""
+        parts.append(f"Investimento {_brl(spend)}{d_txt}")
+
+    convs = analysis.get("purchase_conversions")
+    conv_lbl = "compras"
+    if convs is None:
+        convs = analysis.get("conversions")
+        conv_lbl = "convers&#245;es"
+    if isinstance(convs, (int, float)):
+        parts.append(f"{_num_conv(convs)} {conv_lbl}")
+
+    roas = analysis.get("roas_ecommerce") if analysis.get("roas_ecommerce") is not None else analysis.get("roas")
+    if isinstance(roas, (int, float)):
+        r_delta = wow.get("roas_ecommerce_delta_pct") if wow.get("roas_ecommerce_delta_pct") is not None else wow.get("roas_delta_pct")
+        d_txt = f" ({_pct(r_delta)} WoW)" if isinstance(r_delta, (int, float)) else ""
+        parts.append(f"ROAS {_x(roas)}{d_txt}")
+
+    cpa = analysis.get("cpa_ecommerce_brl") if analysis.get("cpa_ecommerce_brl") is not None else analysis.get("cpa_brl")
+    if isinstance(cpa, (int, float)):
+        c_delta = wow.get("cpa_ecommerce_delta_pct") if wow.get("cpa_ecommerce_delta_pct") is not None else wow.get("cpa_delta_pct")
+        d_txt = f" ({_pct(c_delta)} WoW)" if isinstance(c_delta, (int, float)) else ""
+        parts.append(f"CPA {_brl(cpa)}{d_txt}")
+
+    return " &middot; ".join(parts)
+
+
 def _single_channel_narrative_card(
     title: str,
     accent_color: str,
@@ -1208,17 +1250,21 @@ def _single_channel_narrative_card(
 
     blocks: list[str] = []
     headline = _clean(str(analysis.get("headline") or analysis.get("summary") or ""))
+    if not headline:
+        headline = _structured_channel_headline(analysis)
     if headline:
         blocks.append(
             f'<div style="font-size:12px;font-weight:700;color:{_C["text_1"]};'
             f'font-family:Arial,Helvetica,sans-serif;margin-bottom:8px;line-height:1.45;">{headline}</div>'
         )
 
+    rendered_keys: set[str] = set()
     for key, label in field_specs:
         raw = analysis.get(key)
         text = _clean(str(raw or "")) if isinstance(raw, str) else ""
         if not text:
             continue
+        rendered_keys.add(key)
         blocks.append(
             f'<div style="margin-bottom:8px;">'
             f'<div style="font-size:9px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;'
@@ -1227,10 +1273,43 @@ def _single_channel_narrative_card(
             f'</div>'
         )
 
+    # Structured change_context fallback when change_digest_integration string is absent
+    change_ctx = analysis.get("change_context")
+    if "change_digest_integration" not in rendered_keys and isinstance(change_ctx, dict):
+        cc_text = _clean(str(change_ctx.get("interpretation") or ""))
+        if cc_text:
+            blocks.append(
+                f'<div style="margin-bottom:8px;">'
+                f'<div style="font-size:9px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;'
+                f'color:{_C["text_3"]};font-family:Arial,Helvetica,sans-serif;margin-bottom:2px;">Contexto de Mudan&#231;as</div>'
+                f'<div style="font-size:12px;color:{_C["text_2"]};font-family:Arial,Helvetica,sans-serif;line-height:1.55;">{cc_text}</div>'
+                f'</div>'
+            )
+
     observations = [
         _clean(str(o)) for o in (analysis.get("observations") or [])
         if isinstance(o, str) and o.strip()
     ]
+    if not observations:
+        # Fallback to structured campaign_evidence / campaigns.highlights insights
+        ce_raw = analysis.get("campaign_evidence")
+        if isinstance(ce_raw, dict):
+            ce_items = ce_raw.get("items") or ce_raw.get("highlights") or []
+        elif isinstance(ce_raw, list):
+            ce_items = ce_raw
+        else:
+            camps = analysis.get("campaigns")
+            ce_items = camps.get("highlights") or [] if isinstance(camps, dict) else []
+        for item in (ce_items if isinstance(ce_items, list) else [])[:4]:
+            if not isinstance(item, dict):
+                continue
+            cname = _clean(str(item.get("campaign_name") or item.get("campaign") or ""))
+            cobs = _clean(str(item.get("observation") or item.get("interpretation") or ""))
+            if cname and cobs:
+                observations.append(f"<strong>{cname}:</strong> {cobs}")
+            elif cobs:
+                observations.append(cobs)
+
     if observations:
         obs_items = "".join(
             f'<div style="font-size:12px;color:{_C["text_2"]};font-family:Arial,Helvetica,sans-serif;'
@@ -1242,6 +1321,13 @@ def _single_channel_narrative_card(
             f'<div style="font-size:9px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;'
             f'color:{_C["text_3"]};font-family:Arial,Helvetica,sans-serif;margin-bottom:4px;">OBSERVA&#199;&#213;ES-CHAVE</div>'
             f'{obs_items}</div>'
+        )
+
+    gran_limit = _clean(str(analysis.get("granularity_limit") or ""))
+    if gran_limit and blocks:
+        blocks.append(
+            f'<div style="font-size:10px;color:{_C["text_3"]};font-family:Arial,Helvetica,sans-serif;'
+            f'line-height:1.45;margin-top:8px;">{gran_limit}</div>'
         )
 
     if not blocks:
