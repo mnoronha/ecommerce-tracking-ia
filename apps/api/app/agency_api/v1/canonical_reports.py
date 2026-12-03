@@ -1,4 +1,5 @@
 """Canonical report API; no calls into legacy publication or transport code."""
+import logging
 from datetime import datetime,timezone
 from fastapi import APIRouter,Depends,Header,HTTPException,Query
 from fastapi.responses import HTMLResponse
@@ -6,6 +7,7 @@ from pydantic import BaseModel,Field,ConfigDict
 from typing import Literal,Optional
 from .auth import SCOPE_ADMIN_ONLY,SCOPE_READ_ANY,SCOPE_HERMES_WRITE,SCOPE_PLATFORM_WRITE,AuthContext
 from ...core.canonical_reports import Reports,CoreStore,Flags,ReportError
+logger=logging.getLogger(__name__)
 router=APIRouter(prefix='/agency/v1/canonical-reports',tags=['canonical-reports'])
 
 def service():
@@ -290,9 +292,22 @@ def pilot_run(
  else:
   first=date(today.year,today.month,1);pe=first-_td(days=1);ps=date(pe.year,pe.month,1)
  if report_type=='weekly':
-  from ...core.canonical_weekly_scheduler import _build_artifact as _ba
+  from ...core.canonical_weekly_scheduler import (
+   _build_artifact as _ba,
+   _load_context as _lc,
+   materialize_closed_week as _materialize_week,
+  )
+  try:
+   _materialize_week(client_id,ps,pe,include_campaigns=True,sb=sb)
+  except Exception as exc:
+   logger.warning('pilot_run: materialize_closed_week failed %s %s..%s: %s',client_id,ps,pe,exc)
  else:
-  from ...core.canonical_monthly_scheduler import _build_artifact as _ba
+  from ...core.canonical_monthly_scheduler import _build_artifact as _ba,_load_context as _lc
+  from ...core.monthly_backfill import materialize_closed_month as _materialize_month
+  try:
+   _materialize_month(client_id,ps.year,ps.month,timezone='America/Sao_Paulo',include_campaigns=True)
+  except Exception as exc:
+   logger.warning('pilot_run: materialize_closed_month failed %s %s..%s: %s',client_id,ps,pe,exc)
  pilot_flags=Flags(CANONICAL_WEEKLY_REVIEW_ENABLED=True,CANONICAL_MONTHLY_REVIEW_ENABLED=True,REPORT_PUBLISH_ENABLED=False,REPORT_DELIVERY_ENABLED=False)
  rpts=Reports(CoreStore(sb),flags=pilot_flags)
  # Try specified version; if omitted, start at 1 and auto-increment past immutable conflicts.
@@ -314,7 +329,8 @@ def pilot_run(
   analysis_status=doc.get('content',{}).get('analysis_layer',{}).get('status')
   if analysis_status=='WAITING_FOR_HERMES_ANALYSIS':
    analysis_request_id=str(_uuid.uuid5(_uuid.NAMESPACE_URL,f'analysis-request:{doc["report_id"]}:v{ver}'))
-   handoff=_build_handoff(analysis_request_id,doc['report_id'],ver,doc,period_type=report_type)
+   handoff_context=_lc(sb,client_id,ps,pe)
+   handoff=_build_handoff(analysis_request_id,doc['report_id'],ver,doc,period_type=report_type,context=handoff_context)
    rpts.write_analysis_request(analysis_request_id,handoff)
    return{'client_id':client_id,'report_type':report_type,'report_id':doc['report_id'],'version':ver,'status':'WAITING_FOR_HERMES_ANALYSIS','analysis_request_id':analysis_request_id,'period_start':str(ps),'period_end':str(pe)}
   try:
