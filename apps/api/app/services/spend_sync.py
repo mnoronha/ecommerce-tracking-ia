@@ -174,6 +174,31 @@ def _fetch_tiktok_spend(advertiser_id: str, access_token: str, target_date: date
 
 # ── Meta Ads spend ────────────────────────────────────────────────────────────
 
+_META_PURCHASE_ACTION_PRIORITY = (
+    "purchase",
+    "omni_purchase",
+    "offsite_conversion.fb_pixel_purchase",
+)
+
+
+def _extract_meta_purchase_metric(items: list) -> float:
+    """Extract canonical purchase count or value from Meta `actions`/`action_values` without double-counting."""
+    if not items:
+        return 0.0
+    for action_type in _META_PURCHASE_ACTION_PRIORITY:
+        matched: list[float] = []
+        for entry in items:
+            if not isinstance(entry, dict) or entry.get("action_type") != action_type:
+                continue
+            try:
+                matched.append(float(entry.get("value") or 0))
+            except (TypeError, ValueError):
+                pass
+        if matched:
+            return sum(matched)
+    return 0.0
+
+
 def _fetch_meta_spend(ad_account_id: str, access_token: str, target_date: date) -> Optional[dict]:
     """
     Query Meta Marketing API for account-level spend on target_date.
@@ -186,7 +211,7 @@ def _fetch_meta_spend(ad_account_id: str, access_token: str, target_date: date) 
         resp = httpx.get(
             url,
             params={
-                "fields":     "spend,impressions,clicks,actions",
+                "fields":     "spend,impressions,clicks,actions,action_values",
                 "time_range": f'{{"since":"{date_str}","until":"{date_str}"}}',
                 "level":      "account",
                 "access_token": access_token,
@@ -198,22 +223,16 @@ def _fetch_meta_spend(ad_account_id: str, access_token: str, target_date: date) 
             return None
         rows = resp.json().get("data") or []
         if not rows:
-            return {"spend": 0.0, "impressions": 0, "clicks": 0, "conversions": 0.0}
+            return {"spend": 0.0, "impressions": 0, "clicks": 0, "conversions": 0.0, "conversion_value": 0.0}
         row = rows[0]
-        # Count purchases from actions array
-        purchases = 0.0
-        for action in (row.get("actions") or []):
-            if action.get("action_type") in ("purchase", "omni_purchase", "offsite_conversion.fb_pixel_purchase"):
-                try:
-                    purchases = float(action.get("value") or 0)
-                except (TypeError, ValueError):
-                    pass
-                break
+        purchases = _extract_meta_purchase_metric(row.get("actions") or [])
+        purchase_value = _extract_meta_purchase_metric(row.get("action_values") or [])
         return {
-            "spend":       round(float(row.get("spend") or 0), 2),
-            "impressions": int(row.get("impressions") or 0),
-            "clicks":      int(row.get("clicks") or 0),
-            "conversions": round(purchases, 2),
+            "spend":            round(float(row.get("spend") or 0), 2),
+            "impressions":      int(row.get("impressions") or 0),
+            "clicks":           int(row.get("clicks") or 0),
+            "conversions":      round(purchases, 2),
+            "conversion_value": round(purchase_value, 2),
         }
     except Exception as exc:
         logger.warning("meta_spend: fetch failed for act_%s: %s", clean_id, exc)
@@ -384,7 +403,7 @@ def fetch_meta_spend_monthly(
         resp = httpx.get(
             url,
             params={
-                "fields":         "spend,impressions,clicks,actions",
+                "fields":         "spend,impressions,clicks,actions,action_values",
                 "time_range":     f'{{"since":"{start_date.isoformat()}","until":"{end_date.isoformat()}"}}',
                 "time_increment": "monthly",
                 "level":          "account",
@@ -398,21 +417,16 @@ def fetch_meta_spend_monthly(
         rows = resp.json().get("data") or []
         result = []
         for row in rows:
-            purchases = 0.0
-            for action in (row.get("actions") or []):
-                if action.get("action_type") in ("purchase", "omni_purchase", "offsite_conversion.fb_pixel_purchase"):
-                    try:
-                        purchases = float(action.get("value") or 0)
-                    except (TypeError, ValueError):
-                        pass
-                    break
+            purchases = _extract_meta_purchase_metric(row.get("actions") or [])
+            purchase_value = _extract_meta_purchase_metric(row.get("action_values") or [])
             month_date = date.fromisoformat(row.get("date_start", start_date.isoformat()))
             result.append({
-                "date":        month_date,
-                "spend":       round(float(row.get("spend") or 0), 2),
-                "impressions": int(row.get("impressions") or 0),
-                "clicks":      int(row.get("clicks") or 0),
-                "conversions": round(purchases, 2),
+                "date":             month_date,
+                "spend":            round(float(row.get("spend") or 0), 2),
+                "impressions":      int(row.get("impressions") or 0),
+                "clicks":           int(row.get("clicks") or 0),
+                "conversions":      round(purchases, 2),
+                "conversion_value": round(purchase_value, 2),
             })
         return result
     except Exception as exc:

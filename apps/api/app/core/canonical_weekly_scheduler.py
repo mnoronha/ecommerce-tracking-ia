@@ -46,6 +46,7 @@ from .analysis_layer import (
     build_analysis_layer,
     build_hermes_handoff_from_artifact,
     check_quality_gate,
+    compute_attribution_comparison,
     compute_quality_scores,
     detect_anomalies,
     build_wow,
@@ -150,6 +151,74 @@ def _fetch_prev_week_snapshot(sb, client_id: str, period_start: date) -> Optiona
         return None
 
 
+def materialize_closed_week(
+    client_id: str,
+    period_start: date,
+    period_end: date,
+    *,
+    include_campaigns: bool = True,
+    sb=None,
+) -> Optional[str]:
+    """Ensure the exact closed Mon–Sun week snapshot and campaign_period evidence exist.
+
+    Reuses the existing snapshot and campaign-period records when already materialized
+    with data_validation == PASS. Otherwise invokes `run_pipeline` with
+    `persist_campaign_rows=False` and `capture_campaign_period=include_campaigns` so
+    legacy rolling `ad_campaigns` rows are never overwritten.
+    """
+    from .campaign_period import read as read_campaign_period
+    from .pipeline import run_pipeline
+
+    db = sb or _get_db()
+    existing = None
+    try:
+        res = (
+            db.table("core_metric_snapshots")
+            .select("id, metrics, health")
+            .eq("client_id", client_id)
+            .eq("period_start", period_start.isoformat())
+            .eq("period_end", period_end.isoformat())
+            .order("computed_at", desc=True)
+            .limit(1)
+            .execute()
+        )
+        existing = res.data[0] if res.data else None
+    except Exception as exc:
+        logger.debug("canonical_weekly: existing snapshot check failed %s: %s", client_id, exc)
+
+    if existing:
+        snap_id = str(existing["id"])
+        if not include_campaigns:
+            return snap_id
+        health = existing.get("health") or {}
+        contracted = [
+            ch for ch, src in (("meta", "meta_ads"), ("google", "google_ads"))
+            if str(health.get(src) or "").upper() not in ("NOT_CONTRACTED", "NOT_APPLICABLE")
+        ]
+        if not contracted:
+            return snap_id
+        try:
+            store = CoreStore(db)
+            campaigns_ready = all(
+                read_campaign_period(store, client_id, ch, period_start, period_end, snap_id).get("data_validation") == "PASS"
+                for ch in contracted
+            )
+            if campaigns_ready:
+                return snap_id
+        except Exception:
+            pass
+
+    result = run_pipeline(
+        client_id,
+        period_start,
+        period_end,
+        view="live",
+        persist_campaign_rows=False,
+        capture_campaign_period=include_campaigns,
+    )
+    return result.snapshot_id if result else None
+
+
 def _load_context(sb, client_id: str, period_start: date, period_end: date) -> dict:
     """Load operational context: targets, alerts, executed actions, manual changes.
     Never raises — missing context is logged and excluded from the dict."""
@@ -192,18 +261,20 @@ def _load_context(sb, client_id: str, period_start: date, period_end: date) -> d
 
     if client_uuid:
         try:
-            res = (
+            q = (
                 sb.table("alerts")
-                .select("severity, title, message")
+                .select("severity, title, message, status, resolved_at")
                 .eq("client_id", client_uuid)
-                .eq("is_resolved", False)
-                .order("created_at", desc=False)
-                .limit(10)
-                .execute()
+                .eq("status", "OPEN")
             )
+            if hasattr(q, "is_"):
+                q = q.is_("resolved_at", "null")
+            res = q.order("created_at", desc=False).limit(10).execute()
             ctx["active_alerts"] = [
                 {"severity": r.get("severity"), "title": r.get("title"), "message": r.get("message")}
                 for r in (res.data or [])
+                if r.get("resolved_at") is None
+                and str(r.get("status") or "OPEN").upper() in ("OPEN", "ACTIVE")
             ]
         except Exception as exc:
             logger.debug("canonical_weekly: alerts failed %s: %s", client_id, exc)
@@ -264,6 +335,21 @@ def _build_artifact(client_id: str, period_start: date, period_end: date, sb, ve
         for k, v in metrics_dict.items()
         if v.get("value") is not None
     ]
+
+    # Campaign performance: exact-period canonical campaign evidence linked to snapshot_id
+    from .campaign_period import read as read_campaign_period, missing as missing_campaign_period
+    camp_store = CoreStore(sb)
+    campaign_performance: dict = {}
+    for platform in ("meta", "google"):
+        try:
+            campaign_performance[platform] = read_campaign_period(
+                camp_store, client_id, platform, period_start, period_end, snapshot_id
+            )
+        except Exception:
+            campaign_performance[platform] = missing_campaign_period(
+                client_id, platform, period_start, period_end, snapshot_id,
+                "CANONICAL_CAMPAIGN_READ_UNAVAILABLE",
+            )
 
     # Channels: per-channel spend + conversion + source health
     channels: dict = {}
@@ -338,12 +424,16 @@ def _build_artifact(client_id: str, period_start: date, period_end: date, sb, ve
 
     # Context manifest: operational context for analysis layer
     context = _load_context(sb, client_id, period_start, period_end)
+    context_with_campaigns = {**context, "campaign_performance": campaign_performance}
+    attribution_comparison = compute_attribution_comparison(metrics_dict)
     context_manifest = {
         "targets_loaded":        bool(context.get("targets")),
+        "targets":               context.get("targets") or {},
         "alerts_count":          len(context.get("active_alerts") or []),
         "executed_actions_count": len(context.get("executed_actions") or []),
         "open_recommendations_count": len(context.get("open_recommendations") or []),
         "manual_changes_count":  len(context.get("manual_changes") or []),
+        "attribution_comparison": attribution_comparison,
     }
 
     # Analysis layer (Claude) — gated by CANONICAL_ANALYSIS_ENABLED (default: true)
@@ -359,7 +449,7 @@ def _build_artifact(client_id: str, period_start: date, period_end: date, sb, ve
         change_summary = change_summary,
         limitations    = limitations,
         prev_snapshot  = prev_snapshot,
-        context        = context,
+        context        = context_with_campaigns,
         period_type    = "weekly",
     )
     if analysis_layer.get("status") not in ("ANALYSIS_COMPLETE", "ANALYSIS_DISABLED"):
@@ -382,6 +472,10 @@ def _build_artifact(client_id: str, period_start: date, period_end: date, sb, ve
         "platform_writes":          False,
         "facts":                    facts,
         "channels":                 channels,
+        "campaign_performance":     campaign_performance,
+        "source_snapshot_id":       snapshot_id,
+        "attribution_comparison":   attribution_comparison,
+        "targets":                  context.get("targets") or {},
         "business_truth":           business_truth,
         "change_summary":           change_summary,
         "manual_media_changes":     context.get("manual_changes") or [],
@@ -501,7 +595,35 @@ def run_canonical_weekly_for_client(
 
     job_id = _insert_running_job(sb, client_id, period_end)
     try:
+        # Ensure exact-period weekly snapshot + campaign_period evidence exist before
+        # building the H7 artifact (non-fatal when provider read is unavailable).
+        if _store_override is None:
+            try:
+                materialize_closed_week(
+                    client_id, period_start, period_end, include_campaigns=True, sb=sb
+                )
+            except Exception as mat_exc:
+                logger.warning(
+                    "canonical_weekly: materialize_closed_week skipped/failed for %s (%s→%s): %s",
+                    client_id, period_start, period_end, mat_exc,
+                )
+
         artifact = _build_artifact(client_id, period_start, period_end, sb, version=version)
+        if _store_override is not None:
+            snap_id = (artifact.get("content") or {}).get("source_snapshot_id")
+            if snap_id:
+                from .campaign_period import read as read_campaign_period
+                cp = (artifact.get("content") or {}).setdefault("campaign_performance", {})
+                for platform in ("meta", "google"):
+                    if not (isinstance(cp.get(platform), dict) and cp[platform].get("rows")):
+                        try:
+                            cand = read_campaign_period(
+                                _store_override, client_id, platform, period_start, period_end, snap_id
+                            )
+                            if cand.get("rows") or platform not in cp:
+                                cp[platform] = cand
+                        except Exception:
+                            pass
         try:
             doc = reports.generate(artifact)
         except ReportError as exc:
@@ -536,12 +658,14 @@ def run_canonical_weekly_for_client(
                     uuid.NAMESPACE_URL,
                     f"analysis-request:{doc['report_id']}:v{version}",
                 ))
+                handoff_context = _load_context(sb, client_id, period_start, period_end)
                 handoff = build_hermes_handoff_from_artifact(
                     analysis_request_id=analysis_request_id,
                     report_id=doc["report_id"],
                     report_version=version,
                     artifact=doc,
                     period_type="weekly",
+                    context=handoff_context,
                 )
                 reports.write_analysis_request(analysis_request_id, handoff)
                 _finish_job(sb, job_id, "SUCCEEDED")

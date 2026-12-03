@@ -872,10 +872,12 @@ def _channels(meta_spend: Optional[float], meta_conv: Optional[float],
               goog_roas: Optional[float], goog_cpa: Optional[float],
               goog_spend_wow: Optional[float], goog_purch_wow: Optional[float],
               goog_roas_wow: Optional[float], goog_cpa_wow: Optional[float],
-              section_label: str = "PERFORMANCE POR CANAL") -> str:
+              section_label: str = "PERFORMANCE POR CANAL",
+              meta_not_contracted: bool = False,
+              goog_not_contracted: bool = False) -> str:
 
-    meta_available = meta_spend is not None
-    goog_available = goog_spend is not None
+    meta_available = (meta_spend is not None) and not meta_not_contracted
+    goog_available = (goog_spend is not None) and not goog_not_contracted
 
     if meta_available:
         meta_card = _channel_card("Meta Ads", _C["meta_blue"], [
@@ -1193,34 +1195,192 @@ def _manual_media_changes_block(manual_changes: list | None) -> str:
     return rows_html
 
 
+# ── Section: Channel narrative analysis (weekly) ─────────────────────────────
+
+def _single_channel_narrative_card(
+    title: str,
+    accent_color: str,
+    analysis: dict,
+    field_specs: list[tuple[str, str]],
+) -> str:
+    if not isinstance(analysis, dict) or not analysis:
+        return ""
+
+    blocks: list[str] = []
+    headline = _clean(str(analysis.get("headline") or analysis.get("summary") or ""))
+    if headline:
+        blocks.append(
+            f'<div style="font-size:12px;font-weight:700;color:{_C["text_1"]};'
+            f'font-family:Arial,Helvetica,sans-serif;margin-bottom:8px;line-height:1.45;">{headline}</div>'
+        )
+
+    for key, label in field_specs:
+        raw = analysis.get(key)
+        text = _clean(str(raw or "")) if isinstance(raw, str) else ""
+        if not text:
+            continue
+        blocks.append(
+            f'<div style="margin-bottom:8px;">'
+            f'<div style="font-size:9px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;'
+            f'color:{_C["text_3"]};font-family:Arial,Helvetica,sans-serif;margin-bottom:2px;">{label}</div>'
+            f'<div style="font-size:12px;color:{_C["text_2"]};font-family:Arial,Helvetica,sans-serif;line-height:1.55;">{text}</div>'
+            f'</div>'
+        )
+
+    observations = [
+        _clean(str(o)) for o in (analysis.get("observations") or [])
+        if isinstance(o, str) and o.strip()
+    ]
+    if observations:
+        obs_items = "".join(
+            f'<div style="font-size:12px;color:{_C["text_2"]};font-family:Arial,Helvetica,sans-serif;'
+            f'padding:3px 0;line-height:1.5;">&#183; {obs}</div>'
+            for obs in observations[:4]
+        )
+        blocks.append(
+            f'<div style="margin-top:6px;padding-top:6px;border-top:1px solid {_C["sep"]};">'
+            f'<div style="font-size:9px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;'
+            f'color:{_C["text_3"]};font-family:Arial,Helvetica,sans-serif;margin-bottom:4px;">OBSERVA&#199;&#213;ES-CHAVE</div>'
+            f'{obs_items}</div>'
+        )
+
+    if not blocks:
+        return ""
+
+    return (
+        f'<table width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-bottom:12px;">'
+        f'<tr><td bgcolor="{_C["card_hi"]}" style="background-color:{_C["card_hi"]};border-radius:0 8px 8px 0;'
+        f'border-left:3px solid {accent_color};border-top:1px solid {_C["border"]};'
+        f'border-right:1px solid {_C["border"]};border-bottom:1px solid {_C["border"]};padding:14px 16px;">'
+        f'<div style="font-size:11px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;'
+        f'color:{accent_color};font-family:Arial,Helvetica,sans-serif;margin-bottom:10px;">{title}</div>'
+        f'{"".join(blocks)}'
+        f'</td></tr></table>'
+    )
+
+
+def _channel_analysis_weekly(al: dict, ss_map: Optional[dict[str, str]] = None) -> str:
+    """Render Hermes weekly narrative analysis blocks for Google Ads and Meta Ads."""
+    ss = ss_map or {}
+    goog_card = ""
+    meta_card = ""
+
+    if not _is_channel_not_contracted(ss, "google_ads"):
+        goog_card = _single_channel_narrative_card(
+            "Google Ads &#8212; Leitura da Semana",
+            _C["goog_green"],
+            al.get("google_analysis") or {},
+            [
+                ("spend_context",         "Investimento &amp; Escala"),
+                ("efficiency_assessment", "Efici&#234;ncia (ROAS / CPA)"),
+                ("conversion_structure",  "Estrutura de Convers&#245;es"),
+            ],
+        )
+
+    if not _is_channel_not_contracted(ss, "meta_ads"):
+        meta_card = _single_channel_narrative_card(
+            "Meta Ads &#8212; Leitura da Semana",
+            _C["meta_blue"],
+            al.get("meta_analysis") or {},
+            [
+                ("spend_context",             "Investimento &amp; Entrega"),
+                ("efficiency_assessment",     "Efici&#234;ncia (ROAS / CPA)"),
+                ("audience_context",          "P&#250;blicos &amp; Funil"),
+                ("change_digest_integration", "Impacto das Mudan&#231;as"),
+            ],
+        )
+
+    cards = goog_card + meta_card
+    if not cards:
+        return ""
+
+    return f"""<tr>
+  <td bgcolor="{_C['card']}" style="background-color:{_C['card']};padding:22px 28px;border-bottom:1px solid {_C['sep']};">
+    {_section_label("AN&#193;LISE POR CANAL")}
+    {cards}
+  </td>
+</tr>"""
+
+
 # ── Section: Change digest (weekly) ──────────────────────────────────────────
 
-def _change_digest_weekly(cd: dict, manual_changes: list | None = None) -> str:
+def _change_digest_weekly(
+    cd: dict,
+    manual_changes: list | None = None,
+    fallback_change_summary: dict | None = None,
+) -> str:
     cd = cd or {}
-    meta_cd    = cd.get("meta") or {}
-    goog_cd    = cd.get("google") or {}
-    main_ch    = (meta_cd.get("main_changes")
-                  or meta_cd.get("observed_platform_changes")
-                  or meta_cd.get("changes") or [])
-    budget_ch  = meta_cd.get("budget_changes") or meta_cd.get("budget") or []
-    interp     = _clean(meta_cd.get("interpretation") or "")
+    fb = fallback_change_summary or {}
+    meta_cd = cd.get("meta") if isinstance(cd.get("meta"), dict) else (fb.get("meta") if isinstance(fb.get("meta"), dict) else {})
+    goog_cd = cd.get("google") if isinstance(cd.get("google"), dict) else (fb.get("google") if isinstance(fb.get("google"), dict) else {})
+
+    # Hermes structured flat fields (canonical weekly prompt output)
+    narrative     = _clean(str(cd.get("main_changes_narrative") or cd.get("summary") or ""))
+    temporal_list = [
+        _clean(str(t)) for t in (cd.get("temporal_associations") or [])
+        if isinstance(t, str) and t.strip()
+    ]
+    monitoring_list = [
+        _clean(str(m)) for m in (cd.get("pending_monitoring") or [])
+        if isinstance(m, str) and m.strip()
+    ]
+
+    meta_main_ch = (
+        meta_cd.get("main_changes")
+        or meta_cd.get("observed_platform_changes")
+        or meta_cd.get("changes") or []
+    )
+    meta_budget_ch = meta_cd.get("budget_changes") or meta_cd.get("budget") or []
+    meta_interp    = _clean(str(meta_cd.get("interpretation") or ""))
+
+    goog_main_ch = (
+        goog_cd.get("main_changes")
+        or goog_cd.get("observed_platform_changes")
+        or goog_cd.get("changes") or []
+    )
+    goog_budget_ch = goog_cd.get("budget_changes") or goog_cd.get("budget") or []
+    goog_note      = _clean(str(goog_cd.get("coverage_limit") or goog_cd.get("interpretation") or ""))
+
     manual_html = _manual_media_changes_block(manual_changes)
 
-    if not main_ch and not budget_ch and not interp and not manual_html:
+    has_any = any([
+        manual_html, narrative, temporal_list, monitoring_list,
+        meta_main_ch, meta_budget_ch, meta_interp,
+        goog_main_ch, goog_budget_ch, goog_note,
+    ])
+    if not has_any:
         return ""
 
     items_html = ""
     if manual_html:
         items_html += manual_html
-        if budget_ch or main_ch or interp:
+        if any([narrative, temporal_list, monitoring_list, meta_budget_ch, meta_main_ch, meta_interp, goog_budget_ch, goog_main_ch, goog_note]):
             items_html += '<div style="height:12px;"></div>'
 
-    if budget_ch:
+    if narrative:
+        items_html += (
+            f'<div style="font-size:12px;color:{_C["text_1"]};font-family:Arial,Helvetica,sans-serif;'
+            f'line-height:1.6;margin-bottom:10px;">{narrative}</div>'
+        )
+
+    if temporal_list:
         items_html += (
             f'<div style="font-size:9px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;'
-            f'color:{_C["meta_blue"]};font-family:Arial,Helvetica,sans-serif;margin-bottom:6px;">Meta Ads — Or&#231;amento</div>'
+            f'color:{_C["accent"]};font-family:Arial,Helvetica,sans-serif;margin-bottom:5px;">Associa&#231;&#245;es temporais observadas</div>'
         )
-        for b in budget_ch:
+        for t in temporal_list[:4]:
+            items_html += (
+                f'<div style="font-size:12px;color:{_C["text_2"]};font-family:Arial,Helvetica,sans-serif;'
+                f'padding:4px 0;border-bottom:1px solid {_C["sep"]};">&#183; {t}</div>'
+            )
+        items_html += '<div style="height:10px;"></div>'
+
+    if meta_budget_ch:
+        items_html += (
+            f'<div style="font-size:9px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;'
+            f'color:{_C["meta_blue"]};font-family:Arial,Helvetica,sans-serif;margin-bottom:6px;">Meta Ads &#8212; Or&#231;amento</div>'
+        )
+        for b in meta_budget_ch[:4]:
             entity = _clean(b.get("entity", ""))
             items_html += (
                 f'<div style="font-size:12px;color:{_C["text_2"]};font-family:Arial,Helvetica,sans-serif;'
@@ -1229,30 +1389,55 @@ def _change_digest_weekly(cd: dict, manual_changes: list | None = None) -> str:
             )
         items_html += '<div style="height:10px;"></div>'
 
-    if main_ch:
+    if meta_main_ch:
         items_html += (
             f'<div style="font-size:9px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;'
-            f'color:{_C["meta_blue"]};font-family:Arial,Helvetica,sans-serif;margin-bottom:6px;">Meta Ads — Eventos detectados</div>'
+            f'color:{_C["meta_blue"]};font-family:Arial,Helvetica,sans-serif;margin-bottom:6px;">Meta Ads &#8212; Eventos detectados</div>'
         )
-        for c in main_ch[:4]:
+        for c in meta_main_ch[:4]:
             items_html += (
                 f'<div style="font-size:12px;color:{_C["text_2"]};font-family:Arial,Helvetica,sans-serif;'
                 f'padding:4px 0;border-bottom:1px solid {_C["sep"]};">&#183; {_clean(c)}</div>'
             )
 
-    if interp:
+    if meta_interp:
         items_html += (
             f'<div style="font-size:11px;color:{_C["text_3"]};font-family:Arial,Helvetica,sans-serif;'
-            f'line-height:1.5;margin-top:10px;">{interp}</div>'
+            f'line-height:1.5;margin-top:10px;">{meta_interp}</div>'
         )
 
-    goog_note = _clean(goog_cd.get("coverage_limit") or goog_cd.get("interpretation") or "")
-    if goog_note:
+    if goog_budget_ch or goog_main_ch or goog_note:
         items_html += (
             f'<div style="font-size:9px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;'
-            f'color:{_C["goog_green"]};font-family:Arial,Helvetica,sans-serif;margin-top:14px;margin-bottom:5px;">Google Ads</div>'
-            f'<div style="font-size:12px;color:{_C["text_2"]};font-family:Arial,Helvetica,sans-serif;line-height:1.5;">{goog_note}</div>'
+            f'color:{_C["goog_green"]};font-family:Arial,Helvetica,sans-serif;margin-top:12px;margin-bottom:5px;">Google Ads</div>'
         )
+        for b in goog_budget_ch[:4]:
+            entity = _clean(b.get("entity", ""))
+            items_html += (
+                f'<div style="font-size:12px;color:{_C["text_2"]};font-family:Arial,Helvetica,sans-serif;'
+                f'padding:4px 0;border-bottom:1px solid {_C["sep"]};">{entity}: '
+                f'{b.get("before_display","")} &rarr; {b.get("after_display","")}</div>'
+            )
+        for c in goog_main_ch[:4]:
+            items_html += (
+                f'<div style="font-size:12px;color:{_C["text_2"]};font-family:Arial,Helvetica,sans-serif;'
+                f'padding:4px 0;border-bottom:1px solid {_C["sep"]};">&#183; {_clean(c)}</div>'
+            )
+        if goog_note:
+            items_html += (
+                f'<div style="font-size:12px;color:{_C["text_2"]};font-family:Arial,Helvetica,sans-serif;line-height:1.5;margin-top:4px;">{goog_note}</div>'
+            )
+
+    if monitoring_list:
+        items_html += (
+            f'<div style="font-size:9px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;'
+            f'color:{_C["text_3"]};font-family:Arial,Helvetica,sans-serif;margin-top:12px;margin-bottom:4px;">Monitoramento pr&#243;xima semana</div>'
+        )
+        for m in monitoring_list[:3]:
+            items_html += (
+                f'<div style="font-size:11px;color:{_C["text_3"]};font-family:Arial,Helvetica,sans-serif;'
+                f'padding:3px 0;line-height:1.5;">&#183; {m}</div>'
+            )
 
     return f"""<tr>
   <td bgcolor="{_C['card']}" style="background-color:{_C['card']};padding:20px 28px;border-bottom:1px solid {_C['sep']};">
@@ -1268,15 +1453,20 @@ def _change_digest_weekly(cd: dict, manual_changes: list | None = None) -> str:
 
 # ── Section: Month pacing ─────────────────────────────────────────────────────
 
-def _month_pacing_row(facts_with_targets: list[dict],
-                      period_start: str, period_end: str) -> str:
+def _month_pacing_row(
+    facts_with_targets: list[dict],
+    period_start: str,
+    period_end: str,
+    *,
+    revenue_override: Optional[float] = None,
+    target_override: Optional[float] = None,
+    pacing_data: Optional[dict] = None,
+) -> str:
     rev_fact = next(
-        (f for f in facts_with_targets
-         if f.get("metric_key") == "month_to_date_revenue" and f.get("target") is not None),
+        (f for f in facts_with_targets if f.get("metric_key") == "month_to_date_revenue"),
         None,
     )
-    if rev_fact is None:
-        return ""
+    pacing = pacing_data if isinstance(pacing_data, dict) else {}
 
     import datetime as dt
     import calendar
@@ -1289,9 +1479,26 @@ def _month_pacing_row(facts_with_targets: list[dict],
     except Exception:
         return ""
 
-    revenue      = rev_fact.get("value") or 0
-    target       = rev_fact.get("target") or 0
-    if target == 0:
+    revenue: Optional[float] = None
+    if pacing.get("mtd_revenue") is not None:
+        revenue = float(pacing["mtd_revenue"])
+    elif pacing.get("realized") is not None:
+        revenue = float(pacing["realized"])
+    elif rev_fact is not None and rev_fact.get("value") is not None:
+        revenue = float(rev_fact["value"])
+    elif s.day == 1 and s.month == e.month and revenue_override is not None:
+        # First week of the month: weekly revenue equals exact month-to-date revenue
+        revenue = float(revenue_override)
+
+    target: Optional[float] = None
+    if pacing.get("target") is not None:
+        target = float(pacing["target"])
+    elif rev_fact is not None and rev_fact.get("target") is not None:
+        target = float(rev_fact["target"])
+    elif target_override is not None:
+        target = float(target_override)
+
+    if revenue is None or not target or target <= 0:
         return ""
 
     realized_pct = revenue / target * 100
@@ -1732,10 +1939,21 @@ def _canonical_campaign_table(envelope: dict, platform: str) -> str:
             meta_bits.append(str(row['status']))
         if platform == 'google' and row.get('campaign_type'):
             meta_bits.append(str(row['campaign_type']))
+        delivery_bits = []
+        if row.get('ctr') is not None:
+            delivery_bits.append(f"CTR {float(row['ctr']):.2f}%".replace('.', ','))
+        if row.get('cpc') is not None:
+            delivery_bits.append(f"CPC {_brl(row.get('cpc'))}")
+        if row.get('cpm') is not None:
+            delivery_bits.append(f"CPM {_brl(row.get('cpm'))}")
+        if platform == 'meta' and row.get('frequency') is not None:
+            delivery_bits.append(f"Freq {float(row['frequency']):.2f}".replace('.', ','))
         sub_html = (
             f'<div style="font-size:9px;color:{_C["text_3"]};margin-top:2px;">{escape(" · ".join(meta_bits))}</div>'
             if meta_bits else ''
         )
+        if delivery_bits:
+            sub_html += f'<div style="font-size:9px;color:{_C["text_3"]};margin-top:2px;">{" &middot; ".join(delivery_bits)}</div>'
         purch_raw = row.get('purchases' if platform == 'meta' else 'purchase_conversions')
         roas_raw  = row.get('roas' if platform == 'meta' else 'ecommerce_roas')
         cpa_raw   = row.get('cpa' if platform == 'meta' else 'ecommerce_cpa')
@@ -2307,7 +2525,15 @@ def render_weekly_email(artifact: dict) -> tuple[str, dict]:
     prios = al.get("priorities_next_week", [])
     provisional = _should_show_provisional_badge(artifact, al)
 
-    pacing_html   = _month_pacing_row(facts_list, p_start, p_end)
+    target_override = _resolve_revenue_target(facts_list, artifact, content)
+    pacing_html   = _month_pacing_row(
+        facts_list,
+        p_start,
+        p_end,
+        revenue_override=revenue,
+        target_override=target_override,
+        pacing_data=al.get("month_pacing") or content.get("month_pacing"),
+    )
     period_label  = _fmt_period(p_start, p_end)
     client_name   = _fmt_client(client_id)
     cta_authorized = artifact.get("cta_authorized", False)
@@ -2317,6 +2543,11 @@ def render_weekly_email(artifact: dict) -> tuple[str, dict]:
         or (content.get("context_manifest") or {}).get("manual_media_changes")
         or []
     )
+
+    meta_perf_env        = _resolve_campaign_envelope(content, al, "meta")
+    goog_perf_env        = _resolve_campaign_envelope(content, al, "google")
+    meta_campaign_html   = _canonical_campaign_table(meta_perf_env, "meta") if meta_perf_env else ""
+    google_campaign_html = _canonical_campaign_table(goog_perf_env, "google") if goog_perf_env else ""
 
     body = "".join([
         _header(client_name, "Performance Semanal", period_label),
@@ -2334,9 +2565,18 @@ def render_weekly_email(artifact: dict) -> tuple[str, dict]:
                   wows["meta_roas"], wows["meta_cpa"],
                   goog_spend, goog_purch, goog_value, goog_roas, goog_cpa,
                   wows["goog_spend"], wows["goog_purch"],
-                  wows["goog_roas"], wows["goog_cpa"]),
+                  wows["goog_roas"], wows["goog_cpa"],
+                  meta_not_contracted=_is_channel_not_contracted(ss_map, "meta_ads"),
+                  goog_not_contracted=_is_channel_not_contracted(ss_map, "google_ads")),
+        _channel_analysis_weekly(al, ss_map=ss_map),
+        meta_campaign_html,
+        google_campaign_html,
         _campaign_highlights_weekly(al),
-        _change_digest_weekly(al.get("change_digest_section") or {}, manual_changes=manual_changes),
+        _change_digest_weekly(
+            al.get("change_digest_section") or {},
+            manual_changes=manual_changes,
+            fallback_change_summary=content.get("change_summary") or {},
+        ),
         pacing_html,
         _insights(diag),
         _priorities(recs, prios),

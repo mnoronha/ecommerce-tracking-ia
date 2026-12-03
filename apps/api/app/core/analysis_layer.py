@@ -38,6 +38,83 @@ _GENERIC_PHRASES = frozenset({
 })
 
 
+# ── Attribution Cross-Check (Platform Attributed vs. Real Revenue) ───────────
+
+def compute_attribution_comparison(metrics_dict: dict) -> dict:
+    """Compare sum of platform-attributed revenue against real business/GA4 revenue.
+
+    Never fabricates zero when a source value is missing/None.
+    Classification thresholds:
+      - OVER_ATTRIBUTION:  ratio > 1.20  (platforms claim >20% above real revenue)
+      - UNDER_ATTRIBUTION: ratio < 0.70  (platforms capture <70% of real revenue)
+      - ALIGNED:           0.70 <= ratio <= 1.20
+      - UNAVAILABLE:       either platform total or real revenue is absent / <= 0
+    """
+    def _val(key: str) -> Optional[float]:
+        raw = (metrics_dict.get(key) or {}).get("value")
+        if raw is None or isinstance(raw, bool):
+            return None
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            return None
+
+    meta_val = _val("meta_conversion_value")
+    goog_val = _val("google_purchase_conversion_value")
+    platform_parts = [v for v in (meta_val, goog_val) if v is not None]
+    platform_total = round(sum(platform_parts), 2) if platform_parts else None
+
+    rev_biz = _val("revenue_business")
+    ga4_rev = _val("ga4_revenue")
+    if rev_biz is not None and rev_biz > 0:
+        real_rev = round(rev_biz, 2)
+        real_source = "revenue_business"
+    elif ga4_rev is not None and ga4_rev > 0:
+        real_rev = round(ga4_rev, 2)
+        real_source = "ga4_revenue"
+    else:
+        real_rev = None
+        real_source = None
+
+    if platform_total is None or real_rev is None or real_rev <= 0:
+        return {
+            "available": False,
+            "meta_attributed_revenue": meta_val,
+            "google_attributed_revenue": goog_val,
+            "platform_attributed_total": platform_total,
+            "real_revenue": real_rev,
+            "real_revenue_source": real_source,
+            "delta_brl": None,
+            "delta_pct": None,
+            "ratio": None,
+            "classification": "UNAVAILABLE",
+        }
+
+    delta_brl = round(platform_total - real_rev, 2)
+    ratio = round(platform_total / real_rev, 4)
+    delta_pct = round((platform_total - real_rev) / real_rev * 100.0, 1)
+
+    if ratio > 1.20:
+        classification = "OVER_ATTRIBUTION"
+    elif ratio < 0.70:
+        classification = "UNDER_ATTRIBUTION"
+    else:
+        classification = "ALIGNED"
+
+    return {
+        "available": True,
+        "meta_attributed_revenue": round(meta_val, 2) if meta_val is not None else None,
+        "google_attributed_revenue": round(goog_val, 2) if goog_val is not None else None,
+        "platform_attributed_total": platform_total,
+        "real_revenue": real_rev,
+        "real_revenue_source": real_source,
+        "delta_brl": delta_brl,
+        "delta_pct": delta_pct,
+        "ratio": ratio,
+        "classification": classification,
+    }
+
+
 # ── Anomaly Detection ─────────────────────────────────────────────────────────
 
 def detect_anomalies(metrics_dict: dict, channels: dict) -> list[dict]:
@@ -168,6 +245,51 @@ def detect_anomalies(metrics_dict: dict, channels: dict) -> list[dict]:
                 "implication": (
                     "GA4 não captura todos os pedidos. "
                     "Pedidos por WhatsApp, telefone ou canais offline provavelmente excluídos."
+                ),
+            })
+
+    # Platform attributed revenue (Meta + Google) vs Real revenue (Business / GA4)
+    attrib = compute_attribution_comparison(metrics_dict)
+    if attrib.get("available"):
+        cls = attrib["classification"]
+        ratio = attrib["ratio"]
+        delta_pct = attrib["delta_pct"]
+        plat_total = attrib["platform_attributed_total"]
+        real_rev = attrib["real_revenue"]
+        src_label = "receita real da loja" if attrib["real_revenue_source"] == "revenue_business" else "receita GA4"
+        parts_desc = []
+        if attrib["meta_attributed_revenue"] is not None:
+            parts_desc.append(f"Meta R${attrib['meta_attributed_revenue']:,.2f}")
+        if attrib["google_attributed_revenue"] is not None:
+            parts_desc.append(f"Google R${attrib['google_attributed_revenue']:,.2f}")
+        breakdown = " + ".join(parts_desc)
+
+        if cls == "OVER_ATTRIBUTION":
+            anomalies.append({
+                "type": "PLATFORM_OVER_ATTRIBUTION",
+                "severity": "HIGH" if ratio > 1.50 else "MEDIUM",
+                "description": (
+                    f"Soma atribuída pelas plataformas ({breakdown} = R${plat_total:,.2f}) "
+                    f"supera a {src_label} (R${real_rev:,.2f}) em +{delta_pct:.1f}% ({ratio:.2f}x)"
+                ),
+                "implication": (
+                    "Cenário de over-attribution (sobreposição de janelas clique/visualização entre "
+                    "Meta e Google). Não somar ROAS de plataforma como receita incremental; usar "
+                    "receita real e MER como referência primária de alocação."
+                ),
+            })
+        elif cls == "UNDER_ATTRIBUTION":
+            anomalies.append({
+                "type": "PLATFORM_UNDER_ATTRIBUTION",
+                "severity": "HIGH" if ratio < 0.40 else "MEDIUM",
+                "description": (
+                    f"Soma atribuída pelas plataformas ({breakdown} = R${plat_total:,.2f}) "
+                    f"captura apenas {ratio * 100:.1f}% da {src_label} (R${real_rev:,.2f}, {delta_pct:.1f}%)"
+                ),
+                "implication": (
+                    "Cenário de under-attribution (perda de sinal de conversão, restrições de cookies/iOS "
+                    "ou alta participação orgânica/direta/assistida). Auditar CAPI, Enhanced Conversions "
+                    "e correspondência de pedidos para fortalecer o sinal dos algoritmos."
                 ),
             })
 
@@ -434,15 +556,42 @@ def _build_prompt(
             roas = r.get("roas") if plat == "meta" else r.get("ecommerce_roas")
             cpa = r.get("cpa") if plat == "meta" else r.get("ecommerce_cpa")
             vol_tag = " [volume suficiente para escala]" if r.get("volume_sufficient") else ""
+            delivery_bits: list[str] = []
+            if r.get("impressions") is not None:
+                delivery_bits.append(f"impr={int(r['impressions']):,}")
+            if r.get("clicks") is not None:
+                delivery_bits.append(f"cliques={int(r['clicks']):,}")
+            if r.get("ctr") is not None:
+                delivery_bits.append(f"CTR={float(r['ctr']):.2f}%")
+            if r.get("cpc") is not None:
+                delivery_bits.append(f"CPC={_fmt(r['cpc'], 'BRL')}")
+            if r.get("cpm") is not None:
+                delivery_bits.append(f"CPM={_fmt(r['cpm'], 'BRL')}")
+            if plat == "meta" and r.get("frequency") is not None:
+                delivery_bits.append(f"freq={float(r['frequency']):.2f}")
+            delivery_str = f", {', '.join(delivery_bits)}" if delivery_bits else ""
             camp_lines.append(
                 f"    - {cname} (id={cid}, status={status}): spend={sp}, compras={_fmt(purch)}, "
-                f"ROAS={_fmt(roas, 'x')}, CPA={_fmt(cpa, 'BRL')}{vol_tag}"
+                f"receita_atrib={_fmt(r.get('purchase_value'), 'BRL')}, "
+                f"ROAS={_fmt(roas, 'x')}, CPA={_fmt(cpa, 'BRL')}{delivery_str}{vol_tag}"
             )
     campaign_text = (
         "\n".join(camp_lines)
         if camp_lines
         else "  Sem detalhamento de campanhas disponivel neste periodo."
     )
+
+    attrib_cmp = compute_attribution_comparison(metrics_dict)
+    if attrib_cmp.get("available"):
+        attrib_text = (
+            f"  Meta atribuido:    {_fmt(attrib_cmp['meta_attributed_revenue'], 'BRL')}\n"
+            f"  Google atribuido:  {_fmt(attrib_cmp['google_attributed_revenue'], 'BRL')}\n"
+            f"  Soma plataformas:  {_fmt(attrib_cmp['platform_attributed_total'], 'BRL')}\n"
+            f"  Receita real ({attrib_cmp['real_revenue_source']}): {_fmt(attrib_cmp['real_revenue'], 'BRL')}\n"
+            f"  Diferenca:         {_fmt(attrib_cmp['delta_brl'], 'BRL')} ({attrib_cmp['delta_pct']:+.1f}%, ratio {attrib_cmp['ratio']:.2f}x) -> {attrib_cmp['classification']}"
+        )
+    else:
+        attrib_text = "  Indisponivel (receita real ou atribuicao de plataforma ausente)."
 
     has_google = "google" in channels
     has_meta   = "meta"   in channels
@@ -489,6 +638,9 @@ NEGOCIO:
   GA4 sessoes:       {_fmt(_val("ga4_sessions"))}{_wow_tag("ga4_sessions")}
   GA4 compras:       {_fmt(_val("ga4_purchases"))}{_wow_tag("ga4_purchases")}
   GA4 receita:       {_fmt(_val("ga4_revenue"), "BRL")}{_wow_tag("ga4_revenue")}
+
+CRUZAMENTO DE ATRIBUICAO (MIDIA VS. RECEITA REAL):
+{attrib_text}
 
 DESEMPENHO DE CAMPANHAS NO PERIODO:
 {campaign_text}
@@ -707,12 +859,17 @@ def build_hermes_handoff_from_artifact(
             },
             "limitations":    limitations,
             "anomalies":      anomalies,
+            "attribution_comparison": compute_attribution_comparison(metrics_dict),
             "wow_comparison": wow,
             "facts":          facts,
             "observations":   content.get("observations") or [],
             "campaign_performance": content.get("campaign_performance") or {},
             "source_snapshot_id": content.get("source_snapshot_id"),
             "measurement_confidence": content.get("measurement_confidence") or {},
+            "targets":              (context or {}).get("targets") or content.get("targets") or {},
+            "active_alerts":        (context or {}).get("active_alerts") or [],
+            "executed_actions":     (context or {}).get("executed_actions") or [],
+            "open_recommendations": (context or {}).get("open_recommendations") or [],
         },
         "hermes_prompt":               prompt,
         "requested_analysis_sections": _required_sections(period_type),

@@ -46,6 +46,26 @@ def build(client, platform, start, end, snapshot, rows, metrics, *, collected_at
         spend,purchases,value=(numeric(r[k]) for k in ('spend',conv,'purchase_value'))
         r['roas' if platform=='meta' else 'ecommerce_roas']=float(value/spend) if value is not None and spend is not None and spend>0 else None
         r['cpa' if platform=='meta' else 'ecommerce_cpa']=float(spend/purchases) if spend is not None and purchases is not None and purchases>0 else None
+        # Optional delivery metrics (never fabricated when absent; derived deterministically when counts exist)
+        impr=numeric(raw.get('impressions'))
+        clicks=numeric(raw.get('clicks'))
+        ctr_raw=numeric(raw.get('ctr'))
+        cpc_raw=numeric(raw.get('cpc'))
+        cpm_raw=numeric(raw.get('cpm'))
+        r['impressions']=int(impr) if impr is not None else None
+        r['clicks']=int(clicks) if clicks is not None else None
+        r['ctr']=round(float(ctr_raw),4) if ctr_raw is not None else (
+            round(float(clicks/impr*Decimal('100')),4) if (impr is not None and impr>0 and clicks is not None) else None
+        )
+        r['cpc']=round(float(cpc_raw),4) if cpc_raw is not None else (
+            round(float(spend/clicks),4) if (spend is not None and clicks is not None and clicks>0) else None
+        )
+        r['cpm']=round(float(cpm_raw),4) if cpm_raw is not None else (
+            round(float(spend/impr*Decimal('1000')),4) if (spend is not None and impr is not None and impr>0) else None
+        )
+        if platform=='meta':
+            freq_raw=numeric(raw.get('frequency'))
+            r['frequency']=round(float(freq_raw),4) if freq_raw is not None else None
         # Brand is a business classification, never guessed from a name.
         r['brand_classification']=raw.get('brand_classification') or 'UNKNOWN'
         r['volume_sufficient']=bool(

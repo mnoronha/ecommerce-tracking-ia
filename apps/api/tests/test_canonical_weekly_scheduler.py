@@ -42,6 +42,14 @@ from app.core.canonical_weekly_scheduler import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _isolate_weekly_scheduler_from_real_pipeline(monkeypatch):
+    """Prevent weekly scheduler unit tests from invoking real pipeline materialization."""
+    import app.core.canonical_weekly_scheduler as _weekly_mod
+
+    monkeypatch.setattr(_weekly_mod, "materialize_closed_week", lambda *a, **kw: None)
+
+
 # ── In-memory CAS store ────────────────────────────────────────────────────────
 
 class MemoryStore:
