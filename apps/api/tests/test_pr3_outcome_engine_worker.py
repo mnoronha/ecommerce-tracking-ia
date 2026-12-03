@@ -445,18 +445,104 @@ class TestWorkerSplitAndAdvisoryLock:
         assert conn.unlocked is True
         assert conn.closed is True
 
-    def test_worker_skips_scheduler_when_advisory_lock_held_by_another_replica(self):
-        conn = _FakePgConn(lock_response=False)
+    def test_worker_exits_with_code_1_after_advisory_lock_timeout(self):
+        attempts = {"n": 0}
+        conns: list[_FakePgConn] = []
+
+        def _factory(_dsn):
+            attempts["n"] += 1
+            c = _FakePgConn(lock_response=False)
+            conns.append(c)
+            return c
+
         lock = PostgresAdvisoryLock(
             dsn="postgresql://user:pass@localhost/db",
-            connection_factory=lambda _dsn: conn,
+            connection_factory=_factory,
         )
         sched_factory = MagicMock()
 
-        code = run_worker(lock=lock, scheduler_factory=sched_factory)
+        code = run_worker(
+            lock=lock,
+            scheduler_factory=sched_factory,
+            acquire_timeout_seconds=0.04,
+            acquire_retry_interval_seconds=0.01,
+            acquire_max_retry_interval_seconds=0.015,
+        )
+        assert code == 1
+        assert attempts["n"] >= 2
+        sched_factory.assert_not_called()
+        assert all(c.closed for c in conns)
+
+    def test_worker_retries_advisory_lock_and_starts_after_draining_replica_releases(self):
+        attempts = {"n": 0}
+        conns: list[_FakePgConn] = []
+
+        def _factory(_dsn):
+            attempts["n"] += 1
+            # First two attempts held by draining Railway deploy; third acquires cleanly
+            c = _FakePgConn(lock_response=(attempts["n"] >= 3))
+            conns.append(c)
+            return c
+
+        lock = PostgresAdvisoryLock(
+            dsn="postgresql://user:pass@localhost/db",
+            connection_factory=_factory,
+        )
+        fake_sched = MagicMock()
+        fake_sched.get_jobs.return_value = [SimpleNamespace(id="morning_briefing_brt")]
+        stop_evt = threading.Event()
+
+        def _start_and_stop():
+            stop_evt.set()
+
+        fake_sched.start.side_effect = _start_and_stop
+
+        code = run_worker(
+            lock=lock,
+            scheduler_factory=lambda: (fake_sched, {}),
+            heartbeat_seconds=0.05,
+            stop_event=stop_evt,
+            acquire_timeout_seconds=1.0,
+            acquire_retry_interval_seconds=0.01,
+            acquire_max_retry_interval_seconds=0.02,
+        )
+        assert code == 0
+        assert attempts["n"] == 3
+        fake_sched.start.assert_called_once()
+        fake_sched.shutdown.assert_called_once_with(wait=True)
+        assert conns[0].closed is True and conns[1].closed is True
+        assert conns[2].unlocked is True and conns[2].closed is True
+
+    def test_worker_aborts_cleanly_on_sigterm_while_waiting_for_lock(self):
+        conns: list[_FakePgConn] = []
+
+        def _factory(_dsn):
+            c = _FakePgConn(lock_response=False)
+            conns.append(c)
+            return c
+
+        lock = PostgresAdvisoryLock(
+            dsn="postgresql://user:pass@localhost/db",
+            connection_factory=_factory,
+        )
+        sched_factory = MagicMock()
+        stop_evt = threading.Event()
+        timer = threading.Timer(0.02, stop_evt.set)
+        timer.start()
+        try:
+            code = run_worker(
+                lock=lock,
+                scheduler_factory=sched_factory,
+                stop_event=stop_evt,
+                acquire_timeout_seconds=5.0,
+                acquire_retry_interval_seconds=0.5,
+            )
+        finally:
+            timer.cancel()
+
         assert code == 0
         sched_factory.assert_not_called()
-        assert conn.closed is True
+        assert all(c.closed for c in conns)
 
     def test_worker_starts_scheduler_under_lock_and_releases_on_stop(self):
         conn = _FakePgConn(lock_response=True)
