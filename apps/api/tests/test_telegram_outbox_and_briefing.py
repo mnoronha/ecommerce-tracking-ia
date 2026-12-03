@@ -510,6 +510,137 @@ class TestMorningBriefing:
         assert r2["outcome"] == "deduped"
         assert sender.call_count == 1
 
+    def test_ready_reports_filtered_to_last_21_days(self):
+        u_dip = str(_uuid.uuid4())
+        db = _FakeDB({
+            "clients": [
+                {"id": u_dip, "client_id": "dipua", "name": "Dipua", "is_active": True},
+            ],
+            "core_canonical_report_records": [
+                # Recent W48 (3 days ago) -> INCLUDED
+                {
+                    "entity_key": "report:rep-w48:v4",
+                    "document": {"report_id": "rep-w48", "version": 4, "client_id": "dipua",
+                                 "report_type": "weekly", "status": "READY_FOR_REVIEW",
+                                 "period_start": "2026-11-23", "period_end": "2026-11-29"},
+                },
+                # Boundary: exactly 21 days before 2026-12-02 -> 2026-11-11 -> INCLUDED
+                {
+                    "entity_key": "report:rep-edge:v1",
+                    "document": {"report_id": "rep-edge", "version": 1, "client_id": "dipua",
+                                 "report_type": "weekly", "status": "READY_FOR_REVIEW",
+                                 "period_start": "2026-11-05", "period_end": "2026-11-11"},
+                },
+                # 22 days old (2026-11-10) -> EXCLUDED
+                {
+                    "entity_key": "report:rep-old-22d:v2",
+                    "document": {"report_id": "rep-old-22d", "version": 2, "client_id": "dipua",
+                                 "report_type": "weekly", "status": "READY_FOR_REVIEW",
+                                 "period_start": "2026-11-04", "period_end": "2026-11-10"},
+                },
+                # Historical September report -> EXCLUDED
+                {
+                    "entity_key": "report:rep-sept:v2",
+                    "document": {"report_id": "rep-sept", "version": 2, "client_id": "dipua",
+                                 "report_type": "monthly", "status": "READY_FOR_REVIEW",
+                                 "period_start": "2026-09-01", "period_end": "2026-09-30"},
+                },
+                # Missing period_end -> EXCLUDED
+                {
+                    "entity_key": "report:rep-nope:v1",
+                    "document": {"report_id": "rep-nope", "version": 1, "client_id": "dipua",
+                                 "report_type": "weekly", "status": "READY_FOR_REVIEW",
+                                 "period_start": "2026-11-23", "period_end": None},
+                },
+            ],
+        })
+        morning_utc = datetime(2026, 12, 2, 11, 0, 0, tzinfo=timezone.utc)
+        payload = morning_briefing.build_morning_briefing_payload(db, now_utc=morning_utc)
+
+        assert payload["ready_reports_count"] == 2
+        msg = payload["text"]
+        assert "2026-11-23 → 2026-11-29" in msg
+        assert "2026-11-05 → 2026-11-11" in msg
+        assert "2026-11-10" not in msg
+        assert "2026-09-30" not in msg
+
+    def test_zero_activity_clients_grouped_on_single_discreet_line(self):
+        db = _FakeDB({
+            "clients": [
+                {"id": str(_uuid.uuid4()), "client_id": "conta-pausada", "name": "Conta Pausada", "is_active": True},
+                {"id": str(_uuid.uuid4()), "client_id": "erro-fonte", "name": "Erro Fonte", "is_active": True},
+                {"id": str(_uuid.uuid4()), "client_id": "organico", "name": "Organico Store", "is_active": True},
+                {"id": str(_uuid.uuid4()), "client_id": "sem-snap", "name": "Sem Snapshot", "is_active": True},
+                {"id": str(_uuid.uuid4()), "client_id": "spiti-auction", "name": "Spiti Auction", "is_active": True},
+                {"id": str(_uuid.uuid4()), "client_id": "zipper-galeria", "name": "Zipper Galeria", "is_active": True},
+            ],
+            "core_metric_snapshots": [
+                # Zero spend + zero conversions -> grouped
+                {
+                    "client_id": "spiti-auction",
+                    "period_start": "2026-12-01", "period_end": "2026-12-01",
+                    "computed_at": "2026-12-02T07:16:00+00:00",
+                    "metrics": [
+                        {"metric_key": "google_spend", "value": 0.0, "value_status": "OK"},
+                        {"metric_key": "google_conversions", "value": 0.0, "value_status": "OK"},
+                    ],
+                },
+                # Null/0 metrics in snapshot -> grouped
+                {
+                    "client_id": "conta-pausada",
+                    "period_start": "2026-12-01", "period_end": "2026-12-01",
+                    "computed_at": "2026-12-02T07:16:00+00:00",
+                    "metrics": [
+                        {"metric_key": "total_spend", "value": 0.0, "value_status": "OK"},
+                        {"metric_key": "revenue_business", "value": 0.0, "value_status": "OK"},
+                    ],
+                },
+                # Snapshot with all MISSING/ERROR metrics (spend is None) -> NOT coerced to zero
+                {
+                    "client_id": "erro-fonte",
+                    "period_start": "2026-12-01", "period_end": "2026-12-01",
+                    "computed_at": "2026-12-02T07:16:00+00:00",
+                    "metrics": [
+                        {"metric_key": "google_spend", "value": None, "value_status": "ERROR"},
+                        {"metric_key": "meta_spend", "value": None, "value_status": "MISSING"},
+                    ],
+                },
+                # Spend > 0 with 0 conversions -> stays on normal line
+                {
+                    "client_id": "zipper-galeria",
+                    "period_start": "2026-12-01", "period_end": "2026-12-01",
+                    "computed_at": "2026-12-02T07:16:00+00:00",
+                    "metrics": [
+                        {"metric_key": "total_spend", "value": 90.63, "value_status": "OK"},
+                        {"metric_key": "google_conversions", "value": 0.0, "value_status": "OK"},
+                    ],
+                },
+                # Spend == 0 but revenue > 0 -> stays on normal line
+                {
+                    "client_id": "organico",
+                    "period_start": "2026-12-01", "period_end": "2026-12-01",
+                    "computed_at": "2026-12-02T07:16:00+00:00",
+                    "metrics": [
+                        {"metric_key": "total_spend", "value": 0.0, "value_status": "OK"},
+                        {"metric_key": "revenue_business", "value": 1250.0, "value_status": "OK"},
+                        {"metric_key": "orders_count", "value": 4, "value_status": "OK"},
+                    ],
+                },
+            ],
+        })
+        morning_utc = datetime(2026, 12, 2, 11, 0, 0, tzinfo=timezone.utc)
+        payload = morning_briefing.build_morning_briefing_payload(db, now_utc=morning_utc)
+        msg = payload["text"]
+
+        assert "• <b>Zipper Galeria</b>: Conv 0 · Inv R$ 90,63" in msg
+        assert "• <b>Organico Store</b>: Rec <b>R$ 1.250,00</b> · Ped 4 · Inv R$ 0,00" in msg
+        assert "• <b>Sem Snapshot</b>: sem snapshot D-1" in msg
+        assert "• <b>Erro Fonte</b>: sem dados de mídia/receita no período" in msg
+        assert "• <i>Sem veiculação ontem: Conta Pausada, Spiti Auction</i>" in msg
+        assert "Erro Fonte" not in msg.split("Sem veiculação ontem:")[1]
+        assert "• <b>Spiti Auction</b>:" not in msg
+        assert "• <b>Conta Pausada</b>:" not in msg
+
 
 # ── 5. Scheduler Registration & Admin Endpoint Auth ───────────────────────────
 
@@ -532,3 +663,17 @@ def test_admin_morning_briefing_endpoint_requires_agency_admin(monkeypatch):
     assert tc.post(url).status_code == 401
     assert tc.post(url, headers={"Authorization": "Bearer plat-key-pr2"}).status_code == 403
     assert tc.post(url, headers={"Authorization": "Bearer herm-key-pr2"}).status_code == 403
+
+
+def test_pipeline_preserves_not_contracted_ga4_source():
+    from app.core.pipeline import _is_source_not_contracted
+
+    db = _FakeDB({
+        "core_data_sources": [
+            {"client_id": "spiti-auction", "source_key": "ga4:spiti-auction", "source_state": "NOT_CONTRACTED"},
+            {"client_id": "other-client", "source_key": "ga4:other-client", "source_state": "MISSING"},
+        ],
+    })
+    assert _is_source_not_contracted(db, "spiti-auction", "ga4:spiti-auction") is True
+    assert _is_source_not_contracted(db, "other-client", "ga4:other-client") is False
+    assert _is_source_not_contracted(db, "unknown", "ga4:unknown") is False
