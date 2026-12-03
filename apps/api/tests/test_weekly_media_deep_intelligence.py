@@ -704,3 +704,110 @@ def test_pilot_run_weekly_materializes_campaigns_and_passes_context_to_hermes(mo
     assert len(cm["active_alerts"]) == 1
     assert len(cm["executed_actions"]) == 1
     assert len(cm["open_recommendations"]) == 1
+
+
+def test_renders_weekly_when_campaign_evidence_is_list_and_structured_channel_analysis():
+    artifact = {
+        "report_id": "rep-dipua-list-ev",
+        "client_id": "dipua",
+        "period_start": "2026-11-23",
+        "period_end": "2026-11-29",
+        "report_type": "weekly",
+        "version": 6,
+        "status": "READY_FOR_REVIEW",
+        "quality_scores": {"data_quality": 96, "data_label": "COMPLETE"},
+        "content": {
+            "facts": [
+                {"metric_key": "ga4_revenue", "value": 276717.81, "state": "READY"},
+                {"metric_key": "ga4_purchases", "value": 879, "state": "READY"},
+                {"metric_key": "total_spend", "value": 21279.96, "state": "READY"},
+                {"metric_key": "meta_spend", "value": 13793.44, "state": "READY"},
+                {"metric_key": "meta_conversions", "value": 525, "state": "READY"},
+                {"metric_key": "meta_conversion_value", "value": 165969.54, "state": "READY"},
+                {"metric_key": "roas_meta", "value": 12.03, "state": "READY"},
+                {"metric_key": "cpa_meta", "value": 26.27, "state": "READY"},
+                {"metric_key": "google_spend", "value": 7486.52, "state": "READY"},
+                {"metric_key": "google_purchase_conversions", "value": 311.81, "state": "READY"},
+                {"metric_key": "google_purchase_conversion_value", "value": 110731.36, "state": "READY"},
+                {"metric_key": "google_roas_ecommerce", "value": 14.79, "state": "READY"},
+                {"metric_key": "google_cpa_ecommerce", "value": 24.01, "state": "READY"},
+            ],
+            "analysis_layer": {
+                "status": "ANALYSIS_COMPLETE",
+                "executive_summary": {"bullets": ["Investimento subiu 34% WoW com melhora simultânea de ROAS."]},
+                "google_analysis": {
+                    "spend_brl": 7486.52,
+                    "purchase_conversions": 311.81,
+                    "roas_ecommerce": 14.79,
+                    "cpa_ecommerce_brl": 24.01,
+                    "wow": {"spend_delta_pct": 41.6, "roas_ecommerce_delta_pct": 60.4, "cpa_ecommerce_delta_pct": -50.5},
+                    "campaign_evidence": [
+                        {
+                            "campaign_name": "DP | BR | SEARCH | MARCA | EXATA",
+                            "observation": "Maior eficiência e volume de compras do canal.",
+                            "volume_sufficient": True,
+                        }
+                    ],
+                    "change_context": {"interpretation": "Cobertura de mudanças Google PARTIAL."},
+                    "granularity_limit": "Evidência canônica até nível de campanha.",
+                },
+                "meta_analysis": {
+                    "spend_brl": 13793.44,
+                    "conversions": 525,
+                    "roas": 12.03,
+                    "cpa_brl": 26.27,
+                    "wow": {"spend_delta_pct": 30.2, "roas_delta_pct": 60.6, "cpa_delta_pct": -44.0},
+                    "campaign_evidence": [
+                        {
+                            "campaign_name": "DP | VENDAS | CATALOGO | DPA",
+                            "observation": "Melhor CPA e maior ROAS entre campanhas Meta.",
+                            "volume_sufficient": True,
+                        }
+                    ],
+                    "change_context": {"interpretation": "611 eventos relevantes observados na janela."},
+                },
+                "diagnosis": [],
+                "recommendations": [],
+                "priorities_next_week": [],
+            },
+        },
+    }
+    html_out, validation = render_weekly_email(artifact)
+    assert validation["ok"] is True
+    assert "AN&#193;LISE POR CANAL" in html_out
+    assert "Google Ads &#8212; Leitura da Semana" in html_out
+    assert "Meta Ads &#8212; Leitura da Semana" in html_out
+    assert "DP | BR | SEARCH | MARCA | EXATA" in html_out
+    assert "DP | VENDAS | CATALOGO | DPA" in html_out
+    assert "14,8x" in html_out or "14,79x" in html_out
+    assert "611 eventos relevantes observados na janela." in html_out
+
+
+def test_report_version_accepts_superseded_fields():
+    from app.agency_api.v1.canonical_reports import ReportVersion
+
+    rv = ReportVersion(
+        client_id="dipua",
+        canonical_engine="H7",
+        engine_version="abc123",
+        version=4,
+        generated_at="2026-12-02T17:03:14+00:00",
+        period_start="2026-11-23",
+        period_end="2026-11-29",
+        source_state=[],
+        certification_status=[],
+        review_status="COMPLETE",
+        content={},
+        evidence_refs=["snap:1"],
+        report_id="f88d139d-bd30-5005-89e8-d58c30cce27a",
+        report_type="weekly",
+        artifact_hash="a" * 64,
+        idempotency_key="b" * 64,
+        status="SUPERSEDED",
+        superseded_at="2026-12-03T17:27:02+00:00",
+        superseded_by_actor="canonical_pilot_run_supersede",
+        superseded_by_version=6,
+    )
+    assert rv.status == "SUPERSEDED"
+    assert rv.superseded_by_actor == "canonical_pilot_run_supersede"
+    assert rv.superseded_by_version == 6

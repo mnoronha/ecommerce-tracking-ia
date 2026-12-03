@@ -43,6 +43,9 @@ class ReportVersion(Artifact):
  approved_by:str|None=None
  published_at:str|None=None
  approval_hash:str|None=None
+ superseded_at:str|None=None
+ superseded_by_actor:str|None=None
+ superseded_by_version:int|None=None
  analysis_request_id:str|None=None
  quality_scores:Optional[dict]=None
 class Generate(BaseModel):
