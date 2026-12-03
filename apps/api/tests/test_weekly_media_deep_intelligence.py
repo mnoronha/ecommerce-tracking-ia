@@ -632,3 +632,75 @@ class TestWeeklyEmailRendererDeepIntelligence:
         )
         assert "RITMO DO M&#202;S" in pacing_html
         assert "50% da meta" in pacing_html
+
+
+def test_pilot_run_weekly_materializes_campaigns_and_passes_context_to_hermes(monkeypatch):
+    from app.agency_api.v1 import canonical_reports as cr_router
+    from app.agency_api.v1.auth import AuthContext
+    import app.core.actions_loader as al_mod
+    import app.core.canonical_reports as cr_core
+    import app.database as db_mod
+
+    monkeypatch.setenv("CANONICAL_ANALYSIS_ENABLED", "true")
+    ps, pe = date(2026, 11, 23), date(2026, 11, 29)
+    snap_id = "snap-w48-pilot"
+    db = _RichWeeklyDB(snap_id)
+    store = _MemoryStore()
+
+    metrics_map = {m["metric_key"]: m for m in db.metrics}
+    meta_cp = campaign_period.build(
+        "lk-sneakers", "meta", ps, pe, snap_id,
+        [{
+            "campaign_id": "m-pilot", "campaign_name": "Pilot Meta", "status": "ACTIVE",
+            "spend": 5000.0, "purchases": 70.0, "purchase_value": 42000.0,
+            "impressions": 100000, "clicks": 2500, "ctr": 2.5, "cpc": 2.0, "cpm": 50.0, "frequency": 2.1,
+        }],
+        metrics_map, collected_at="2026-11-30T07:16:00+00:00", complete=True,
+    )
+    goog_cp = campaign_period.build(
+        "lk-sneakers", "google", ps, pe, snap_id,
+        [{
+            "campaign_id": "g-pilot", "campaign_name": "Pilot Google", "status": "ENABLED",
+            "campaign_type": "SEARCH", "spend": 3000.0, "purchase_conversions": 45.0,
+            "purchase_value": 27000.0, "impressions": 30000, "clicks": 1500,
+        }],
+        metrics_map, collected_at="2026-11-30T07:16:00+00:00", complete=True,
+    )
+
+    mat_calls = []
+
+    def fake_materialize_week(client_id, start, end, *, include_campaigns=True, sb=None):
+        mat_calls.append((client_id, start, end, include_campaigns))
+        campaign_period.persist(store, meta_cp)
+        campaign_period.persist(store, goog_cp)
+        return snap_id
+
+    monkeypatch.setattr(weekly_sched, "materialize_closed_week", fake_materialize_week)
+    monkeypatch.setattr(weekly_sched, "CoreStore", lambda _db: store)
+    monkeypatch.setattr(weekly_sched, "_build_change_summary", lambda *a, **kw: {"meta": {}, "google": {}})
+    monkeypatch.setattr(cr_core, "CoreStore", lambda _db: store)
+    monkeypatch.setattr(db_mod, "get_supabase", lambda: db)
+    monkeypatch.setattr(al_mod, "load_executed_actions", lambda *a, **kw: [{"action_type": "SCALE", "description": "Escala Pilot"}])
+    monkeypatch.setattr(al_mod, "load_open_recommendations", lambda *a, **kw: [{"title": "Rec Aberta"}])
+    monkeypatch.setattr(al_mod, "load_manual_changes", lambda *a, **kw: [])
+
+    out = cr_router.pilot_run(
+        client_id="lk-sneakers",
+        report_type="weekly",
+        period_start="2026-11-23",
+        period_end="2026-11-29",
+        version=None,
+        auth=AuthContext(scope="agency_admin"),
+    )
+    assert out["status"] == "WAITING_FOR_HERMES_ANALYSIS"
+    assert mat_calls == [("lk-sneakers", ps, pe, True)]
+
+    handoff = next(v["document"] for k, v in store.rows.items() if k.startswith("analysis-request:"))
+    cm = handoff["context_manifest"]
+    assert cm["campaign_performance"]["meta"]["rows"][0]["campaign_id"] == "m-pilot"
+    assert cm["campaign_performance"]["google"]["rows"][0]["campaign_id"] == "g-pilot"
+    assert cm["attribution_comparison"]["classification"] == "OVER_ATTRIBUTION"
+    assert cm["targets"]["revenue_business"]["target"] == 200000.0
+    assert len(cm["active_alerts"]) == 1
+    assert len(cm["executed_actions"]) == 1
+    assert len(cm["open_recommendations"]) == 1
