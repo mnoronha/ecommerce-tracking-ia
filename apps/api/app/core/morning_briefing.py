@@ -31,6 +31,40 @@ from .telegram_outbox import (
 
 logger = logging.getLogger(__name__)
 
+_READY_REPORT_MAX_AGE_DAYS = 21
+
+
+def _parse_iso_date(raw: Any) -> Optional[date]:
+    if not raw:
+        return None
+    try:
+        return date.fromisoformat(str(raw)[:10])
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_zero_activity(
+    spend: Optional[float],
+    rev_biz: Optional[float],
+    orders_biz: Optional[float],
+    ga4_rev: Optional[float],
+    ga4_purch: Optional[float],
+    conv_g: Optional[float],
+    conv_m: Optional[float],
+) -> bool:
+    """Return True when a D-1 snapshot explicitly shows spend == 0 and zero conversions/revenue.
+
+    Requires an explicit zero spend (`spend == 0.0`, not `None`/MISSING/ERROR) so
+    missing/broken snapshots are never silently coerced to zero activity.
+    """
+    if spend is None or spend > 0.0:
+        return False
+    has_result = any(
+        v is not None and v > 0.0
+        for v in (rev_biz, orders_biz, ga4_rev, ga4_purch, conv_g, conv_m)
+    )
+    return not has_result
+
 
 # ── Formatting helpers ────────────────────────────────────────────────────────
 
@@ -137,8 +171,14 @@ def _load_yesterday_snapshots(sb, yesterday_iso: str) -> dict[str, dict]:
         return {}
 
 
-def _load_ready_for_review_reports(sb, active_slugs: set[str]) -> list[dict]:
-    """Load canonical reports whose LATEST version is in READY_FOR_REVIEW."""
+def _load_ready_for_review_reports(
+    sb,
+    active_slugs: set[str],
+    *,
+    today_brt: Optional[date] = None,
+    max_age_days: int = _READY_REPORT_MAX_AGE_DAYS,
+) -> list[dict]:
+    """Load canonical reports whose LATEST version is READY_FOR_REVIEW within `max_age_days`."""
     try:
         res = (
             sb.table("core_canonical_report_records")
@@ -164,11 +204,20 @@ def _load_ready_for_review_reports(sb, active_slugs: set[str]) -> list[dict]:
         if prev is None or ver > int(prev.get("version") or 0):
             latest_by_report_id[rid] = doc
 
-    ready = [
-        doc for doc in latest_by_report_id.values()
-        if doc.get("status") == "READY_FOR_REVIEW"
-        and (not active_slugs or doc.get("client_id") in active_slugs)
-    ]
+    ref_date = today_brt or now_brt().date()
+    min_period_end = ref_date - timedelta(days=max_age_days)
+
+    ready = []
+    for doc in latest_by_report_id.values():
+        if doc.get("status") != "READY_FOR_REVIEW":
+            continue
+        if active_slugs and doc.get("client_id") not in active_slugs:
+            continue
+        pe = _parse_iso_date(doc.get("period_end"))
+        if pe is None or pe < min_period_end:
+            continue
+        ready.append(doc)
+
     ready.sort(key=lambda d: (d.get("period_end") or "", d.get("client_id") or ""), reverse=True)
     return ready
 
@@ -228,7 +277,7 @@ def build_morning_briefing_payload(
     name_by_slug = {str(c["client_id"]): str(c.get("name") or c["client_id"]) for c in clients}
 
     snapshots = _load_yesterday_snapshots(sb, yesterday_iso)
-    ready_reports = _load_ready_for_review_reports(sb, active_slugs)
+    ready_reports = _load_ready_for_review_reports(sb, active_slugs, today_brt=today_brt)
     open_alerts = _load_open_alerts(sb, now)
     pending_recs = _count_pending(sb, "core_recommendations", "PROPOSED")
     pending_learnings = _count_pending(sb, "core_learning_candidates", "PENDING")
@@ -245,6 +294,7 @@ def build_morning_briefing_payload(
     if not clients:
         lines.append("• Nenhum cliente ativo encontrado.")
     else:
+        no_delivery_clients: list[str] = []
         for c in clients:
             slug = str(c["client_id"])
             cname = html.escape(name_by_slug.get(slug, slug))
@@ -264,6 +314,10 @@ def build_morning_briefing_payload(
             roas_m = _ok_value(m, "roas_meta")
             conv_g = _ok_value(m, "google_conversions")
             conv_m = _ok_value(m, "meta_conversions")
+
+            if _is_zero_activity(spend, rev_biz, orders_biz, ga4_rev, ga4_purch, conv_g, conv_m):
+                no_delivery_clients.append(cname)
+                continue
 
             parts: list[str] = []
             if rev_biz is not None:
@@ -294,6 +348,9 @@ def build_morning_briefing_payload(
 
             detail = " · ".join(parts) if parts else "sem dados de mídia/receita no período"
             lines.append(f"• <b>{cname}</b>: {detail}")
+
+        if no_delivery_clients:
+            lines.append(f"• <i>Sem veiculação ontem: {', '.join(no_delivery_clients)}</i>")
 
     # ── Section 2: Reports READY_FOR_REVIEW ───────────────────────────────────
     lines.append("")

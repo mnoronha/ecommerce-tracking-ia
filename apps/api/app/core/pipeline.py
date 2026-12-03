@@ -187,6 +187,23 @@ def _persist_campaign_rows(
 
 # ── core_data_sources updater ─────────────────────────────────────────────────
 
+def _is_source_not_contracted(sb, client_id: str, source_key: str) -> bool:
+    """Return True when `core_data_sources` explicitly marks (client_id, source_key) as NOT_CONTRACTED."""
+    try:
+        res = (
+            sb.table("core_data_sources")
+            .select("source_state")
+            .eq("client_id", client_id)
+            .eq("source_key", source_key)
+            .limit(1)
+            .execute()
+        )
+        rows = res.data or []
+        return bool(rows and str(rows[0].get("source_state") or "").upper() == "NOT_CONTRACTED")
+    except Exception:
+        return False
+
+
 def _upsert_source_state(
     client_id: str,
     source_key: str,
@@ -363,10 +380,15 @@ def run_pipeline(
             all_aggs.update(coll.aggregates)
         sources.append(SourceResult("ga4", src_key, coll, dqg))
     elif not c.get("ga4_property_id"):
-        # Property ID not configured — data pathway absent, not merely un-contracted
         src_key = f"ga4:{client_id}"
-        _upsert_source_state(client_id, src_key, "MISSING", "ga4_property_id_missing", False)
-        health["ga4"] = "MISSING"
+        if _is_source_not_contracted(sb, client_id, src_key):
+            # Explicitly marked NOT_CONTRACTED in core_data_sources — preserve state so daily
+            # runs do not revert it to MISSING and re-open chronic SOURCE_ERROR alerts.
+            health["ga4"] = "NOT_CONTRACTED"
+        else:
+            # Property ID not configured — data pathway absent, not merely un-contracted
+            _upsert_source_state(client_id, src_key, "MISSING", "ga4_property_id_missing", False)
+            health["ga4"] = "MISSING"
     else:
         health["ga4"] = "NOT_CONTRACTED"
 
