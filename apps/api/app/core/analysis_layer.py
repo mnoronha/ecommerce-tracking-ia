@@ -23,7 +23,7 @@ from __future__ import annotations
 import logging
 import os
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -672,8 +672,11 @@ REGRAS OBRIGATORIAS:
 8. Se campo for indisponivel, mencione com naturalidade. Nunca invente dados.
 9. Se alertas ativos: enderece em diagnosis ou recommendations em linguagem executiva.
 10. ALTERACOES MANUAIS DE MIDIA DA NORO: Sempre que houver registros em "ALTERACOES MANUAIS DE MIDIA", incorpore-os explicitamente em `change_digest_section` e em `actions.executed_actions` como decisoes estrategicas conduzidas pela Noro no periodo, explicando o racional e os proximos passos (use `context:manual_media_changes` em `evidence_refs` quando aplicavel).
-11. TOM EXECUTIVO VOLTADO AO CLIENTE (PROIBICOES ABSOLUTAS):
-    - NUNCA use linguagem alarmista, defensiva ou de auditoria interna (ex.: "deterioracao de eficiencia", "maior investimento com menor receita atribuida", "volume_sufficient=false", "MISSING_DOCUMENTED_VOLUME_RULE", "ausente_DOCUMENTED_VOLUME_RULE", "PROVISIONAL", "OBSERVED_ONLY", "NOT_VERIFIED", "NOT_APPLICABLE", "SMALL_SAMPLE", "Business Truth", "canonico", "Core KPIs").
+11. SEPARACAO ESTRITA: COMUNICACAO EXTERNA (CLIENT_SAFE) vs. INTELIGENCIA INTERNA DA AGENCIA (INTERNAL_ONLY):
+    - Todos os campos voltados ao cliente (`executive_summary`, `google_analysis`, `meta_analysis`, `diagnosis`, `recommendations`, `priorities_next_week` / `priorities`, `change_digest_section`) sao ESTRITAMENTE `CLIENT_SAFE` e devem seguir postura consultiva, construtiva e executiva:
+      (a) NUNCA expor erros tecnicos internos, falhas de pipeline, expiracao de token, `PERMISSION_DENIED`, `token_refresh_failed`, `SOURCE_ERROR`, `snapshot`, `pipeline`, `NOT_CONTRACTED`, `adapter_missing`, `RENDER_ERROR` ou lacunas internas de coleta ao cliente;
+      (b) NUNCA expor falhas criticas graves de conta, perda de acesso ou quebra de rastreamento/pixel de forma alarmista que comprometa o relacionamento com o cliente — registre TODOS esses achados criticos, riscos de relacionamento, falhas de integracao/token/pixel ou alertas internos EXCLUSIVAMENTE em `internal_agency_notes` (`INTERNAL_ONLY`, visivel apenas ao gestor da Noro IA) e, no texto do cliente, enquadre apenas acoes construtivas de otimizacao ou calibragem em curso quando aplicavel;
+      (c) NUNCA use linguagem alarmista, defensiva ou de auditoria interna (ex.: "deterioracao de eficiencia", "maior investimento com menor receita atribuida", "volume_sufficient=false", "MISSING_DOCUMENTED_VOLUME_RULE", "ausente_DOCUMENTED_VOLUME_RULE", "PROVISIONAL", "OBSERVED_ONLY", "NOT_VERIFIED", "NOT_APPLICABLE", "SMALL_SAMPLE", "Business Truth", "canonico", "Core KPIs").
     - Quando a receita do negocio cresceu ou o MER geral estiver saudavel (ex.: receita positiva e MER forte), destaque a solidez do crescimento do negocio no resumo executivo e trate diferencas na atribuicao de plataforma como oportunidade construtiva de calibracao, nunca como crise.
     - Foque `key_risk` (Ponto de Atencao) e `recommendations` / `priorities` (Plano do Proximo Periodo) em oportunidades concretas e praticas sustentadas pelos dados das campanhas:
       * escalar verba nas campanhas de maior ROAS com volume suficiente (citando nome e ROAS reais);
@@ -684,57 +687,66 @@ REGRAS OBRIGATORIAS:
 FORMATO DE SAIDA — JSON ESTRITO (sem texto antes ou depois do JSON):
 {{{monthly_schema_extra}
   "executive_summary": {{
-    "bullets": ["bullet1 com numero especifico", "bullet2", "bullet3", "bullet4"],
-    "key_win": "principal resultado positivo com dado",
-    "key_risk": "principal risco ou ponto de atencao com dado"
+    "bullets": ["bullet1 com numero especifico (CLIENT_SAFE)", "bullet2", "bullet3", "bullet4"],
+    "key_win": "principal resultado positivo com dado (CLIENT_SAFE)",
+    "key_risk": "principal oportunidade ou ponto de atencao construtivo com dado (CLIENT_SAFE)"
   }},
   "google_analysis": {{
-    "spend_context": "analise do spend com {comp_tag} quando disponivel",
-    "efficiency_assessment": "avaliacao de ROAS ecommerce e CPA ecommerce com interpretacao",
-    "conversion_structure": "breakdown purchase vs non-purchase com implicacao para decisao",
-    "observations": ["obs especifica 1 com dado", "obs 2", "obs 3"]
+    "spend_context": "analise do spend com {comp_tag} quando disponivel (CLIENT_SAFE)",
+    "efficiency_assessment": "avaliacao de ROAS ecommerce e CPA ecommerce com interpretacao (CLIENT_SAFE)",
+    "conversion_structure": "breakdown purchase vs non-purchase com implicacao para decisao (CLIENT_SAFE)",
+    "observations": ["obs especifica 1 com dado (CLIENT_SAFE)", "obs 2", "obs 3"]
   }},
   "meta_analysis": {{
-    "spend_context": "analise do spend Meta com {comp_tag}",
-    "efficiency_assessment": "avaliacao de ROAS e CPA com interpretacao",
-    "audience_context": "prospeccao vs remarketing quando aplicavel a estrutura do cliente",
-    "change_digest_integration": "mudancas relevantes do periodo e impacto potencial observado",
-    "observations": ["obs especifica 1 com dado", "obs 2", "obs 3"]
+    "spend_context": "analise do spend Meta com {comp_tag} (CLIENT_SAFE)",
+    "efficiency_assessment": "avaliacao de ROAS e CPA com interpretacao (CLIENT_SAFE)",
+    "audience_context": "prospeccao vs remarketing quando aplicavel a estrutura do cliente (CLIENT_SAFE)",
+    "change_digest_integration": "mudancas relevantes do periodo e impacto potencial observado (CLIENT_SAFE)",
+    "observations": ["obs especifica 1 com dado (CLIENT_SAFE)", "obs 2", "obs 3"]
   }},
   "diagnosis": [
     {{
-      "observation": "dado especifico observado",
-      "diagnosis": "interpretacao e causa provavel",
-      "recommended_action": "acao concreta e executavel",
+      "observation": "dado especifico observado (CLIENT_SAFE)",
+      "diagnosis": "interpretacao e causa provavel (CLIENT_SAFE)",
+      "recommended_action": "acao concreta e executavel (CLIENT_SAFE)",
       "impact": "high|medium|low",
       "confidence": "HIGH|MEDIUM|LOW"
     }}
   ],
   "recommendations": [
     {{
-      "problem_or_opportunity": "problema ou oportunidade com dado especifico",
-      "evidence": "metrica ou evento que suporta",
-      "action": "acao concreta com detalhe suficiente para execucao imediata",
+      "problem_or_opportunity": "problema ou oportunidade com dado especifico (CLIENT_SAFE)",
+      "evidence": "metrica ou evento que suporta (CLIENT_SAFE)",
+      "action": "acao concreta com detalhe suficiente para execucao imediata (CLIENT_SAFE)",
       "priority": "P0|P1|P2",
-      "expected_effect": "efeito esperado com estimativa quando possivel",
-      "risk": "risco ou contra-indicacao",
+      "expected_effect": "efeito esperado com estimativa quando possivel (CLIENT_SAFE)",
+      "risk": "risco ou contra-indicacao (CLIENT_SAFE)",
       "confidence": "HIGH|MEDIUM|LOW"
     }}
   ],
   "change_digest_section": {{
-    "main_changes_narrative": "narrativa PT-BR das principais mudancas com datas",
+    "main_changes_narrative": "narrativa PT-BR das principais mudancas com datas (CLIENT_SAFE)",
     "temporal_associations": ["mudanca X em DD/MM: metrica Y mudou Z (associacao temporal; causalidade nao comprovada)"],
     "pending_monitoring": ["o que observar nos proximos {period_label}s"]
   }},
   "priorities_next_week": [
     {{
-      "action": "acao prioritaria especifica",
+      "action": "acao prioritaria especifica (CLIENT_SAFE)",
       "owner": "quem executa",
       "deadline_suggestion": "sugestao de prazo",
-      "rationale": "por que este {period_label}"
+      "rationale": "por que este {period_label} (CLIENT_SAFE)"
     }}
   ],
-  "analysis_notes": "limitacoes ou ressalvas sobre os dados usados nesta analise"
+  "analysis_notes": "limitacoes ou ressalvas metodologicas gerais (sem erros internos de infraestrutura)",
+  "internal_agency_notes": [
+    {{
+      "severity": "CRITICAL|HIGH|MEDIUM",
+      "category": "integration|tracking|account_risk|relationship|data_quality|other",
+      "title": "titulo curto do achado interno (INTERNAL_ONLY — NUNCA enviado ao cliente)",
+      "detail": "detalhamento tecnico/comercial para o gestor da Noro IA (ex.: erro de token, falha de pixel, risco de churn, anomalia grave)",
+      "recommended_internal_action": "acao interna recomendada para a equipe Noro antes de aprovar/enviar o relatorio"
+    }}
+  ]
 }}"""
 
 
@@ -873,7 +885,77 @@ def build_hermes_handoff_from_artifact(
         },
         "hermes_prompt":               prompt,
         "requested_analysis_sections": _required_sections(period_type),
+        "audience_separation": {
+            "client_safe_sections": [
+                "executive_summary",
+                "channel_analysis",
+                "diagnosis",
+                "recommendations",
+                "priorities",
+                "change_digest_section",
+            ],
+            "internal_only_sections": ["internal_agency_notes"],
+        },
     }
+
+
+def normalize_internal_agency_notes(raw: Any) -> list[dict]:
+    """Normalize optional Hermes `internal_agency_notes` into a clean list[dict].
+
+    Accepts structured dicts or plain strings so minor LLM shape variations
+    never fail ingestion while preserving severity/category/detail metadata.
+    """
+    if not raw or not isinstance(raw, list):
+        return []
+    out: list[dict] = []
+    valid_sev = {"CRITICAL", "HIGH", "MEDIUM", "LOW"}
+    for item in raw:
+        if isinstance(item, str):
+            text = item.strip()
+            if not text:
+                continue
+            out.append({
+                "severity": "HIGH",
+                "category": "other",
+                "title": text[:120],
+                "detail": text,
+                "recommended_internal_action": None,
+                "audience": "INTERNAL_ONLY",
+            })
+        elif isinstance(item, dict):
+            title = str(item.get("title") or item.get("summary") or item.get("detail") or item.get("message") or "").strip()
+            detail = str(item.get("detail") or item.get("message") or item.get("description") or title).strip()
+            if not title and not detail:
+                continue
+            sev_raw = str(item.get("severity") or "HIGH").strip().upper()
+            sev = sev_raw if sev_raw in valid_sev else "HIGH"
+            cat = str(item.get("category") or item.get("type") or "other").strip().lower() or "other"
+            rec_act = item.get("recommended_internal_action") or item.get("action")
+            out.append({
+                "severity": sev,
+                "category": cat,
+                "title": title[:160] if title else detail[:120],
+                "detail": detail,
+                "recommended_internal_action": str(rec_act).strip() if rec_act else None,
+                "audience": "INTERNAL_ONLY",
+            })
+    return out
+
+
+def extract_internal_agency_notes(doc_or_al: Any) -> list[dict]:
+    """Extract normalized `internal_agency_notes` from a canonical report doc,
+    content dict, or analysis_layer dict. Never raises."""
+    if not isinstance(doc_or_al, dict):
+        return []
+    if "internal_agency_notes" in doc_or_al and isinstance(doc_or_al["internal_agency_notes"], list):
+        direct = normalize_internal_agency_notes(doc_or_al["internal_agency_notes"])
+        if direct:
+            return direct
+    content = doc_or_al.get("content") if isinstance(doc_or_al.get("content"), dict) else doc_or_al
+    al = content.get("analysis_layer") if isinstance(content.get("analysis_layer"), dict) else content
+    if isinstance(al, dict):
+        return normalize_internal_agency_notes(al.get("internal_agency_notes"))
+    return []
 
 
 def apply_hermes_analysis(base_analysis_layer: dict, hermes_payload: dict) -> dict:
@@ -884,9 +966,11 @@ def apply_hermes_analysis(base_analysis_layer: dict, hermes_payload: dict) -> di
     Core uses:   google_analysis, meta_analysis, priorities_next_week
 
     Preserves pure-logic fields (anomalies, wow) from the base placeholder.
+    `internal_agency_notes` is strictly INTERNAL_ONLY and never rendered in client emails.
     """
     ch       = hermes_payload.get("channel_analysis") or {}
     metadata = hermes_payload.get("analysis_engine_metadata") or {}
+    internal_notes = normalize_internal_agency_notes(hermes_payload.get("internal_agency_notes"))
 
     return {
         "status":               "ANALYSIS_COMPLETE",
@@ -901,6 +985,7 @@ def apply_hermes_analysis(base_analysis_layer: dict, hermes_payload: dict) -> di
         "change_digest_section": hermes_payload.get("change_digest_section"),
         "priorities_next_week": hermes_payload.get("priorities", []),
         "analysis_notes":       hermes_payload.get("limitations") or "",
+        "internal_agency_notes": internal_notes,
         "monthly_comparison":   hermes_payload.get("monthly_comparison"),
         "trends":               hermes_payload.get("trends"),
         "actions":              hermes_payload.get("actions"),
@@ -944,6 +1029,14 @@ def validate_hermes_response(payload: dict) -> None:
     if ch is not None and not isinstance(ch, dict):
         raise ValueError("channel_analysis must be a dict")
 
+    ian = payload.get("internal_agency_notes")
+    if ian is not None:
+        if not isinstance(ian, list):
+            raise ValueError("internal_agency_notes must be a list")
+        for idx, item in enumerate(ian):
+            if not isinstance(item, (dict, str)):
+                raise ValueError(f"internal_agency_notes[{idx}] must be a dict or str")
+
 
 def _fallback(reason: str, limitations: list[str]) -> dict:
     return {
@@ -958,6 +1051,7 @@ def _fallback(reason: str, limitations: list[str]) -> dict:
         "change_digest_section": None,
         "priorities_next_week":  [],
         "analysis_notes":    reason,
+        "internal_agency_notes": [],
     }
 
 
@@ -1002,6 +1096,7 @@ def build_analysis_layer(
         "change_digest_section": None,
         "priorities_next_week": [],
         "analysis_notes":       "Awaiting Hermes analysis",
+        "internal_agency_notes": [],
         "engine_version":       ANALYSIS_ENGINE_VERSION,
     }
 

@@ -170,14 +170,75 @@ _ORPHAN_CLEANUP_RULES: list[tuple[re.Pattern[str], str]] = [
 ]
 
 
+# Defensive client-safe rules: remove/neutralize internal infrastructure, auth,
+# collector, or error tokens if they ever escape Hermes into external copy.
+_CLIENT_SAFE_REGEX_RULES: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\b(?:falha|erro)s?\s+(?:de|no|na)\s+pipeline\b", re.IGNORECASE), "ajuste operacional em curso"),
+    (re.compile(r"\b(?:expira[çc][ãa]o|erro|falha)\s+de\s+token\b", re.IGNORECASE), "ajuste de integração em curso"),
+    (re.compile(r"\btoken\s+expirado\b", re.IGNORECASE), "integração em atualização"),
+    (re.compile(r"\bPERMISSION_DENIED\b", re.IGNORECASE), ""),
+    (re.compile(r"\btoken_refresh_failed\b", re.IGNORECASE), ""),
+    (re.compile(r"\bSOURCE_ERROR\b", re.IGNORECASE), ""),
+    (re.compile(r"\bNOT_CONTRACTED\b", re.IGNORECASE), ""),
+    (re.compile(r"\badapter_missing\b", re.IGNORECASE), ""),
+    (re.compile(r"\bRENDER_ERROR\b", re.IGNORECASE), ""),
+    (re.compile(r"\bRENDER_FAILED\b", re.IGNORECASE), ""),
+    (re.compile(r"\bPERIOD_SNAPSHOT_NOT_RECONCILED\b", re.IGNORECASE), ""),
+    (re.compile(r"\bDATA_VALIDATION\b", re.IGNORECASE), ""),
+    (re.compile(r"\b(?:INTERNAL_ONLY|internal_agency_notes)\b", re.IGNORECASE), ""),
+    (re.compile(r"\b(?:core_metric_snapshots|core_data_sources|core_canonical_report_records|core_client_truth)\b", re.IGNORECASE), ""),
+    (re.compile(r"\bsnapshots\b", re.IGNORECASE), "consolidações"),
+    (re.compile(r"\bsnapshot\b", re.IGNORECASE), "consolidação"),
+    (re.compile(r"\bpipelines\b", re.IGNORECASE), "processos de dados"),
+    (re.compile(r"\bpipeline\b", re.IGNORECASE), "processo de dados"),
+]
+
+
+def sanitize_client_safe_text(text: str) -> str:
+    """Apply defensive CLIENT_SAFE scrubbing to external client-facing prose."""
+    if not text:
+        return text
+    for pattern, repl in _CLIENT_SAFE_REGEX_RULES:
+        text = pattern.sub(repl, text)
+    return text
+
+
 def _clean(text: str) -> str:
     if not text:
         return text
     for old, new in _TEXT_REPLACEMENTS:
         text = text.replace(old, new)
+    text = sanitize_client_safe_text(text)
     for pattern, repl in _ORPHAN_CLEANUP_RULES:
         text = pattern.sub(repl, text)
     return text.strip()
+
+
+_HTML_TEXT_NODE_RE = re.compile(r"(>)([^<]+)(<)")
+
+
+def _sanitize_html_text_nodes(html_str: str) -> str:
+    """Defense-in-depth pass over rendered HTML text nodes (never touches tags/CSS)
+    to ensure zero internal technical tokens escape into client-facing emails."""
+    def _repl(match: re.Match[str]) -> str:
+        prefix, txt, suffix = match.group(1), match.group(2), match.group(3)
+        if not txt.strip():
+            return match.group(0)
+        cleaned = sanitize_client_safe_text(txt)
+        if cleaned != txt:
+            for pattern, r in _ORPHAN_CLEANUP_RULES:
+                cleaned = pattern.sub(r, cleaned)
+        return f"{prefix}{cleaned}{suffix}"
+
+    return _HTML_TEXT_NODE_RE.sub(_repl, html_str)
+
+
+def _strip_internal_analysis_fields(al: dict | None) -> dict:
+    """Return a shallow copy of analysis_layer with INTERNAL_ONLY fields removed,
+    guaranteeing `internal_agency_notes` is never accessible during HTML rendering."""
+    if not isinstance(al, dict):
+        return {}
+    return {k: v for k, v in al.items() if k != "internal_agency_notes"}
 
 
 # ── Source-state, spend/MER, GA4 fallback & target helpers ─────────────────────
@@ -2474,6 +2535,7 @@ def _mc_pct(mc: dict, section: str, key: str) -> Optional[float]:
 # ── Outer HTML wrapper ────────────────────────────────────────────────────────
 
 def _wrap(body_rows: str) -> str:
+    safe_body = _sanitize_html_text_nodes(body_rows)
     return f"""<!DOCTYPE html>
 <html lang="pt-BR" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
 <head>
@@ -2504,7 +2566,7 @@ def _wrap(body_rows: str) -> str:
   <tr>
     <td align="center" class="email-outer" style="padding:32px 12px 48px;">
       <table role="presentation" class="email-container" width="600" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;width:100%;border-radius:10px;border:1px solid {_C['border']};overflow:hidden;">
-        {body_rows}
+        {safe_body}
       </table>
     </td>
   </tr>
@@ -2520,7 +2582,7 @@ def render_weekly_email(artifact: dict) -> tuple[str, dict]:
     content    = artifact.get("content", {})
     facts_list = content.get("facts", [])
     facts      = _facts_map(content)
-    al         = content.get("analysis_layer", {})
+    al         = _strip_internal_analysis_fields(content.get("analysis_layer", {}))
     client_id  = artifact.get("client_id", "")
 
     p_start = artifact.get("period_start", "")
@@ -2687,7 +2749,7 @@ def render_monthly_email(artifact: dict) -> tuple[str, dict]:
     content    = artifact.get("content", {})
     facts_list = content.get("facts", [])
     facts      = _facts_map(content)
-    al         = content.get("analysis_layer", {})
+    al         = _strip_internal_analysis_fields(content.get("analysis_layer", {}))
     client_id  = artifact.get("client_id", "")
 
     p_start = artifact.get("period_start", "")

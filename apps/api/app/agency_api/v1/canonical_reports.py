@@ -48,6 +48,7 @@ class ReportVersion(Artifact):
  superseded_by_version:int|None=None
  analysis_request_id:str|None=None
  quality_scores:Optional[dict]=None
+ internal_agency_notes:list[dict]=Field(default_factory=list)
 class Generate(BaseModel):
  artifact:Artifact
 class Transition(BaseModel):
@@ -98,9 +99,30 @@ class HermesAnalysis(BaseModel):
  outcomes:Optional[dict]=None
  learnings:Optional[dict]=None
  next_month_priorities:Optional[list]=None
+ internal_agency_notes:Optional[list[dict|str]]=None
  analysis_quality:Optional[float]=Field(None,ge=0.0,le=10.0)
  analysis_engine_metadata:Optional[dict]=None
 from ...core.canonical_reports import ARTIFACT_HASH_EXCLUDE as _ARTIFACT_HASH_EXCLUDE, verify_artifact_hash as _verify_artifact_hash
+
+def _extract_internal_notes(doc:dict)->list[dict]:
+ try:
+  from ...core.analysis_layer import extract_internal_agency_notes
+  return extract_internal_agency_notes(doc)
+ except Exception:
+  al=((doc or {}).get('content') or {}).get('analysis_layer') or {}
+  raw=al.get('internal_agency_notes') if isinstance(al,dict) else []
+  return [x for x in raw if isinstance(x,dict)] if isinstance(raw,list) else []
+
+def _is_internal_agency_scope(auth:AuthContext)->bool:
+ return auth.scope in ('agency_admin','platform_web','hermes_service')
+
+def _redact_internal_notes_from_doc(doc:dict)->dict:
+ """Strip INTERNAL_ONLY fields from a report copy when served to client_viewer."""
+ content=doc.get('content')
+ if isinstance(content,dict) and isinstance(content.get('analysis_layer'),dict):
+  al={k:v for k,v in content['analysis_layer'].items() if k!='internal_agency_notes'}
+  return {**doc,'content':{**content,'analysis_layer':al}}
+ return dict(doc)
 
 @router.get('/list',tags=['canonical-reports'])
 def list_canonical_reports(
@@ -120,12 +142,17 @@ def list_canonical_reports(
  except Exception as exc:
   raise HTTPException(503,'database error')
  out=[]
+ can_see_internal=_is_internal_agency_scope(auth)
  for r in rows:
   if not str(r.get('entity_key') or '').startswith('report:'):continue
   doc=r.get('document') or {}
   if status and doc.get('status')!=status.upper():continue
   if report_type and doc.get('report_type')!=report_type.lower():continue
-  out.append(doc)
+  if can_see_internal:
+   notes=_extract_internal_notes(doc)
+   out.append({**doc,'internal_agency_notes':notes,'has_internal_agency_notes':bool(notes),'internal_agency_notes_count':len(notes)})
+  else:
+   out.append(_redact_internal_notes_from_doc(doc))
  out.sort(key=lambda d:(d.get('period_start',''),d.get('version',1)),reverse=True)
  return out[:limit]
 
@@ -182,7 +209,10 @@ def read(report_id:str,version:int,auth:AuthContext=Depends(SCOPE_READ_ANY)):
  if not (flags.CANONICAL_WEEKLY_REVIEW_ENABLED or flags.CANONICAL_MONTHLY_REVIEW_ENABLED or flags.REPORT_PUBLISH_ENABLED or flags.REPORT_DELIVERY_ENABLED):raise HTTPException(404,'CANONICAL_REPORTS_DISABLED')
  try:r=service().get(report_id,version)
  except ReportError as e:fail(e)
- scope(auth,r['client_id']);return r
+ scope(auth,r['client_id'])
+ if _is_internal_agency_scope(auth):
+  return {**r,'internal_agency_notes':_extract_internal_notes(r)}
+ return {**_redact_internal_notes_from_doc(r),'internal_agency_notes':[]}
 
 @router.post('/{report_id}/versions/{version}/transitions',response_model=ReportVersion)
 def transition(report_id:str,version:int,body:Transition,auth:AuthContext=Depends(SCOPE_PLATFORM_WRITE)):
@@ -228,7 +258,10 @@ def get_artifact(report_id:str,version:int=Query(1,ge=1),auth:AuthContext=Depend
  except ReportError as e:fail(e)
  scope(auth,doc['client_id'])
  if not _verify_artifact_hash(doc):raise HTTPException(409,'ARTIFACT_INTEGRITY_ERROR')
- return{'report':doc,'integrity':'VERIFIED','download_note':'SUPERSEDED' if doc.get('status')=='SUPERSEDED' else None}
+ if _is_internal_agency_scope(auth):
+  notes=_extract_internal_notes(doc)
+  return{'report':doc,'integrity':'VERIFIED','download_note':'SUPERSEDED' if doc.get('status')=='SUPERSEDED' else None,'internal_agency_notes':notes,'has_internal_agency_notes':bool(notes)}
+ return{'report':_redact_internal_notes_from_doc(doc),'integrity':'VERIFIED','download_note':'SUPERSEDED' if doc.get('status')=='SUPERSEDED' else None}
 
 @router.get('/{report_id}/preview-html',response_class=HTMLResponse,tags=['canonical-reports'],summary='Render report as HTML for internal preview — cta_authorized=False, never delivers')
 def preview_html(report_id:str,version:int=Query(1,ge=1),auth:AuthContext=Depends(SCOPE_READ_ANY))->HTMLResponse:
@@ -423,7 +456,7 @@ def post_analysis(report_id:str,body:HermesAnalysis,auth:AuthContext=Depends(SCO
    actor='canonical_analysis_callback',at=datetime.now(timezone.utc).isoformat(),
   )
  except ReportError as e:fail(e)
- return{'report_id':report_id,'version':doc['version'],'status':doc['status'],'analysis_request_id':body.analysis_request_id}
+ return{'report_id':report_id,'version':doc['version'],'status':doc['status'],'analysis_request_id':body.analysis_request_id,'internal_agency_notes_count':len(_extract_internal_notes(doc))}
 
 @router.get('/{report_id}/analysis-request',tags=['canonical-reports'],summary='Get pending Hermes handoff contract for a report')
 def get_analysis_request(report_id:str,version:int=Query(1,ge=1),auth:AuthContext=Depends(SCOPE_READ_ANY))->dict:

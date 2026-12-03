@@ -353,11 +353,21 @@ def build_morning_briefing_payload(
             lines.append(f"• <i>Sem veiculação ontem: {', '.join(no_delivery_clients)}</i>")
 
     # ── Section 2: Reports READY_FOR_REVIEW ───────────────────────────────────
+    from .analysis_layer import extract_internal_agency_notes
+
+    internal_notes_reports_count = 0
+    internal_notes_total_count = 0
     lines.append("")
     lines.append(f"📄 <b>Relatórios para Revisão ({len(ready_reports)})</b>")
     if not ready_reports:
         lines.append("• Nenhum relatório aguardando revisão.")
     else:
+        for r in ready_reports:
+            notes = extract_internal_agency_notes(r)
+            if notes:
+                internal_notes_reports_count += 1
+                internal_notes_total_count += len(notes)
+
         for r in ready_reports[:10]:
             slug = str(r.get("client_id") or "")
             cname = html.escape(name_by_slug.get(slug, slug))
@@ -365,7 +375,26 @@ def build_morning_briefing_payload(
             ver = r.get("version", 1)
             ps = str(r.get("period_start") or "")[:10]
             pe = str(r.get("period_end") or "")[:10]
-            lines.append(f"• <b>{cname}</b> · {rtype} ({ps} → {pe}) · v{ver}")
+            notes = extract_internal_agency_notes(r)
+            if notes:
+                critical_notes = [
+                    n for n in notes
+                    if str(n.get("severity") or "").upper() in ("CRITICAL", "HIGH")
+                ]
+                if critical_notes:
+                    badge = (
+                        f" · 🔒 <b>{len(notes)} nota{'s' if len(notes) != 1 else ''} "
+                        f"interna{'s' if len(notes) != 1 else ''} crítica{'s' if len(notes) != 1 else ''}</b>"
+                    )
+                else:
+                    badge = f" · 🔒 {len(notes)} nota{'s' if len(notes) != 1 else ''} interna{'s' if len(notes) != 1 else ''}"
+                lines.append(f"• <b>{cname}</b> · {rtype} ({ps} → {pe}) · v{ver}{badge}")
+                lead = critical_notes[0] if critical_notes else notes[0]
+                lead_title = str(lead.get("title") or lead.get("detail") or "").strip()[:100]
+                if lead_title:
+                    lines.append(f"  ↳ <i>[INTERNO] {html.escape(lead_title)}</i>")
+            else:
+                lines.append(f"• <b>{cname}</b> · {rtype} ({ps} → {pe}) · v{ver}")
         if len(ready_reports) > 10:
             lines.append(f"• … e mais {len(ready_reports) - 10} relatório(s) no Action Center.")
 
@@ -409,9 +438,11 @@ def build_morning_briefing_payload(
         "dedupe_key":          build_morning_briefing_dedupe_key(now),
         "date_brt":            today_brt.isoformat(),
         "yesterday_brt":       yesterday_iso,
-        "clients_count":       len(clients),
-        "ready_reports_count": len(ready_reports),
-        "open_alerts_count":   len(open_alerts),
+        "clients_count":                len(clients),
+        "ready_reports_count":          len(ready_reports),
+        "internal_notes_reports_count": internal_notes_reports_count,
+        "internal_notes_total_count":   internal_notes_total_count,
+        "open_alerts_count":            len(open_alerts),
         "high_alerts_count":   len(high_alerts),
         "medium_alerts_count": len(med_alerts),
         "pending_recs_count":  pending_recs,
