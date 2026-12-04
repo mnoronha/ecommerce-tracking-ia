@@ -336,31 +336,59 @@ def _auto_analyze_meeting(
         )
 
     import json as _json
+    client_summary = payload.get("client_summary") or payload.get("summary")
+    internal_risks = payload.get("internal_risks")
+    if internal_risks is None:
+        internal_risks = payload.get("risks") or []
+    internal_notes = payload.get("internal_agency_notes") or []
+
     sum_row = {
-        "meeting_id":     meeting_id,
-        "summary":        payload.get("summary"),
-        "decisions":      _json.dumps(payload.get("decisions") or []),
-        "open_questions": _json.dumps(payload.get("open_questions") or []),
-        "commitments":    _json.dumps(commitments),
-        "follow_ups":     _json.dumps(payload.get("follow_ups") or []),
-        "risks":          _json.dumps(payload.get("risks") or []),
-        "tasks_created":  _json.dumps(tasks_created),
-        "processor":      payload.get("processor", "claude"),
-        "created_at":     now,
+        "meeting_id":            meeting_id,
+        "summary":               client_summary,
+        "client_summary":        client_summary,
+        "decisions":             _json.dumps(payload.get("decisions") or []),
+        "open_questions":        _json.dumps(payload.get("open_questions") or []),
+        "commitments":           _json.dumps(commitments),
+        "follow_ups":            _json.dumps(payload.get("follow_ups") or []),
+        "risks":                 _json.dumps(internal_risks),
+        "internal_risks":        _json.dumps(internal_risks),
+        "internal_agency_notes": _json.dumps(internal_notes),
+        "tasks_created":         _json.dumps(tasks_created),
+        "processor":             payload.get("processor", "claude"),
+        "created_at":            now,
     }
     try:
         db.table("core_meeting_summaries").insert(sum_row).execute()
     except Exception as exc:
         err_str = str(exc).lower()
-        # Migration 080 not applied: risks column missing — retry without it
-        if "risks" in err_str and ("column" in err_str or "42703" in err_str):
-            sum_row.pop("risks", None)
+        # Migration 080 / 092 columns not applied yet — retry safely without new columns
+        if ("column" in err_str or "42703" in err_str) and any(
+            col in err_str for col in ("client_summary", "internal_risks", "internal_agency_notes", "risks")
+        ):
+            for col in ("client_summary", "internal_risks", "internal_agency_notes"):
+                sum_row.pop(col, None)
+            if "risks" in err_str:
+                sum_row.pop("risks", None)
             db.table("core_meeting_summaries").insert(sum_row).execute()
         elif any(k in err_str for k in ("unique", "duplicate", "23505")):
             logger.info("fireflies: summary already inserted concurrently for %s", meeting_id)
             return
         else:
             raise
+
+    # Best-effort idempotent client learnings extraction post-meeting
+    if client_id:
+        try:
+            from ..core.client_learnings import extract_learnings_from_meeting
+            extract_learnings_from_meeting(
+                db,
+                client_id,
+                meeting_id,
+                payload,
+                created_by=f"fireflies:{payload.get('processor', 'claude')}",
+            )
+        except Exception as exc:
+            logger.debug("fireflies: post-meeting learnings extraction skipped for %s: %s", meeting_id, exc)
 
     db.table("core_meetings").update({
         "processing_status": "done",

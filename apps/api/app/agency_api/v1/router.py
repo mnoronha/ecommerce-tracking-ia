@@ -200,10 +200,18 @@ from .schemas import (
     MeetingParticipant,
     MeetingSummaryOut,
     MeetingProcessCreate,
+    MeetingMinutesApproveSendIn,
+    MeetingMinutesApproveSendOut,
+    MeetingMinutesPreviewOut,
     TranscriptIngestCreate,
     MeetingProvider,
     TranscriptStatus,
     MeetingProcessingStatus,
+    # Delivery 3 — Client Learnings & Obsidian Export
+    ClientLearningCreate,
+    ClientLearningOut,
+    ObsidianExportFileOut,
+    ObsidianExportOut,
     # Phase 7 — Tracking Ingestion
     TrackingEventBatchIn,
     TrackingIngestOut,
@@ -5614,7 +5622,12 @@ def _claude_processor_status() -> str:
         return "LIVE"
     return "DEGRADED_BLOCKED_CREDITS"
 
-def _meeting_row_to_out(row: dict, summary: Optional[dict] = None) -> MeetingOut:
+def _meeting_row_to_out(
+    row: dict,
+    summary: Optional[dict] = None,
+    *,
+    client_safe_only: bool = False,
+) -> MeetingOut:
     import json as _json
     parts = row.get("participants") or []
     if isinstance(parts, str):
@@ -5634,13 +5647,13 @@ def _meeting_row_to_out(row: dict, summary: Optional[dict] = None) -> MeetingOut
         recording_url=row.get("recording_url"),
         transcript_status=TranscriptStatus(row.get("transcript_status", "none")),
         processing_status=MeetingProcessingStatus(row.get("processing_status", "pending")),
-        summary=_summary_row_to_out(summary) if summary else None,
+        summary=_summary_row_to_out(summary, client_safe_only=client_safe_only) if summary else None,
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )
 
 
-def _summary_row_to_out(row: dict) -> MeetingSummaryOut:
+def _summary_row_to_out(row: dict, *, client_safe_only: bool = False) -> MeetingSummaryOut:
     import json as _json
 
     def _parse_jsonb(v):
@@ -5652,16 +5665,33 @@ def _summary_row_to_out(row: dict) -> MeetingSummaryOut:
                 return []
         return v or []
 
+    client_summary = row.get("client_summary") or row.get("summary")
+    raw_internal_risks = row.get("internal_risks")
+    if raw_internal_risks is None:
+        raw_internal_risks = row.get("risks")
+
+    internal_risks = [] if client_safe_only else _parse_jsonb(raw_internal_risks)
+    internal_notes_raw = [] if client_safe_only else _parse_jsonb(row.get("internal_agency_notes"))
+    internal_notes = [str(n) for n in internal_notes_raw if n]
+
     return MeetingSummaryOut(
         id=str(row["id"]),
         meeting_id=str(row["meeting_id"]),
-        summary=row.get("summary"),
+        summary=client_summary,
+        client_summary=client_summary,
         decisions=_parse_jsonb(row.get("decisions")),
         open_questions=_parse_jsonb(row.get("open_questions")),
         commitments=_parse_jsonb(row.get("commitments")),
         follow_ups=_parse_jsonb(row.get("follow_ups")),
-        risks=_parse_jsonb(row.get("risks")),
-        tasks_created=_parse_jsonb(row.get("tasks_created")),
+        risks=[] if client_safe_only else internal_risks,
+        internal_risks=internal_risks,
+        internal_agency_notes=internal_notes,
+        tasks_created=[] if client_safe_only else _parse_jsonb(row.get("tasks_created")),
+        minutes_status=str(row.get("minutes_status") or "DRAFT"),
+        approved_by=None if client_safe_only else row.get("approved_by"),
+        approved_at=None if client_safe_only else row.get("approved_at"),
+        sent_at=row.get("sent_at"),
+        sent_to=[] if client_safe_only else _parse_jsonb(row.get("sent_to")),
         processor=row.get("processor", "manual"),
         created_at=row["created_at"],
     )
@@ -5681,14 +5711,35 @@ def list_meetings(
     if not meta:
         raise HTTPException(404, detail=f"client not found: {client_id!r}")
     slug = meta["client_id"]
+    db = _get_db()
     rows = (
-        _get_db().table("core_meetings").select("*")
+        db.table("core_meetings").select("*")
         .eq("client_id", slug)
         .order("started_at", desc=True)
         .limit(limit)
         .execute().data or []
     )
-    return [_meeting_row_to_out(r) for r in rows]
+    summaries_by_mid: dict[str, dict] = {}
+    meeting_ids = [str(r["id"]) for r in rows if r.get("id")]
+    if meeting_ids:
+        try:
+            s_res = (
+                db.table("core_meeting_summaries").select("*")
+                .in_("meeting_id", meeting_ids)
+                .order("created_at", desc=True)
+                .execute()
+            )
+            for s in (s_res.data or []):
+                mid = str(s.get("meeting_id") or "")
+                if mid and mid not in summaries_by_mid:
+                    summaries_by_mid[mid] = s
+        except Exception as exc:
+            logger.debug("list_meetings: batch summary load skipped: %s", exc)
+    client_safe_only = bool(_auth and _auth.scope == "client_viewer")
+    return [
+        _meeting_row_to_out(r, summaries_by_mid.get(str(r.get("id") or "")), client_safe_only=client_safe_only)
+        for r in rows
+    ]
 
 
 @router.get(
@@ -5830,7 +5881,8 @@ def get_meeting(
         .order("created_at", desc=True).limit(1).execute()
     )
     summary = (sum_res.data or [None])[0]
-    return _meeting_row_to_out(row, summary)
+    client_safe_only = bool(_auth and _auth.scope == "client_viewer")
+    return _meeting_row_to_out(row, summary, client_safe_only=client_safe_only)
 
 
 @router.post(
@@ -5953,27 +6005,40 @@ def process_meeting(
                 )
             tasks_created_entries.append(entry)
 
+    client_summary = body.client_summary or body.summary
+    internal_risks_list = [
+        r if isinstance(r, dict) else r.model_dump(mode='json', exclude_none=True)
+        for r in (body.internal_risks or body.risks or [])
+    ]
     sum_row = {
-        "meeting_id":     meeting_id,
-        "summary":        body.summary,
-        "decisions":      _json.dumps([d if isinstance(d, dict) else d.model_dump(mode='json', exclude_none=True) for d in (body.decisions or [])]),
-        "open_questions": _json.dumps(body.open_questions or []),
-        "commitments":    _json.dumps([c if isinstance(c, dict) else c.model_dump(mode='json', exclude_none=True) for c in (body.commitments or [])]),
-        "follow_ups":     _json.dumps([f if isinstance(f, dict) else f.model_dump(mode='json', exclude_none=True) for f in (body.follow_ups or [])]),
-        "risks":          _json.dumps([r if isinstance(r, dict) else r.model_dump(mode='json', exclude_none=True) for r in (body.risks or [])]),
-        "tasks_created":  _json.dumps(tasks_created_entries),
-        "processor":      body.processor or "manual",
-        "created_at":     now,
+        "meeting_id":            meeting_id,
+        "summary":               client_summary,
+        "client_summary":        client_summary,
+        "decisions":             _json.dumps([d if isinstance(d, dict) else d.model_dump(mode='json', exclude_none=True) for d in (body.decisions or [])]),
+        "open_questions":        _json.dumps(body.open_questions or []),
+        "commitments":           _json.dumps([c if isinstance(c, dict) else c.model_dump(mode='json', exclude_none=True) for c in (body.commitments or [])]),
+        "follow_ups":            _json.dumps([f if isinstance(f, dict) else f.model_dump(mode='json', exclude_none=True) for f in (body.follow_ups or [])]),
+        "risks":                 _json.dumps(internal_risks_list),
+        "internal_risks":        _json.dumps(internal_risks_list),
+        "internal_agency_notes": _json.dumps(body.internal_agency_notes or []),
+        "tasks_created":         _json.dumps(tasks_created_entries),
+        "processor":             body.processor or "manual",
+        "created_at":            now,
     }
     try:
         sum_res = db.table("core_meeting_summaries").insert(sum_row).execute()
         created_sum = sum_res.data[0]
     except Exception as exc:
         err_str = str(exc).lower()
-        # Migration 080 not yet applied: risks column missing — retry without it
-        if "risks" in err_str and ("column" in err_str or "42703" in err_str):
-            logger.warning("process_meeting: risks column missing (migration 080 pending); retrying without risks")
-            sum_row.pop("risks", None)
+        # Migration 080 / 092 columns missing — retry without newer columns
+        if ("column" in err_str or "42703" in err_str) and any(
+            col in err_str for col in ("client_summary", "internal_risks", "internal_agency_notes", "risks")
+        ):
+            logger.warning("process_meeting: newer summary columns missing; retrying with base schema")
+            for col in ("client_summary", "internal_risks", "internal_agency_notes"):
+                sum_row.pop(col, None)
+            if "risks" in err_str:
+                sum_row.pop("risks", None)
             try:
                 sum_res = db.table("core_meeting_summaries").insert(sum_row).execute()
                 created_sum = sum_res.data[0]
@@ -5983,6 +6048,23 @@ def process_meeting(
         else:
             logger.error("process_meeting: summary insert failed for %s: %s", meeting_id, exc)
             raise HTTPException(503, detail="meeting process failed")
+
+    # Best-effort idempotent learnings extraction post-meeting
+    if body.learnings or body.decisions:
+        try:
+            from ...core.client_learnings import extract_learnings_from_meeting
+            extract_learnings_from_meeting(
+                db,
+                client_slug,
+                meeting_id,
+                {
+                    "learnings": body.learnings or [],
+                    "decisions": [d if isinstance(d, dict) else d.model_dump(mode="json", exclude_none=True) for d in (body.decisions or [])],
+                },
+                created_by=body.processor or "manual",
+            )
+        except Exception as exc:
+            logger.debug("process_meeting: learnings extraction skipped for %s: %s", meeting_id, exc)
 
     db.table("core_meetings").update({
         "processing_status": "done",
@@ -6057,26 +6139,36 @@ def analyze_meeting(
 
     payload = _ma.to_process_payload(analysis)
     now = datetime.now(timezone.utc).isoformat()
+    client_summary = payload.get("client_summary") or payload.get("summary")
+    internal_risks = payload.get("internal_risks") if payload.get("internal_risks") is not None else (payload.get("risks") or [])
     sum_row = {
-        "meeting_id":     meeting_id,
-        "summary":        payload["summary"],
-        "decisions":      _json.dumps(payload["decisions"]),
-        "open_questions": _json.dumps(payload["open_questions"]),
-        "commitments":    _json.dumps(payload["commitments"]),
-        "follow_ups":     _json.dumps(payload["follow_ups"]),
-        "risks":          _json.dumps(payload["risks"]),
-        "tasks_created":  _json.dumps([]),
-        "processor":      payload["processor"],
-        "created_at":     now,
+        "meeting_id":            meeting_id,
+        "summary":               client_summary,
+        "client_summary":        client_summary,
+        "decisions":             _json.dumps(payload["decisions"]),
+        "open_questions":        _json.dumps(payload["open_questions"]),
+        "commitments":           _json.dumps(payload["commitments"]),
+        "follow_ups":            _json.dumps(payload["follow_ups"]),
+        "risks":                 _json.dumps(internal_risks),
+        "internal_risks":        _json.dumps(internal_risks),
+        "internal_agency_notes": _json.dumps(payload.get("internal_agency_notes") or []),
+        "tasks_created":         _json.dumps([]),
+        "processor":             payload["processor"],
+        "created_at":            now,
     }
     try:
         sum_res = db.table("core_meeting_summaries").insert(sum_row).execute()
         created_sum = sum_res.data[0]
     except Exception as exc:
         err_str = str(exc).lower()
-        if "risks" in err_str and ("column" in err_str or "42703" in err_str):
-            logger.warning("analyze_meeting: risks column missing (migration 080 pending); retrying without risks")
-            sum_row.pop("risks", None)
+        if ("column" in err_str or "42703" in err_str) and any(
+            col in err_str for col in ("client_summary", "internal_risks", "internal_agency_notes", "risks")
+        ):
+            logger.warning("analyze_meeting: newer summary columns missing; retrying with base schema")
+            for col in ("client_summary", "internal_risks", "internal_agency_notes"):
+                sum_row.pop(col, None)
+            if "risks" in err_str:
+                sum_row.pop("risks", None)
             try:
                 sum_res = db.table("core_meeting_summaries").insert(sum_row).execute()
                 created_sum = sum_res.data[0]
@@ -6087,6 +6179,20 @@ def analyze_meeting(
             logger.error("analyze_meeting: summary insert failed for %s: %s", meeting_id, exc)
             raise HTTPException(503, detail="meeting analysis persist failed")
 
+    # Best-effort idempotent learnings extraction post-meeting
+    if meeting.get("client_id"):
+        try:
+            from ...core.client_learnings import extract_learnings_from_meeting
+            extract_learnings_from_meeting(
+                db,
+                str(meeting["client_id"]),
+                meeting_id,
+                payload,
+                created_by="claude",
+            )
+        except Exception as exc:
+            logger.debug("analyze_meeting: learnings extraction skipped for %s: %s", meeting_id, exc)
+
     db.table("core_meetings").update({
         "processing_status": "done",
         "updated_at":        now,
@@ -6096,6 +6202,290 @@ def analyze_meeting(
     out.processor_manual_status = "AVAILABLE"
     out.processor_claude_status = _claude_processor_status()
     return out
+
+
+@router.get(
+    "/meetings/{meeting_id}/minutes-preview",
+    response_model=MeetingMinutesPreviewOut,
+    summary="Render CLIENT_SAFE meeting minutes HTML preview (never exposes internal notes/risks)",
+)
+def preview_meeting_minutes(
+    meeting_id: str,
+    test_mode: bool = Query(False),
+    _auth: Annotated[AuthContext, Depends(SCOPE_READ_ANY)] = None,
+) -> MeetingMinutesPreviewOut:
+    from ...core.meeting_analysis import build_client_safe_minutes
+    from ...core.meeting_minutes_renderer import (
+        build_meeting_minutes_subject,
+        load_active_client_recipients,
+        render_meeting_minutes_html,
+        _mask_email,
+    )
+
+    db = _get_db()
+    meet_res = db.table("core_meetings").select("*").eq("id", meeting_id).limit(1).execute()
+    if not (meet_res and meet_res.data):
+        raise HTTPException(404, detail=f"meeting not found: {meeting_id!r}")
+    meeting = meet_res.data[0]
+    slug = str(meeting.get("client_id") or "")
+
+    sum_res = (
+        db.table("core_meeting_summaries")
+        .select("*")
+        .eq("meeting_id", meeting_id)
+        .order("created_at", desc=True)
+        .limit(1)
+        .execute()
+    )
+    if not (sum_res and sum_res.data):
+        raise HTTPException(422, detail="meeting has no structured summary yet")
+    summary = sum_res.data[0]
+
+    meta = _load_client_meta(slug)
+    client_name = (meta.get("name") if meta else None) or slug
+    safe = build_client_safe_minutes(summary)
+    html_body = render_meeting_minutes_html(
+        meeting,
+        summary,
+        client_name=client_name,
+        test_mode=test_mode,
+    )
+    subject = build_meeting_minutes_subject(meeting, client_name=client_name, test_mode=test_mode)
+    raw_recips = load_active_client_recipients(db, slug)
+    active_recips = [
+        {"name": r["name"], "masked_email": _mask_email(r["email"])}
+        for r in raw_recips
+    ]
+
+    return MeetingMinutesPreviewOut(
+        meeting_id=meeting_id,
+        summary_id=str(summary["id"]),
+        client_id=slug,
+        client_name=client_name,
+        subject=subject,
+        html=html_body,
+        client_safe=safe,
+        minutes_status=str(summary.get("minutes_status") or "DRAFT"),
+        approved_by=summary.get("approved_by"),
+        approved_at=str(summary["approved_at"]) if summary.get("approved_at") else None,
+        sent_at=str(summary["sent_at"]) if summary.get("sent_at") else None,
+        active_recipients=active_recips,
+    )
+
+
+@router.post(
+    "/meetings/{meeting_id}/approve-and-send",
+    response_model=MeetingMinutesApproveSendOut,
+    status_code=201,
+    summary="Human-gated approval and idempotent CLIENT_SAFE minutes email delivery",
+)
+async def approve_and_send_minutes(
+    meeting_id: str,
+    body: MeetingMinutesApproveSendIn,
+    response: Response,
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    _auth: Annotated[AuthContext, Depends(SCOPE_PLATFORM_WRITE)] = None,
+) -> MeetingMinutesApproveSendOut:
+    import asyncio
+    from ...core.meeting_minutes_renderer import (
+        MinutesApprovalError,
+        approve_and_send_meeting_minutes,
+    )
+
+    db = _get_db()
+    actor = (body.approved_by or body.actor or (_auth.subject if _auth else None) or "").strip()
+    effective_key = body.idempotency_key or idempotency_key
+    recipients_override = (
+        [{"name": r.name or "", "email": r.email} for r in body.recipients]
+        if body.recipients
+        else None
+    )
+
+    try:
+        receipt = await asyncio.to_thread(
+            approve_and_send_meeting_minutes,
+            db,
+            meeting_id,
+            approved_by=actor,
+            recipients_override=recipients_override,
+            test_mode=body.test_mode,
+            idempotency_key=effective_key,
+        )
+    except MinutesApprovalError as exc:
+        raise HTTPException(exc.status_code, detail=f"{exc.code}: {exc}")
+    except Exception as exc:
+        logger.error("approve_and_send_minutes: failed for %s: %s", meeting_id, exc)
+        raise HTTPException(503, detail="meeting minutes delivery failed")
+
+    if receipt.get("replayed"):
+        response.status_code = 200
+    return MeetingMinutesApproveSendOut(**receipt)
+
+
+# ── Canonical Client Learnings & Obsidian Markdown Export (Delivery 3) ────────
+
+@router.get(
+    "/clients/{client_id}/learnings",
+    response_model=list[ClientLearningOut],
+    summary="List canonical institutional learnings for a client",
+)
+def get_client_learnings(
+    client_id: str,
+    category: Optional[str] = Query(None, description="Filter by category (meta, google, cro, criativos, ...)"),
+    source_type: Optional[str] = Query(None, description="Filter by source_type (manual, meeting, weekly_report, monthly_report)"),
+    limit: int = Query(50, ge=1, le=200),
+    _auth: Annotated[AuthContext, Depends(SCOPE_READ_ANY)] = None,
+) -> list[ClientLearningOut]:
+    from ...core.client_learnings import list_client_learnings
+
+    meta = _load_client_meta(client_id)
+    if not meta:
+        raise HTTPException(404, detail=f"client not found: {client_id!r}")
+    slug = meta["client_id"]
+    try:
+        rows = list_client_learnings(
+            _get_db(),
+            slug,
+            category=category,
+            source_type=source_type,
+            limit=limit,
+        )
+    except Exception as exc:
+        logger.error("get_client_learnings: DB error for %s: %s", slug, exc)
+        raise HTTPException(503, detail="database error")
+
+    return [
+        ClientLearningOut(
+            id=str(r["id"]),
+            client_id=str(r["client_id"]),
+            title=str(r["title"]),
+            insight=str(r["insight"]),
+            category=str(r.get("category") or "geral"),
+            source_type=str(r.get("source_type") or "manual"),
+            source_id=r.get("source_id"),
+            evidence=r.get("evidence"),
+            actionable_rule=r.get("actionable_rule"),
+            confidence=str(r.get("confidence") or "MEDIUM"),
+            status=str(r.get("status") or "ACTIVE"),
+            created_by=str(r.get("created_by") or "agency_admin"),
+            deduplicated=False,
+            created_at=r["created_at"],
+            updated_at=r.get("updated_at"),
+        )
+        for r in rows
+    ]
+
+
+@router.post(
+    "/clients/{client_id}/learnings",
+    response_model=ClientLearningOut,
+    status_code=201,
+    summary="Register a canonical learning for a client (idempotent)",
+)
+def post_client_learning(
+    client_id: str,
+    body: ClientLearningCreate,
+    response: Response,
+    _auth: Annotated[AuthContext, Depends(SCOPE_PLATFORM_WRITE)] = None,
+) -> ClientLearningOut:
+    from ...core.client_learnings import create_client_learning
+
+    meta = _load_client_meta(client_id)
+    if not meta:
+        raise HTTPException(404, detail=f"client not found: {client_id!r}")
+    slug = meta["client_id"]
+    creator = (
+        (body.created_by or "").strip()
+        or (body.actor or "").strip()
+        or (_auth.subject if (_auth and _auth.subject) else None)
+        or (_auth.scope if _auth else None)
+        or "agency_admin"
+    )
+
+    try:
+        row, deduplicated = create_client_learning(
+            _get_db(),
+            slug,
+            title=body.title,
+            insight=body.insight,
+            category=body.category,
+            source_type=body.source_type,
+            source_id=body.source_id,
+            evidence=body.evidence,
+            actionable_rule=body.actionable_rule,
+            confidence=body.confidence,
+            created_by=creator,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, detail=str(exc))
+    except Exception as exc:
+        logger.error("post_client_learning: insert failed for %s: %s", slug, exc)
+        raise HTTPException(503, detail="database error")
+
+    if deduplicated:
+        response.status_code = 200
+
+    return ClientLearningOut(
+        id=str(row["id"]),
+        client_id=str(row["client_id"]),
+        title=str(row["title"]),
+        insight=str(row["insight"]),
+        category=str(row.get("category") or "geral"),
+        source_type=str(row.get("source_type") or "manual"),
+        source_id=row.get("source_id"),
+        evidence=row.get("evidence"),
+        actionable_rule=row.get("actionable_rule"),
+        confidence=str(row.get("confidence") or "MEDIUM"),
+        status=str(row.get("status") or "ACTIVE"),
+        created_by=str(row.get("created_by") or creator),
+        deduplicated=deduplicated,
+        created_at=row["created_at"],
+        updated_at=row.get("updated_at"),
+    )
+
+
+@router.get(
+    "/obsidian/export",
+    response_model=ObsidianExportOut,
+    summary="Export canonical Markdown files organized for local Obsidian vault sync",
+)
+async def obsidian_export(
+    client_id: Optional[str] = Query(None, description="Optional client slug or pixel_id to export a single client"),
+    include_internal: bool = Query(True, description="Include INTERNAL_ONLY agency notes/risks for internal vault"),
+    since: Optional[str] = Query(None, description="Optional ISO-8601 filter"),
+    _auth: Annotated[AuthContext, Depends(SCOPE_READ_ANY)] = None,
+) -> ObsidianExportOut:
+    import asyncio
+    from ...core.obsidian_export import export_obsidian_vault
+
+    resolved_slug: Optional[str] = None
+    if client_id:
+        meta = _load_client_meta(client_id)
+        if not meta:
+            raise HTTPException(404, detail=f"client not found: {client_id!r}")
+        resolved_slug = meta["client_id"]
+
+    # Never leak INTERNAL_ONLY content to client_viewer tokens
+    allow_internal = include_internal and not (_auth and _auth.scope == "client_viewer")
+
+    try:
+        result = await asyncio.to_thread(
+            export_obsidian_vault,
+            _get_db(),
+            client_id=resolved_slug,
+            include_internal=allow_internal,
+            since=since,
+        )
+    except Exception as exc:
+        logger.error("obsidian_export: failed: %s", exc)
+        raise HTTPException(503, detail="obsidian export failed")
+
+    return ObsidianExportOut(
+        generated_at=result["generated_at"],
+        clients_exported=result["clients_exported"],
+        file_count=result["file_count"],
+        files=[ObsidianExportFileOut(**f) for f in result["files"]],
+    )
 
 
 # ── Fireflies Admin ───────────────────────────────────────────────────────────
