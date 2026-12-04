@@ -4,8 +4,6 @@ import { useEffect, useState, useCallback } from 'react'
 import { useParams, useRouter } from 'next/navigation'
 import { UserCheck, CheckCircle, Circle, ChevronRight, Loader2 } from 'lucide-react'
 
-const API = process.env.NEXT_PUBLIC_API_URL || 'https://ecommerce-tracking-ia-production.up.railway.app'
-
 const VERTICALS = [
   { value: 'sneakers',    label: 'Tênis / Calçados' },
   { value: 'fashion',     label: 'Moda' },
@@ -46,7 +44,7 @@ export default function OnboardingPage() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const r = await fetch(`${API}/technical/${clientId}/onboarding`)
+      const r = await fetch(`/api/client-proxy/technical/${clientId}/onboarding`)
       const d = await r.json()
       setOb(d)
       if (d.vertical) setVertical(d.vertical)
@@ -62,7 +60,7 @@ export default function OnboardingPage() {
     const nextStep = Math.min(STEPS.findIndex(s => s.id === stepId) + 2, STEPS.length)
     setSaving(true)
     try {
-      const r = await fetch(`${API}/technical/${clientId}/onboarding`, {
+      const r = await fetch(`/api/client-proxy/technical/${clientId}/onboarding`, {
         method:  'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body:    JSON.stringify({
@@ -79,7 +77,7 @@ export default function OnboardingPage() {
     if (!vertical) return
     setSeeding(true)
     try {
-      await fetch(`${API}/technical/${clientId}/prompts/seed`, {
+      await fetch(`/api/client-proxy/technical/${clientId}/prompts/seed`, {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
         body:    JSON.stringify({ vertical }),

@@ -3,8 +3,6 @@
 import { useEffect, useState, useCallback } from 'react'
 import { Clock, Loader2, RefreshCw, PlusCircle, FileText, Zap, Eye, ThumbsUp, Globe, Wrench, BarChart2 } from 'lucide-react'
 
-const API = process.env.NEXT_PUBLIC_API_URL || 'https://ecommerce-tracking-ia-production.up.railway.app'
-
 interface Client { pixel_id: string; name: string }
 
 interface TimeLog {
@@ -57,7 +55,7 @@ export default function OperationsDashboardPage() {
   const [saving,     setSaving]     = useState(false)
 
   useEffect(() => {
-    fetch(`${API}/setup/clients`)
+    fetch(`/api/v1/clients`)
       .then(r => r.json())
       .then(d => { const list = Array.isArray(d) ? d : d.clients || []; setClients(list) })
       .catch(() => {})
@@ -67,7 +65,7 @@ export default function OperationsDashboardPage() {
     if (!selClient) return
     setLoading(true)
     try {
-      const r = await fetch(`${API}/technical/${selClient}/time-logs?limit=50`)
+      const r = await fetch(`/api/client-proxy/technical/${selClient}/time-logs?limit=50`)
       const d = await r.json()
       setLogs(Array.isArray(d) ? d : [])
     } catch { setLogs([]) }
@@ -80,7 +78,7 @@ export default function OperationsDashboardPage() {
     if (!selClient) return
     setSaving(true)
     try {
-      await fetch(`${API}/technical/${selClient}/time-logs`, {
+      await fetch(`/api/client-proxy/technical/${selClient}/time-logs`, {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
         body:    JSON.stringify({ activity_type: actType, duration_minutes: actMins, description: actDesc || undefined }),

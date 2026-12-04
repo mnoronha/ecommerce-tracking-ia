@@ -1,0 +1,10 @@
+check,status,evidencia,severidade,responsavel
+geo.appearance,UNKNOWN,Sem coleta GEO válida para este piloto.,,NOROLABS_SEO
+feed.disapprovals,UNKNOWN,"Último snapshot em 2026-07-31, fora da janela de sete dias.",,NOROLABS_MEDIA
+feed.attributes,UNKNOWN,"Último snapshot em 2026-07-31, fora da janela de sete dias.",,ECOMMERCE_PLATFORM
+schema.product,FAIL,0/3 páginas com Product e Offer válidos na amostra.,HIGH,DEVELOPER
+schema.local,NOT_APPLICABLE,Check fora da vertical.,,DEVELOPER
+access.robots,PASS,Sem bloqueio total detectado no robots.txt.,,DEVELOPER
+local.gbp_complete,NOT_APPLICABLE,Check fora da vertical.,,CLIENT
+rep.reviews,UNKNOWN,Sem integração autorizada com o Perfil da Empresa.,,CLIENT
+track.ai_sources,UNKNOWN,Consulta ao GA4 indisponível.,,NOROLABS_TRACKING

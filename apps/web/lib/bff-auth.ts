@@ -57,6 +57,7 @@ function getAdminClient() {
 export async function requireAgencyBffAuth(options?: {
   allowedRoles?: AgencyRole[]
   clientRef?: string | null
+  exactPixelId?: boolean
 }): Promise<BffAuthResult> {
   const supabase = await createSupabaseServerClient()
   const { data: { user } } = await supabase.auth.getUser()
@@ -94,7 +95,7 @@ export async function requireAgencyBffAuth(options?: {
   }
 
   if (options?.clientRef) {
-    const allowed = await verifyAgencyClientAccess(auth.agencyId, options.clientRef)
+    const allowed = await verifyAgencyClientAccess(auth.agencyId, options.clientRef, options.exactPixelId)
     if (!allowed) {
       return {
         ok: false,
@@ -116,6 +117,7 @@ export async function requireAgencyBffAuth(options?: {
 export async function verifyAgencyClientAccess(
   agencyId: string,
   clientRef: string,
+  exactPixelId = false,
 ): Promise<boolean> {
   const ref = clientRef.trim()
   if (!ref || !SAFE_IDENT_RE.test(ref)) {
@@ -123,7 +125,7 @@ export async function verifyAgencyClientAccess(
   }
 
   const db = getAdminClient() ?? (await createSupabaseServerClient())
-  const filter = UUID_RE.test(ref)
+  const filter = exactPixelId ? `pixel_id.eq.${ref}` : UUID_RE.test(ref)
     ? `id.eq.${ref},pixel_id.eq.${ref},client_id.eq.${ref}`
     : `pixel_id.eq.${ref},client_id.eq.${ref}`
 

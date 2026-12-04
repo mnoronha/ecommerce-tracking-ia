@@ -6,7 +6,7 @@
  *   1. Path traversal / unsafe segment validation (400)
  *   2. Strict domain + subpath + HTTP method allowlist (403)
  *   3. Server-side Supabase Auth + agency_members + client scope check via
- *      `requireAgencyBffAuth({ clientRef: clientId })` (401 / 403)
+ *      `requireAgencyBffAuth({ clientRef: clientId, exactPixelId: agencyOnly })` (401 / 403)
  *   4. Server-side `Authorization: Bearer ${AGENCY_API_PLATFORM_KEY}` injection
  *      (key is never exposed to the browser)
  */
@@ -50,12 +50,13 @@ async function handleProxy(
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  // GET allows authenticated agency members (own agency clients) AND portal users
-  // (strictly own client). POST triggers remain agency-only.
+  // Internal modules and GA4's agency tabs require an agency session.
+  const agencyOnly = ['technical', 'search-console', 'content'].includes(domain)
+    || (domain === 'ga4' && ['ai-traffic', 'audience'].includes(rest[0]))
   const check =
-    method === 'GET'
+    method === 'GET' && !agencyOnly
       ? await requireClientReadBffAuth({ clientRef: clientId })
-      : await requireAgencyBffAuth({ clientRef: clientId })
+      : await requireAgencyBffAuth({ clientRef: clientId, exactPixelId: agencyOnly })
   if (!check.ok) return check.response
 
   const key = process.env.AGENCY_API_PLATFORM_KEY || ''
@@ -73,18 +74,18 @@ async function handleProxy(
     cache: 'no-store',
   }
 
-  if (method === 'POST') {
-    const rawBody = await req.text().catch(() => '')
-    if (rawBody) {
+  if (method !== 'GET') {
+    const rawBody = await req.arrayBuffer()
+    if (rawBody.byteLength) {
       headers['Content-Type'] = req.headers.get('content-type') || 'application/json'
       init.body = rawBody
     }
   }
 
   try {
-    const res = await fetch(upstream.toString(), init)
+    const res = await fetch(upstream.toString(), { ...init, redirect: 'error' })
     const body = await res.json().catch(() => null)
-    return NextResponse.json(body, { status: res.status })
+    return res.status === 204 ? new NextResponse(null, { status: 204 }) : NextResponse.json(body, { status: res.status })
   } catch {
     return NextResponse.json({ error: 'upstream_unavailable' }, { status: 503 })
   }
@@ -102,4 +103,19 @@ export async function POST(
   { params }: { params: Promise<RouteParams> },
 ) {
   return handleProxy(req, 'POST', params)
+}
+
+export async function PATCH(
+  req: NextRequest,
+  { params }: { params: Promise<RouteParams> },
+) {
+  return handleProxy(req, 'PATCH', params)
+}
+
+export async function PUT(req: NextRequest, { params }: { params: Promise<RouteParams> }) {
+  return handleProxy(req, 'PUT', params)
+}
+
+export async function DELETE(req: NextRequest, { params }: { params: Promise<RouteParams> }) {
+  return handleProxy(req, 'DELETE', params)
 }

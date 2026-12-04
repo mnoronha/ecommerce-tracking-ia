@@ -7,8 +7,6 @@ import {
   BookOpen, BrainCircuit, ShieldCheck, Store, FileText, BarChart2, ChevronRight,
 } from 'lucide-react'
 
-const API = process.env.NEXT_PUBLIC_API_URL || 'https://ecommerce-tracking-ia-production.up.railway.app'
-
 interface PipelineData {
   rag:       { configured: boolean; documents: number; status: string }
   prompts:   { configured: boolean; count: number; imports: number; status: string }
@@ -69,7 +67,7 @@ export default function PipelinePage() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const r = await fetch(`${API}/technical/${clientId}/pipeline`)
+      const r = await fetch(`/api/client-proxy/technical/${clientId}/pipeline`)
       setData(await r.json())
     } catch { /* ignore */ }
     finally { setLoading(false) }

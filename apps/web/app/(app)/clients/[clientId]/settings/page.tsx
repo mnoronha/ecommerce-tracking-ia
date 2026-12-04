@@ -1007,6 +1007,12 @@ export default function ClientSettingsPage() {
                   <CheckCircle size={14} />
                   Conta Google Ads vinculada
                 </div>
+                <a
+                  href={`/api/google-ads/oauth/start?clientId=${encodeURIComponent(clientId)}`}
+                  className="text-xs text-indigo-400 hover:text-indigo-300 transition-colors"
+                >
+                  Reconectar Google
+                </a>
                 <button
                   type="button"
                   onClick={handleDisconnectGoogle}

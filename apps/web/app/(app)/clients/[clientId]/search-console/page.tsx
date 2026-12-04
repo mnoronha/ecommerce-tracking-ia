@@ -15,8 +15,6 @@ import { useDatePeriod, periodToQuery } from '@/lib/use-date-range'
 import { PeriodPicker } from '@/components/PeriodPicker'
 import Link from 'next/link'
 
-const API = process.env.NEXT_PUBLIC_API_URL || 'https://ecommerce-tracking-ia-production.up.railway.app'
-
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 interface SCOverview {
@@ -273,7 +271,7 @@ function AIOverviewsTab({ clientId, qs }: { clientId: string; qs: string }) {
   const load = useCallback(async () => {
     setLoading(true); setError(null)
     try {
-      const r = await fetch(`${API}/search-console/${clientId}/ai-overviews?${qs}&days=28`)
+      const r = await fetch(`/api/client-proxy/search-console/${clientId}/ai-overviews?${qs}&days=28`)
       if (!r.ok) { setError(`Erro ${r.status}`); return }
       setData(await r.json())
     } catch { setError('Falha de rede') }
@@ -283,7 +281,7 @@ function AIOverviewsTab({ clientId, qs }: { clientId: string; qs: string }) {
   const runSync = async () => {
     setSyncing(true)
     try {
-      await fetch(`${API}/search-console/${clientId}/sync`, {
+      await fetch(`/api/client-proxy/search-console/${clientId}/sync`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ days: 7 }),
@@ -415,7 +413,7 @@ function OpportunitiesDBTab({ clientId }: { clientId: string }) {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const r = await fetch(`${API}/search-console/${clientId}/opportunities-db?limit=80`)
+      const r = await fetch(`/api/client-proxy/search-console/${clientId}/opportunities-db?limit=80`)
       if (!r.ok) return
       const d = await r.json()
       setItems(d.items || [])
@@ -427,7 +425,7 @@ function OpportunitiesDBTab({ clientId }: { clientId: string }) {
   const updateStatus = async (id: string, status: string) => {
     setUpdating(id)
     try {
-      await fetch(`${API}/search-console/${clientId}/opportunities-db/${id}`, {
+      await fetch(`/api/client-proxy/search-console/${clientId}/opportunities-db/${id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status }),
@@ -629,8 +627,8 @@ export default function SearchConsolePage() {
     setLoading(true); setError(null)
     try {
       const [ovRes, snapRes] = await Promise.all([
-        fetch(`${API}/search-console/${clientId}/overview?${qs}`),
-        fetch(`${API}/search-console/${clientId}/snapshots?${qs}`),
+        fetch(`/api/client-proxy/search-console/${clientId}/overview?${qs}`),
+        fetch(`/api/client-proxy/search-console/${clientId}/snapshots?${qs}`),
       ])
       if (ovRes.status === 403) { setError('scope_missing'); return }
       if (ovRes.status === 400) { setError('not_configured'); return }
@@ -648,7 +646,7 @@ export default function SearchConsolePage() {
     setOppsLoading(true); setOppsError(null)
     const oppQs = qs.includes('days=') ? qs.replace(/days=\d+/, 'days=90') : `${qs}&days=90`
     try {
-      const r = await fetch(`${API}/search-console/${clientId}/opportunities?${oppQs}`)
+      const r = await fetch(`/api/client-proxy/search-console/${clientId}/opportunities?${oppQs}`)
       if (!r.ok) { const b = await r.json().catch(() => ({})); setOppsError(b.detail || `Erro ${r.status}`); return }
       setOpps(await r.json())
     } catch { setOppsError('Falha de rede') }
@@ -658,7 +656,7 @@ export default function SearchConsolePage() {
   const runBackfill = async () => {
     setBackfilling(true)
     try {
-      await fetch(`${API}/search-console/${clientId}/backfill`, {
+      await fetch(`/api/client-proxy/search-console/${clientId}/backfill`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ months_back: 16 }),

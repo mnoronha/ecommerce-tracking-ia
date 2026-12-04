@@ -7,8 +7,6 @@ import {
   RefreshCw, Send, AlertTriangle, Eye, ExternalLink,
 } from 'lucide-react'
 
-const API = process.env.NEXT_PUBLIC_API_URL || 'https://ecommerce-tracking-ia-production.up.railway.app'
-
 interface Approval {
   id: string
   piece_id: string
@@ -77,7 +75,7 @@ export default function ApprovalsPage() {
   const [filter, setFilter]       = useState('')
   const [resending, setResending] = useState<string | null>(null)
 
-  const base = `${API}/content/${clientId}`
+  const base = `/api/client-proxy/content/${clientId}`
 
   const load = useCallback(async () => {
     setLoading(true)

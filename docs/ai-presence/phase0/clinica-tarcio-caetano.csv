@@ -1,0 +1,10 @@
+check,status,evidencia,severidade,responsavel
+geo.appearance,UNKNOWN,Sem coleta GEO válida para este piloto.,,NOROLABS_SEO
+feed.disapprovals,NOT_APPLICABLE,Check fora da vertical.,,NOROLABS_MEDIA
+feed.attributes,NOT_APPLICABLE,Check fora da vertical.,,ECOMMERCE_PLATFORM
+schema.product,NOT_APPLICABLE,Check fora da vertical.,,DEVELOPER
+schema.local,PASS,JSON-LD local com nome e endereço na página inicial.,,DEVELOPER
+access.robots,PASS,Sem bloqueio total detectado no robots.txt.,,DEVELOPER
+local.gbp_complete,UNKNOWN,Sem integração autorizada com o Perfil da Empresa.,,CLIENT
+rep.reviews,UNKNOWN,Sem integração autorizada com o Perfil da Empresa.,,CLIENT
+track.ai_sources,UNKNOWN,Consulta ao GA4 indisponível.,,NOROLABS_TRACKING

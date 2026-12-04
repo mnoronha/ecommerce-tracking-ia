@@ -7,8 +7,6 @@ import {
   XCircle, Play, Code, ExternalLink, ChevronDown, ChevronUp, Zap,
 } from 'lucide-react'
 
-const API = process.env.NEXT_PUBLIC_API_URL || 'https://ecommerce-tracking-ia-production.up.railway.app'
-
 interface Audit {
   id: string
   status: string
@@ -81,7 +79,7 @@ function IssueCard({ issue, clientId }: { issue: Issue; clientId: string }) {
   async function generate() {
     setGen(true)
     try {
-      const r = await fetch(`${API}/technical/${pixelId}/schema/issues/${issue.id}/generate`, { method: 'POST' })
+      const r = await fetch(`/api/client-proxy/technical/${pixelId}/schema/issues/${issue.id}/generate`, { method: 'POST' })
       const d = await r.json()
       setMarkup(d.markup_json || '')
       setOpen(true)
@@ -91,7 +89,7 @@ function IssueCard({ issue, clientId }: { issue: Issue; clientId: string }) {
   async function apply() {
     setApplying(true)
     try {
-      const r = await fetch(`${API}/technical/${pixelId}/schema/issues/${issue.id}/apply`, { method: 'POST' })
+      const r = await fetch(`/api/client-proxy/technical/${pixelId}/schema/issues/${issue.id}/apply`, { method: 'POST' })
       const d = await r.json()
       if (d.applied) { setApplied(true) }
       if (d.instructions) { setInstr(d.instructions) }
@@ -168,7 +166,7 @@ export default function SchemaAuditPage() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const r = await fetch(`${API}/technical/${clientId}/schema/audit/latest`)
+      const r = await fetch(`/api/client-proxy/technical/${clientId}/schema/audit/latest`)
       const d = await r.json()
       setAudit(d.audit || null)
       setIssues(d.issues || [])
@@ -181,7 +179,7 @@ export default function SchemaAuditPage() {
   async function startAudit() {
     setStarting(true)
     try {
-      await fetch(`${API}/technical/${clientId}/schema/audit`, { method: 'POST' })
+      await fetch(`/api/client-proxy/technical/${clientId}/schema/audit`, { method: 'POST' })
       setTimeout(load, 3000)
     } finally { setStarting(false) }
   }

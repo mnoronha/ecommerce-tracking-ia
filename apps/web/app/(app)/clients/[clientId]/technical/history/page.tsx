@@ -4,8 +4,6 @@ import { useEffect, useState, useCallback } from 'react'
 import { useParams } from 'next/navigation'
 import { History, Loader2, RefreshCw, CheckCircle } from 'lucide-react'
 
-const API = process.env.NEXT_PUBLIC_API_URL || 'https://ecommerce-tracking-ia-production.up.railway.app'
-
 interface HistoryItem {
   id: string
   type: string
@@ -59,7 +57,7 @@ export default function OptimizationHistoryPage() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const r = await fetch(`${API}/technical/${clientId}/history?limit=100`)
+      const r = await fetch(`/api/client-proxy/technical/${clientId}/history?limit=100`)
       setHistory(await r.json())
     } catch { /* ignore */ }
     finally { setLoading(false) }

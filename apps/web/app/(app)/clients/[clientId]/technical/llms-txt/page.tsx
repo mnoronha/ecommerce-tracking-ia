@@ -4,8 +4,6 @@ import { useEffect, useState } from 'react'
 import { useParams } from 'next/navigation'
 import { FileText, Loader2, RefreshCw, CheckCircle, ExternalLink, AlertCircle } from 'lucide-react'
 
-const API = process.env.NEXT_PUBLIC_API_URL || 'https://ecommerce-tracking-ia-production.up.railway.app'
-
 export default function LlmsTxtPage() {
   const params   = useParams()
   const clientId = params.clientId as string
@@ -23,7 +21,7 @@ export default function LlmsTxtPage() {
     setLoading(true)
     setError('')
     try {
-      const r = await fetch(`${API}/technical/${clientId}/llms-txt`)
+      const r = await fetch(`/api/client-proxy/technical/${clientId}/llms-txt`)
       if (!r.ok) throw new Error((await r.json()).detail || 'Erro ao gerar preview')
       const d = await r.json()
       setContent(d.content || '')
@@ -35,7 +33,7 @@ export default function LlmsTxtPage() {
   async function loadRobots() {
     setRobLoading(true)
     try {
-      const r = await fetch(`${API}/technical/${clientId}/robots`)
+      const r = await fetch(`/api/client-proxy/technical/${clientId}/robots`)
       if (r.ok) setRobots(await r.json())
     } catch { /* ignore */ }
     finally { setRobLoading(false) }
@@ -49,7 +47,7 @@ export default function LlmsTxtPage() {
   async function applyToSite() {
     setApplying(true)
     try {
-      const r = await fetch(`${API}/technical/${clientId}/llms-txt/apply`, {
+      const r = await fetch(`/api/client-proxy/technical/${clientId}/llms-txt/apply`, {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
         body:    JSON.stringify({ content }),

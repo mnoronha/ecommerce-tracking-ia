@@ -28,42 +28,36 @@ def _parse_robots_rules(robots_txt: str) -> dict[str, list[dict]]:
     """Parse robots.txt into {user_agent: [{directive, path}]}."""
     rules: dict[str, list[dict]] = {}
     current_agents: list[str] = []
+    has_rules = False
 
     for line in robots_txt.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
+        directive, separator, value = line.partition("#")[0].partition(":")
+        if not separator:
             continue
+        directive = directive.strip().lower()
+        value = value.strip()
 
-        if ":" in line:
-            directive, _, value = line.partition(":")
-            directive = directive.strip().lower()
-            value     = value.strip()
-
-            if directive == "user-agent":
-                current_agents = [value.lower()]
-                for agent in current_agents:
-                    if agent not in rules:
-                        rules[agent] = []
-            elif directive in ("disallow", "allow") and current_agents:
-                for agent in current_agents:
-                    rules.setdefault(agent, []).append({
-                        "directive": directive,
-                        "path":      value,
-                    })
+        if directive == "user-agent" and value:
+            if has_rules:
+                current_agents = []
+                has_rules = False
+            agent = value.lower()
+            current_agents.append(agent)
+            rules.setdefault(agent, [])
+        elif directive in ("disallow", "allow") and current_agents:
+            has_rules = True
+            for agent in current_agents:
+                rules[agent].append({"directive": directive, "path": value})
 
     return rules
 
 
 def _is_bot_blocked(rules: dict, bot_ua: str) -> bool:
-    """True if the bot is explicitly disallowed from '/' or all paths."""
-    ua_lower = bot_ua.lower()
-    # Check specific rule first, then * fallback
-    for check_ua in (ua_lower, "*"):
-        bot_rules = rules.get(check_ua, [])
-        for rule in bot_rules:
-            if rule["directive"] == "disallow" and rule["path"] in ("/", ""):
-                return True
-    return False
+    """True when the effective group broadly disallows crawling."""
+    effective = rules.get(bot_ua.lower(), rules.get("*", []))
+    return any(rule["directive"] == "disallow" and rule["path"] in {"/", "/*"} for rule in effective) and not any(
+        rule["directive"] == "allow" and rule["path"] in {"/", "/*"} for rule in effective
+    )
 
 
 def _is_bot_mentioned(rules: dict, bot_ua: str) -> bool:

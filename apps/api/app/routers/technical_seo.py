@@ -90,7 +90,11 @@ def get_latest_audit(
 
 @router.post("/{pixel_id}/schema/issues/{issue_id}/generate", summary="Gera JSON-LD para issue")
 def generate_markup(pixel_id: str, issue_id: str):
-    _get_client(pixel_id)
+    client = _get_client(pixel_id)
+    issue = (get_supabase().table("schema_markup_issues").select("id")
+             .eq("id", issue_id).eq("client_id", client["id"]).limit(1).execute().data)
+    if not issue:
+        raise HTTPException(status_code=404, detail="Issue not found")
     try:
         return schema_auditor.generate_schema_markup(issue_id)
     except ValueError as e:
@@ -151,13 +155,12 @@ def apply_llms_txt(
 # ── robots.txt ────────────────────────────────────────────────────────────────
 
 @router.get("/{pixel_id}/robots", summary="Valida robots.txt para AI crawlers")
-def check_robots(pixel_id: str, background_tasks: BackgroundTasks):
+def check_robots(pixel_id: str):
     client = _get_client(pixel_id)
-    try:
-        result = robots_validator.check_and_save(client["id"])
-        return result
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    domain = (client.get("shopify_domain") or "").strip()
+    if not domain:
+        raise HTTPException(status_code=400, detail="Cliente sem domínio configurado")
+    return robots_validator.validate_robots_txt(domain.removeprefix("https://").removeprefix("http://"))
 
 
 # ── Core Web Vitals ───────────────────────────────────────────────────────────
@@ -262,12 +265,12 @@ class OptimizationUpdate(BaseModel):
 
 @router.patch("/{pixel_id}/optimizations/{opt_id}", summary="Atualiza status de otimização")
 def update_optimization(pixel_id: str, opt_id: str, body: OptimizationUpdate):
-    _get_client(pixel_id)
+    client = _get_client(pixel_id)
     sb = get_supabase()
     update: dict = {"status": body.status}
     if body.status == "applied":
         update["applied_at"] = "now()"
-    sb.table("technical_optimizations").update(update).eq("id", opt_id).execute()
+    sb.table("technical_optimizations").update(update).eq("id", opt_id).eq("client_id", client["id"]).execute()
     return {"ok": True}
 
 
