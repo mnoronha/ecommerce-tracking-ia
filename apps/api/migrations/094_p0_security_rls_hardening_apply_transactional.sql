@@ -205,8 +205,8 @@ REVOKE ALL ON public.geo_brand_overview, public.geo_top_sources FROM anon;
 UPDATE public.clients
 SET meta_access_token = NULL,
     google_ads_refresh_token = NULL,
-    meta_token_health = 'revoked',
-    google_ads_token_health = 'revoked'
+    meta_token_health = 'invalid',
+    google_ads_token_health = 'invalid'
 WHERE id = 'c9c57386-3bd1-477f-b9e3-eca8bf794293'
   AND is_active = false;
 

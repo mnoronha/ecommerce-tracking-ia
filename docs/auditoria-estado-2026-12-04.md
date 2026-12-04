@@ -354,3 +354,38 @@ Avaliação de tudo o que já existe na Noro Platform e pode ser reaproveitado p
 4. **Status Live da Instância Evolution API (WhatsApp):** embora `EVOLUTION_API_URL`/`KEY`/`INSTANCE` existam no Railway, não fizemos chamada externa à instância Evolution (regra de auditoria read-only + ausência de acesso direto de rede no sandbox); portanto, se a instância WhatsApp está conectada hoje é **DESCONHECIDO**.
 5. **Permissões e Status Reais dentro dos Painéis Externos (Meta Business Manager, Google Cloud Console / OAuth Consent Screen, Google Search Console, Shopify Admin, Fireflies Webhook Logs):** verificamos apenas o reflexo observado nos logs do Railway e nos registros de saúde no Supabase (`clients.*_health`, `core_data_sources`, `core_fireflies_events`).
 6. **Valores das Flags Não-Secretas no Railway (`GA4_DISPATCH_MODE`, `CONVERSION_SENDS_DISABLED`, `CONVERSION_SENDS_ALLOW`, `ENABLE_EMBEDDED_SCHEDULER`):** respeitando a regra de nunca exibir valores de variáveis de ambiente, seu estado operacional foi inferido exclusivamente pelos logs do worker e pelos registros reais de `tracking_order_matches` (`ga4_send_result='sent'` para Enutri e `send_guard` bloqueando LK Sneakers).
+
+
+---
+
+## 7. Registro de Remediação P0 (Migration `094`) e Validação Pós-COMMIT
+
+- **PR de Código/BFF mergeado na `main`:** PR #83 (`21372ac`) — BFF autenticado `GET /api/orders/stats`, migração de `dashboard/page.tsx` e `pedidos/page.tsx`, e guard de `agency_members` em `apps/web/proxy.ts`.
+- **Deploy Produção Vercel (`ecommerce-tracking-ia`):** `dpl_DxduJ3id61Fya8sxjNSaczNS1EZ2` → **`READY`** (`target: production`, commit `21372ac`).
+- **Data e hora do `COMMIT` da Migration `094` em Produção (`tucvziseomxiptkcremv`):** **`2026-12-04 18:59:08.265564+00`** (`2026-12-04 15:59:08 BRT`, evidenciado via `public.audit_log` no `UPDATE` de limpeza da `Colab55`).
+- **Versão aplicada:** `094_p0_security_rls_hardening` (versão revisada com `meta_token_health = 'invalid'` e `google_ads_token_health = 'invalid'` para `Colab55`, `has_meta_tok = false`, `has_gads_tok = false`).
+
+### 7.1 Testes Externos Somente Leitura Pós-`094` (`legacy anon` + `sb_publishable`)
+Todos os **18 testes externos** contra `https://tucvziseomxiptkcremv.supabase.co/rest/v1/*` (9 endpoints × 2 chaves públicas) retornaram **`HTTP 401`** com código Postgres **`42501` (`permission denied`)**:
+
+| Método | Endpoint | `NEXT_PUBLIC_SUPABASE_ANON_KEY` (legacy `anon`) | `sb_publishable` (usada em 24/11) |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/rest/v1/clients` | `HTTP 401` (`184 bytes`, `42501`) | `HTTP 401` (`184 bytes`, `42501`) |
+| `GET` | `/rest/v1/orders` | `HTTP 401` (`182 bytes`, `42501`) | `HTTP 401` (`182 bytes`, `42501`) |
+| `GET` | `/rest/v1/visitors` | `HTTP 401` (`186 bytes`, `42501`) | `HTTP 401` (`186 bytes`, `42501`) |
+| `GET` | `/rest/v1/tracking_events` | `HTTP 401` (`200 bytes`, `42501`) | `HTTP 401` (`200 bytes`, `42501`) |
+| `GET` | `/rest/v1/webhook_deliveries` | `HTTP 401` (`206 bytes`, `42501`) | `HTTP 401` (`206 bytes`, `42501`) |
+| `GET` | `/rest/v1/client_users` | `HTTP 401` (`194 bytes`, `42501`) | `HTTP 401` (`194 bytes`, `42501`) |
+| `GET` | `/rest/v1/agency_members` | `HTTP 401` (`198 bytes`, `42501`) | `HTTP 401` (`198 bytes`, `42501`) |
+| `POST` | `/rest/v1/rpc/delete_ghost_orders` | `HTTP 401` (`106 bytes`, `42501`) | `HTTP 401` (`106 bytes`, `42501`) |
+| `POST` | `/rest/v1/rpc/orders_revenue_sum` | `HTTP 401` (`105 bytes`, `42501`) | `HTTP 401` (`105 bytes`, `42501`) |
+
+### 7.2 Supabase Security Advisors — Antes vs. Depois da `094`
+- **`ERROR security_definer_view`:** `2` → **`0`** (`geo_brand_overview` e `geo_top_sources` com `security_invoker=true`).
+- **`WARN anon_security_definer_function_executable`:** `13` → **`0`** (100% eliminados).
+- **`WARN authenticated_security_definer_function_executable`:** `13` → **`1`** (apenas `public.get_user_client_ids()`, mantida intencionalmente como helper RLS para evitar recursão em `clients`; `get_user_agency_ids()` convertida para `SECURITY INVOKER`).
+- **`WARN function_search_path_mutable`:** `13` → **`7`** (todas as 6 funções `SECURITY DEFINER` corrigidas; 7 remanescentes são funções `SECURITY INVOKER` fora do escopo P0).
+
+### 7.3 Validação do BFF `GET /api/orders/stats` em Produção
+- **Sem sessão (produção `dpl_DxduJ3id61Fya8sxjNSaczNS1EZ2`):** `GET /api/orders/stats?mode=revenue_sum&clientId=3e20e8b9-...` → **`HTTP 401`** `{"error":"Unauthorized"}`.
+- **Com sessão autenticada (evidência em `edge_logs` do Supabase):** `2026-12-04T18:46:50.950Z` — chamada real originada da Vercel (`Amazon Data Services Northern Virginia` / `iad1`) executando `POST /rest/v1/rpc/new_returning_stats` com `role = service_role` → **`HTTP 200`**.
