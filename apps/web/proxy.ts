@@ -23,8 +23,8 @@ function makeSupabase(request: NextRequest, response: { current: NextResponse })
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl
 
-  // ── Portal routes (/portal/*) ──────────────────────────────────────────────
-  if (pathname.startsWith('/portal/')) {
+  // ── Portal routes (/portal and /portal/*) ──────────────────────────────────
+  if (pathname === '/portal' || pathname.startsWith('/portal/')) {
     if (
       pathname.startsWith('/portal/login') ||
       pathname.startsWith('/portal/auth/')
@@ -131,6 +131,19 @@ export async function proxy(request: NextRequest) {
     const loginUrl = new URL('/login', request.url)
     if (pathname !== '/') loginUrl.searchParams.set('from', pathname)
     return NextResponse.redirect(loginUrl)
+  }
+
+  // Enforce agency membership on all routes outside /portal/* and PUBLIC_PATHS
+  const { data: agencyMember } = await supabase
+    .from('agency_members')
+    .select('agency_id')
+    .eq('user_id', user.id)
+    .in('role', ['owner', 'admin', 'member'])
+    .limit(1)
+    .maybeSingle()
+
+  if (!agencyMember?.agency_id) {
+    return NextResponse.redirect(new URL('/portal/acesso-negado', request.url))
   }
 
   if (pathname === '/') {

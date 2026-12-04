@@ -170,20 +170,23 @@ export default function PedidosPage() {
     })
   }, [clientId, page, debSearch, searchHash, searchReady, statusFilter, datePreset])
 
-  // Total revenue for current filter — single aggregate via RPC instead of
-  // fetching all rows and summing on the client.
+  // Total revenue for current filter — single aggregate via authenticated BFF
+  // (replaces direct browser RPC to SECURITY DEFINER orders_revenue_sum).
   useEffect(() => {
     if (!clientId || debSearch) return
     const { gte, lte } = dateRange(datePreset)
-    supabase.rpc('orders_revenue_sum', {
-      p_client_id:    clientId,
-      p_gte:          gte  ?? null,
-      p_lte:          lte  ?? null,
-      p_status:       statusFilter !== 'all' ? statusFilter : null,
-      p_email_search: null,
-    }).then(({ data }) => {
-      setTotalRev(Number(data) || 0)
-    })
+    const params = new URLSearchParams({ mode: 'revenue_sum', clientId })
+    if (gte) params.set('gte', gte)
+    if (lte) params.set('lte', lte)
+    if (statusFilter !== 'all') params.set('status', statusFilter)
+    fetch(`/api/orders/stats?${params.toString()}`)
+      .then((r) => (r.ok ? r.json() : { data: 0 }))
+      .then(({ data }) => {
+        setTotalRev(Number(data) || 0)
+      })
+      .catch(() => {
+        setTotalRev(0)
+      })
   }, [clientId, debSearch, statusFilter, datePreset])
 
   const totalPages = Math.ceil(total / PAGE_SIZE)

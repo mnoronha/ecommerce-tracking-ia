@@ -1128,11 +1128,18 @@ export default function DashboardPage() {
         p_end:       new Date(startDate.getTime() - 1).toISOString(),
         p_device:    device !== 'all' ? device : null,
       })).catch(() => ({ data: null })),
-      Promise.resolve(supabase.rpc('new_returning_stats', {
-        p_client_id: clientId,
-        p_start:     startDate.toISOString(),
-        p_end:       endDate.toISOString(),
-      })).catch(() => ({ data: null })),
+      clientId
+        ? fetch(
+            `/api/orders/stats?${new URLSearchParams({
+              mode:     'new_returning',
+              clientId: clientId,
+              start:    startDate.toISOString(),
+              end:      endDate.toISOString(),
+            }).toString()}`
+          )
+            .then((r) => (r.ok ? r.json() : { data: null }))
+            .catch(() => ({ data: null }))
+        : Promise.resolve({ data: null }),
       supabase.from('orders')
         .select('total_price')
         .eq('client_id', clientId)
