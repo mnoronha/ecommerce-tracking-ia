@@ -21,7 +21,7 @@ from .config import settings
 from .core.scheduler_setup import build_scheduler, embedded_scheduler_enabled
 from .core.worker_lock import PostgresAdvisoryLock
 from .limiter import limiter
-from .routers import agency_os, ai_visibility as ai_visibility_router, alerts as alerts_router, annotations, attribution, audiences, cname, cogs, content as content_router, creatives, diagnostics, ecommerce_webhooks, finance as finance_router, fireflies_webhook, google_ads_dashboard, insights, integrations, journey, klaviyo_webhook, lgpd, live, merchant_center as merchant_center_router, meta_ads, pacing, pinterest_ads, pixel, portal_users, search_console as search_console_router, setup, shopify_app as shopify_app_router, shopify_revenue as shopify_revenue_router, sync as sync_router, technical_seo as technical_seo_router, tiktok_ads
+from .routers import agency_os, ai_visibility as ai_visibility_router, alerts as alerts_router, annotations, attribution, audiences, cname, cogs, content as content_router, creatives, diagnostics, ecommerce_webhooks, finance as finance_router, fireflies_webhook, google_ads_dashboard, insights, integrations, journey, klaviyo_webhook, lgpd, live, merchant_center as merchant_center_router, meta_ads, pacing, pinterest_ads, pixel, portal_users, search_console as search_console_router, setup, shopify_app as shopify_app_router, shopify_revenue as shopify_revenue_router, sync as sync_router, technical_seo as technical_seo_router, telegram_webhook, tiktok_ads
 
 logging.basicConfig(
     level=logging.DEBUG if settings.DEBUG else logging.INFO,
@@ -255,6 +255,7 @@ app.include_router(diagnostics.router, dependencies=_INTERNAL_DEPS)
 app.include_router(google_ads_dashboard.router, dependencies=_INTERNAL_DEPS)
 app.include_router(klaviyo_webhook.router)
 app.include_router(fireflies_webhook.router)
+app.include_router(telegram_webhook.router)
 app.include_router(lgpd.router)            # SCOPE_ADMIN_ONLY no router
 app.include_router(annotations.router, dependencies=_INTERNAL_DEPS)
 app.include_router(sync_router.router, dependencies=_INTERNAL_DEPS)

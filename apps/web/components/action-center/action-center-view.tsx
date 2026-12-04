@@ -7,6 +7,10 @@ import {
   RefreshCw, Loader2, CheckCircle2, XCircle, Clock,
   AlertTriangle, Send, Upload, ExternalLink, Filter,
 } from 'lucide-react'
+import {
+  QuickOptimizationButton,
+  RecentOptimizationsCard,
+} from '@/components/optimizations/quick-optimization-modal'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -459,6 +463,16 @@ export function ActionCenterView({ clientId }: { clientId?: string }) {
               </select>
             </div>
           )}
+          <QuickOptimizationButton
+            clientId={clientId || (selectedClient !== 'ALL' ? selectedClient : undefined)}
+            clientName={
+              data?.clients.find(
+                (c) => c.client_id === (clientId || (selectedClient !== 'ALL' ? selectedClient : '')),
+              )?.name
+            }
+            clients={data?.clients.map((c) => ({ client_id: c.client_id, name: c.name }))}
+            variant="primary"
+          />
           <button
             onClick={load}
             disabled={loading}
@@ -1052,6 +1066,23 @@ export function ActionCenterView({ clientId }: { clientId?: string }) {
               )}
             </section>
           )}
+
+          {/* ── Recent Manual Optimizations ───────────────────────────────── */}
+          {(() => {
+            const clientsList = data?.clients ?? []
+            const activeClientRef =
+              clientId ||
+              (selectedClient !== 'ALL' ? selectedClient : clientsList[0]?.client_id)
+            if (!activeClientRef) return null
+            const activeClientObj = clientsList.find((c) => c.client_id === activeClientRef)
+            return (
+              <RecentOptimizationsCard
+                clientId={activeClientRef}
+                clientName={activeClientObj?.name}
+                clients={clientsList.map((c) => ({ client_id: c.client_id, name: c.name }))}
+              />
+            )
+          })()}
         </div>
       )}
     </div>

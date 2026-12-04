@@ -110,6 +110,8 @@ from .schemas import (
     ChangeOut,
     ChangeType,
     ManualChangeCreate,
+    OptimizationIngestTextIn,
+    OptimizationIngestTextOut,
     ClientOut,
     CoreReportContractOut,
     DataHealthEntry,
@@ -1297,6 +1299,74 @@ def create_manual_change(
     return _change_row_to_out(row)
 
 
+@router.post(
+    "/optimizations/ingest-text",
+    summary="Parse and register a manual optimization from natural-language text",
+    response_model=OptimizationIngestTextOut,
+    status_code=201,
+)
+async def ingest_optimization_text(
+    body: OptimizationIngestTextIn,
+    response: Response,
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    _auth: Annotated[AuthContext, Depends(SCOPE_PLATFORM_WRITE)] = None,
+) -> OptimizationIngestTextOut:
+    import asyncio
+    from ...core.manual_optimizations import (
+        ClientResolutionError,
+        EmptyOptimizationTextError,
+        ingest_manual_optimization_text,
+    )
+
+    db = _get_db()
+    effective_key = body.idempotency_key or idempotency_key
+    effective_reporter = (
+        (body.reported_by or "").strip()
+        or (_auth.subject if (_auth and _auth.subject) else None)
+        or (_auth.scope if _auth else None)
+        or "agency_admin"
+    )
+
+    try:
+        result = await asyncio.to_thread(
+            ingest_manual_optimization_text,
+            db,
+            body.text,
+            client_hint=body.client_hint,
+            reported_by=effective_reporter,
+            occurred_at=body.occurred_at,
+            idempotency_key=effective_key,
+            use_llm=body.use_llm,
+        )
+    except (ClientResolutionError, EmptyOptimizationTextError) as exc:
+        raise HTTPException(422, str(exc))
+    except Exception as exc:
+        logger.error("ingest_optimization_text: persistence failed: %s", exc)
+        raise HTTPException(503, "database error")
+
+    if result.deduplicated:
+        response.status_code = 200
+
+    return OptimizationIngestTextOut(
+        id=result.id,
+        client_id=result.client_id,
+        client_name=result.client_name,
+        channel=result.channel,
+        channel_label=result.channel_label,
+        change_type=ChangeType(result.change_type),
+        entity_type=result.entity_type,
+        entity_name=result.entity_name,
+        description=result.description,
+        reason=result.reason,
+        reported_by=result.reported_by,
+        occurred_at=result.occurred_at,
+        source=result.source,
+        parser_mode=result.parser_mode,
+        deduplicated=result.deduplicated,
+        summary_text=result.summary_text,
+    )
+
+
 @router.get(
     "/clients/{client_id}/media-changes/{change_id}",
     summary="Single media change log entry",
@@ -2221,11 +2291,13 @@ def system_notifications_config(
 
     bot_token = settings.TELEGRAM_BOT_TOKEN or ""
     chat_id   = settings.TELEGRAM_CHAT_ID or ""
+    opt_chat  = settings.TELEGRAM_OPTIMIZATIONS_CHAT_ID or ""
 
     return NotificationsConfigOut(
         railway_service=os.environ.get("RAILWAY_SERVICE_NAME") or os.environ.get("RAILWAY_SERVICE_ID"),
         telegram_bot_token=EnvVarStatus(present=bool(bot_token), length=len(bot_token)),
         telegram_chat_id=EnvVarStatus(present=bool(chat_id), length=len(chat_id)),
+        telegram_optimizations_chat_id=EnvVarStatus(present=bool(opt_chat), length=len(opt_chat)),
         checked_at=datetime.now(timezone.utc),
     )
 

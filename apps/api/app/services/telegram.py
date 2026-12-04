@@ -24,18 +24,24 @@ _TELEGRAM_ERROR_MAP = {
 }
 
 
-def send_message(text: str) -> tuple[bool, dict[str, Any]]:
+def send_message(
+    text: str,
+    *,
+    chat_id: str | int | None = None,
+    reply_to_message_id: int | None = None,
+    message_thread_id: int | None = None,
+) -> tuple[bool, dict[str, Any]]:
     """
-    Send a message to the agency ops Telegram channel.
+    Send a message to the agency ops Telegram channel (or an explicit chat/topic).
 
     Returns (success: bool, detail: dict).
     detail always contains 'reason' explaining the outcome.
     Never leaks tokens — only http_status, telegram error codes and descriptions.
     """
     bot_token = settings.TELEGRAM_BOT_TOKEN
-    chat_id   = settings.TELEGRAM_CHAT_ID
+    target_chat_id = str(chat_id).strip() if chat_id is not None and str(chat_id).strip() else settings.TELEGRAM_CHAT_ID
 
-    if not bot_token or not chat_id:
+    if not bot_token or not target_chat_id:
         detail = {
             "reason":      "no_credentials",
             "description": "TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID not set in env",
@@ -43,11 +49,21 @@ def send_message(text: str) -> tuple[bool, dict[str, Any]]:
         logger.warning("telegram: %s", detail["description"])
         return False, detail
 
+    payload: dict[str, Any] = {
+        "chat_id": target_chat_id,
+        "text": text,
+        "parse_mode": "HTML",
+    }
+    if reply_to_message_id is not None:
+        payload["reply_to_message_id"] = int(reply_to_message_id)
+    if message_thread_id is not None:
+        payload["message_thread_id"] = int(message_thread_id)
+
     url = f"{_API_BASE}/bot{bot_token}/sendMessage"
     try:
         resp = httpx.post(
             url,
-            json={"chat_id": chat_id, "text": text, "parse_mode": "HTML"},
+            json=payload,
             timeout=10.0,
         )
     except Exception as exc:
