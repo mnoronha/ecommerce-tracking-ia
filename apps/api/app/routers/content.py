@@ -608,21 +608,26 @@ def create_pauta(pixel_id: str, body: PautaPayload):
 
 # ── AI Cost Summary ───────────────────────────────────────────────────────────
 
+@router.get("/costs")
+def get_ai_costs(days: int = Query(30, ge=7, le=90)):
+    return _ai_cost_summary(days)
+
+
 @router.get("/{pixel_id}/costs")
-def get_ai_costs(pixel_id: str, days: int = Query(30, ge=7, le=90)):
-    client = _get_client(pixel_id)
-    sb   = get_supabase()
+def get_client_ai_costs(pixel_id: str, days: int = Query(30, ge=7, le=90)):
+    return _ai_cost_summary(days, client_id=_get_client(pixel_id)["id"])
+
+
+def _ai_cost_summary(days: int, *, client_id: str | None = None) -> dict:
     from datetime import date, timedelta
+
     since = (date.today() - timedelta(days=days)).isoformat()
-    rows  = (
-        sb.table("ai_usage_log")
-        .select("client_id,task,provider,model_id,tokens_input,tokens_output,cost_usd,created_at")
-        .eq("client_id", client["id"])
-        .gte("created_at", since)
-        .order("created_at", desc=True)
-        .limit(10000)
-        .execute()
-    ).data or []
+    query = (get_supabase().table("ai_usage_log")
+             .select("client_id,task,provider,model_id,tokens_input,tokens_output,cost_usd,created_at")
+             .gte("created_at", since))
+    if client_id:
+        query = query.eq("client_id", client_id)
+    rows = query.order("created_at", desc=True).limit(10000).execute().data or []
 
     total_cost = sum(r.get("cost_usd") or 0 for r in rows)
     by_task: dict[str, float] = {}
