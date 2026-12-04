@@ -75,4 +75,5 @@ As tabelas expostas devem ter RLS habilitado e nenhum grant a `anon` ou `PUBLIC`
 - Backend: `import app.main` OK e três asserções isoladas do parser de robots passaram.
 - Frontend: 21 testes passaram. `npm run build` compilou e concluiu a verificação TypeScript. O primeiro build no sandbox falhou ao iniciar um subprocesso do Turbopack.
 - Smoke local: 401 para pipeline, documentos, GA4 de IA, início OAuth e gestão de chaves sem sessão. 403 para aplicação de llms.txt. 404 para token de aprovação inválido.
-- Suite completa do backend: registrada no PR com o resultado da execução isolada.
+- Backend: a bateria inicial executou 1.795 testes, com 1.739 aprovados, 24 ignorados e 32 falhas. A falha de compatibilidade de `GET /content/costs` foi corrigida. A bateria de segurança passou com 53 testes após a correção. As demais 31 falhas foram reproduzidas em uma cópia de `origin/main`, com o guard de produção ativo.
+- Resultado final do pytest isolado: 1.740 aprovados, 24 ignorados e 31 falhas. Os 31 casos são os mesmos reproduzidos em origin/main.
