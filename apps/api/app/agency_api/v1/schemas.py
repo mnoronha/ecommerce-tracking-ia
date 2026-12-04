@@ -1236,31 +1236,141 @@ class MeetingRisk(_Base):
 
 class MeetingProcessCreate(_Base):
     """Human or AI-produced structured summary. Processor is caller's identity."""
-    summary:         Optional[str]                    = None
-    decisions:       list[MeetingDecision]            = Field(default_factory=list)
-    open_questions:  list[str]                        = Field(default_factory=list)
-    commitments:     list[MeetingCommitment]          = Field(default_factory=list)
-    follow_ups:      list[MeetingFollowUp]            = Field(default_factory=list)
-    risks:           list[MeetingRisk]                = Field(default_factory=list)
-    create_tasks:    bool                             = False  # if True: auto-create Tasks from commitments
-    processor:       str                              = "manual"
+    summary:               Optional[str]                    = None
+    client_summary:        Optional[str]                    = None
+    decisions:             list[MeetingDecision]            = Field(default_factory=list)
+    open_questions:        list[str]                        = Field(default_factory=list)
+    commitments:           list[MeetingCommitment]          = Field(default_factory=list)
+    follow_ups:            list[MeetingFollowUp]            = Field(default_factory=list)
+    risks:                 list[MeetingRisk]                = Field(default_factory=list)
+    internal_risks:        list[MeetingRisk]                = Field(default_factory=list)
+    internal_agency_notes: list[str]                        = Field(default_factory=list)
+    learnings:             list[dict]                       = Field(default_factory=list)
+    create_tasks:          bool                             = False  # if True: auto-create Tasks from commitments
+    processor:             str                              = "manual"
 
 
 class MeetingSummaryOut(_Base):
     id:                      str
     meeting_id:              str
     summary:                 Optional[str]   = None
+    client_summary:          Optional[str]   = None
     decisions:               list[dict]      = Field(default_factory=list)
     open_questions:          list[str]       = Field(default_factory=list)
     commitments:             list[dict]      = Field(default_factory=list)
     follow_ups:              list[dict]      = Field(default_factory=list)
     risks:                   list[dict]      = Field(default_factory=list)
+    internal_risks:          list[dict]      = Field(default_factory=list)
+    internal_agency_notes:   list[str]       = Field(default_factory=list)
     tasks_created:           list[dict]      = Field(default_factory=list)
+    minutes_status:          str             = "DRAFT"
+    approved_by:             Optional[str]   = None
+    approved_at:             Optional[datetime] = None
+    sent_at:                 Optional[datetime] = None
+    sent_to:                 list[dict]      = Field(default_factory=list)
     processor:               str
     processor_manual_status: str             = "AVAILABLE"
     processor_claude_status: str             = "UNKNOWN"
     replayed:                bool            = False
     created_at:              datetime
+
+
+class MeetingMinutesRecipientIn(_Base):
+    name:  Optional[str] = None
+    email: str = Field(..., min_length=3, max_length=254)
+
+
+class MeetingMinutesApproveSendIn(_Base):
+    """Human-gated approval and CLIENT_SAFE minutes email delivery request."""
+    approved_by:     Optional[str] = Field(default=None, max_length=160)
+    actor:           Optional[str] = Field(default=None, max_length=160)
+    test_mode:       bool = False
+    recipients:      Optional[list[MeetingMinutesRecipientIn]] = None
+    idempotency_key: Optional[str] = Field(default=None, max_length=180)
+
+
+class MeetingMinutesApproveSendOut(_Base):
+    schema_version:           Literal["1.1"] = SCHEMA_VERSION
+    meeting_id:               str
+    summary_id:               str
+    client_id:                str
+    minutes_status:           str
+    approved_by:              Optional[str] = None
+    approved_at:              Optional[str] = None
+    sent_at:                  Optional[str] = None
+    subject:                  str
+    recipients_count:         int = 0
+    sent_count:               int = 0
+    failed_count:             int = 0
+    replayed:                 bool = False
+    test_mode:                bool = False
+    deliveries:               list[dict] = Field(default_factory=list)
+    delivery_idempotency_key: Optional[str] = None
+
+
+class MeetingMinutesPreviewOut(_Base):
+    schema_version: Literal["1.1"] = SCHEMA_VERSION
+    meeting_id:     str
+    summary_id:     str
+    client_id:      str
+    client_name:    str
+    subject:        str
+    html:           str
+    client_safe:    dict
+    minutes_status: str = "DRAFT"
+    approved_by:    Optional[str] = None
+    approved_at:    Optional[str] = None
+    sent_at:        Optional[str] = None
+    active_recipients: list[dict] = Field(default_factory=list)
+
+
+class ClientLearningCreate(_Base):
+    title:           str = Field(..., min_length=3, max_length=160)
+    insight:         str = Field(..., min_length=3, max_length=1200)
+    category:        str = "geral"
+    source_type:     str = "manual"
+    source_id:       Optional[str] = None
+    evidence:        Optional[str] = Field(default=None, max_length=600)
+    actionable_rule: Optional[str] = Field(default=None, max_length=600)
+    confidence:      str = "MEDIUM"
+    created_by:      Optional[str] = None
+    actor:           Optional[str] = None
+
+
+class ClientLearningOut(_Base):
+    schema_version:  Literal["1.1"] = SCHEMA_VERSION
+    id:              str
+    client_id:       str
+    title:           str
+    insight:         str
+    category:        str
+    source_type:     str
+    source_id:       Optional[str] = None
+    evidence:        Optional[str] = None
+    actionable_rule: Optional[str] = None
+    confidence:      str = "MEDIUM"
+    status:          str = "ACTIVE"
+    created_by:      str
+    deduplicated:    bool = False
+    created_at:      datetime
+    updated_at:      Optional[datetime] = None
+
+
+class ObsidianExportFileOut(_Base):
+    path:       str
+    content:    str
+    sha256:     str
+    client_id:  str
+    kind:       str
+    updated_at: Optional[str] = None
+
+
+class ObsidianExportOut(_Base):
+    schema_version:   Literal["1.1"] = SCHEMA_VERSION
+    generated_at:     str
+    clients_exported: list[str] = Field(default_factory=list)
+    file_count:       int = 0
+    files:            list[ObsidianExportFileOut] = Field(default_factory=list)
 
 
 class MeetingOut(_Base):

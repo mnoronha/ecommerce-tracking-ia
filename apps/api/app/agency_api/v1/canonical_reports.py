@@ -222,7 +222,15 @@ def transition(report_id:str,version:int,body:Transition,auth:AuthContext=Depend
  s=service()
  try:
   scope(auth,s.get(report_id,version)['client_id'])
-  return s.transition(report_id,version,body.target,actor=auth.subject or body.actor,at=datetime.now(timezone.utc).isoformat(),expected_hash=body.artifact_hash)
+  updated=s.transition(report_id,version,body.target,actor=auth.subject or body.actor,at=datetime.now(timezone.utc).isoformat(),expected_hash=body.artifact_hash)
+  if body.target=='PUBLISHED':
+   try:
+    from ...database import get_supabase as _get_sb
+    from ...core.client_learnings import extract_learnings_from_report
+    extract_learnings_from_report(_get_sb(),updated['client_id'],updated,created_by=auth.subject or body.actor or 'report_closeout')
+   except Exception as _exc:
+    logger.debug('canonical_reports: post-publish learnings extraction skipped: %s',_exc)
+  return updated
  except ReportError as e:fail(e)
 
 @router.get('/{report_id}/deliveries',tags=['canonical-reports'])

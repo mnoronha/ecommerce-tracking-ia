@@ -11,6 +11,8 @@ import {
   QuickOptimizationButton,
   RecentOptimizationsCard,
 } from '@/components/optimizations/quick-optimization-modal'
+import { ClientLearningsCard } from '@/components/learnings/client-learnings-card'
+import { ClientMeetingsMinutesCard } from '@/components/meetings/meeting-minutes-actions'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -1067,7 +1069,7 @@ export function ActionCenterView({ clientId }: { clientId?: string }) {
             </section>
           )}
 
-          {/* ── Recent Manual Optimizations ───────────────────────────────── */}
+          {/* ── Client Minutes (CLIENT_SAFE), Optimizations & Learnings ──── */}
           {(() => {
             const clientsList = data?.clients ?? []
             const activeClientRef =
@@ -1076,11 +1078,21 @@ export function ActionCenterView({ clientId }: { clientId?: string }) {
             if (!activeClientRef) return null
             const activeClientObj = clientsList.find((c) => c.client_id === activeClientRef)
             return (
-              <RecentOptimizationsCard
-                clientId={activeClientRef}
-                clientName={activeClientObj?.name}
-                clients={clientsList.map((c) => ({ client_id: c.client_id, name: c.name }))}
-              />
+              <div className="space-y-4">
+                <ClientMeetingsMinutesCard
+                  clientId={activeClientRef}
+                  clientName={activeClientObj?.name}
+                />
+                <RecentOptimizationsCard
+                  clientId={activeClientRef}
+                  clientName={activeClientObj?.name}
+                  clients={clientsList.map((c) => ({ client_id: c.client_id, name: c.name }))}
+                />
+                <ClientLearningsCard
+                  clientId={activeClientRef}
+                  clientName={activeClientObj?.name}
+                />
+              </div>
             )
           })()}
         </div>
