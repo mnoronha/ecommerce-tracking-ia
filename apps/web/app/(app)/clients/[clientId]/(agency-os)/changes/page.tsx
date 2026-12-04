@@ -69,6 +69,7 @@ interface ChangeRow {
 
 const PLATFORM_LABEL: Record<string, string> = {
   meta: 'Meta Ads', google: 'Google Ads', ga4: 'GA4',
+  cro: 'Site & CRO', site: 'Site & CRO', geral: 'Geral', outro: 'Outro',
 }
 
 const IMPACT_BADGE: Record<string, string> = {
@@ -564,9 +565,11 @@ type Tab = 'resumo' | 'historico' | 'registrar'
 const CHANNEL_OPTIONS = [
   { value: 'meta',      label: 'Meta Ads' },
   { value: 'google',    label: 'Google Ads' },
+  { value: 'cro',       label: 'Site & CRO' },
+  { value: 'site',      label: 'Site' },
+  { value: 'geral',     label: 'Geral' },
   { value: 'pinterest', label: 'Pinterest' },
   { value: 'tracking',  label: 'Tracking' },
-  { value: 'site',      label: 'Site' },
   { value: 'outro',     label: 'Outro' },
 ]
 

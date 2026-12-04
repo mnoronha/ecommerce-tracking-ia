@@ -19,6 +19,10 @@ import { PeriodPicker } from '@/components/PeriodPicker'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ColHeader, SourceBadge } from '@/components/ui/metric-tooltip'
 import {
+  QuickOptimizationButton,
+  RecentOptimizationsCard,
+} from '@/components/optimizations/quick-optimization-modal'
+import {
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer, ReferenceLine, Line,
 } from 'recharts'
@@ -1798,6 +1802,13 @@ export default function DashboardPage() {
             ))}
           </select>
           <PeriodPicker period={period} from={from} to={to} onPreset={setPreset} onCustom={setCustom} />
+          {CLIENT_PIXEL_ID && (
+            <QuickOptimizationButton
+              clientId={CLIENT_PIXEL_ID}
+              clientName={clientName || CLIENT_PIXEL_ID}
+              variant="primary"
+            />
+          )}
           <button onClick={() => loadData()}
             className="flex items-center gap-2 text-xs text-slate-400 hover:text-white transition-colors">
             <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
@@ -2595,6 +2606,13 @@ export default function DashboardPage() {
             </div>
           )}
         </div>
+
+        {CLIENT_PIXEL_ID && (
+          <RecentOptimizationsCard
+            clientId={CLIENT_PIXEL_ID}
+            clientName={clientName || CLIENT_PIXEL_ID}
+          />
+        )}
 
         </>} {/* end overview tab */}
 

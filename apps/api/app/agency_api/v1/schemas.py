@@ -357,7 +357,7 @@ class ChangeOut(ChangeCreate):
 class ManualChangeCreate(_Base):
     """Simplified schema for human-registered changes (agency admin UI)."""
     occurred_at: datetime
-    channel: str                              # meta | google | tracking | site | outro
+    channel: str                              # meta | google | tracking | site | cro | geral | outro
     change_type: ChangeType
     entity_name: str
     entity_type: str = "CAMPAIGN"
@@ -370,6 +370,37 @@ class ManualChangeCreate(_Base):
     recommendation_id: Optional[str] = None
     task_id: Optional[str] = None
     linked_provider_change_id: Optional[str] = None  # associate with auto-detected change
+
+
+class OptimizationIngestTextIn(_Base):
+    """Natural-language manual optimization payload (API & Telegram ingestor)."""
+    text: str = Field(..., min_length=3, max_length=2000)
+    reported_by: Optional[str] = Field(default=None, max_length=160)
+    client_hint: Optional[str] = Field(default=None, max_length=120)
+    occurred_at: Optional[datetime] = None
+    idempotency_key: Optional[str] = Field(default=None, max_length=180)
+    use_llm: bool = True
+
+
+class OptimizationIngestTextOut(_Base):
+    """Structured confirmation summary returned after persisting to core_change_log."""
+    schema_version: Literal["1.1"] = SCHEMA_VERSION
+    id: str
+    client_id: str
+    client_name: str
+    channel: str
+    channel_label: str
+    change_type: ChangeType
+    entity_type: str
+    entity_name: str
+    description: str
+    reason: Optional[str] = None
+    reported_by: str
+    occurred_at: datetime
+    source: str = "MANUAL"
+    parser_mode: str = "deterministic"
+    deduplicated: bool = False
+    summary_text: str
 
 
 # ── 7. Alerts ─────────────────────────────────────────────────────────────────
@@ -868,6 +899,7 @@ class NotificationsConfigOut(_Base):
     railway_service: Optional[str] = None
     telegram_bot_token: EnvVarStatus
     telegram_chat_id: EnvVarStatus
+    telegram_optimizations_chat_id: Optional[EnvVarStatus] = None
     env_names_match_code: Literal["PASS"] = "PASS"
     checked_at: datetime
 

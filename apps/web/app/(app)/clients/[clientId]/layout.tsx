@@ -4,6 +4,7 @@ import Link from 'next/link'
 import { usePathname, useParams } from 'next/navigation'
 import { useClientConfig } from '@/lib/use-client-config'
 import { CriticalAlertsBar } from '@/components/alerts/critical-alerts-bar'
+import { QuickOptimizationButton } from '@/components/optimizations/quick-optimization-modal'
 import {
   LayoutDashboard, TrendingUp, FileText, Target, History, Calendar, Settings,
   ArrowLeft, BarChart2, Share2, Search, Lightbulb, BookOpen, Zap,
@@ -66,6 +67,13 @@ export default function ClientLayout({ children }: { children: React.ReactNode }
             <span className="text-sm font-bold text-white truncate" title={clientId}>
               {clientName}
             </span>
+          </div>
+          <div className="mt-3">
+            <QuickOptimizationButton
+              clientId={clientId}
+              clientName={clientName}
+              variant="sidebar"
+            />
           </div>
         </div>
 

@@ -144,11 +144,15 @@ class Settings(BaseSettings):
     DATAFORSEO_LOGIN:    str = ""  # API login (email)
     DATAFORSEO_PASSWORD: str = ""  # API password
 
-    # ── Telegram (agency ops channel) ─────────────────────────────────────────
-    # Single agency-level bot → one ops channel for all operational alerts.
+    # ── Telegram (agency ops channel & manual optimizations group) ────────────
+    # Single agency-level bot → ops channel + optional dedicated optimizations supergroup/topic.
     # Set in Railway. Find chat_id via @userinfobot or getUpdates.
-    TELEGRAM_BOT_TOKEN: str = ""
-    TELEGRAM_CHAT_ID:   str = ""
+    # TELEGRAM_OPTIMIZATIONS_CHAT_ID accepts "-1001234567890" or "-1001234567890:42" (supergroup:topic_id).
+    TELEGRAM_BOT_TOKEN:               str = ""
+    TELEGRAM_CHAT_ID:                 str = ""
+    TELEGRAM_OPTIMIZATIONS_CHAT_ID:   str = ""
+    TELEGRAM_OPTIMIZATIONS_THREAD_ID: str = ""
+    TELEGRAM_WEBHOOK_SECRET:          str = ""
 
     # ── Obsidian / Agency Knowledge (GitHub-backed vault) ─────────────────────
     # Optional: if set, promote_to_knowledge() writes the markdown to GitHub.
