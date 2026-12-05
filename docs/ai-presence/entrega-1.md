@@ -25,22 +25,196 @@ Para habilitar checks do Perfil da Empresa, o runner aceita `PRESENCE_GBP_<PILOT
 
 ## DataForSEO · teste da LK
 
-As duas variáveis estavam indisponíveis no ambiente efetivo de `railway run` para os serviços API e worker. A tentativa real encerrou antes de chamar o fornecedor. A presença de variáveis seladas no processo remoto não pôde ser verificada, pois o Railway não tem chave SSH registrada para esta sessão. Foram confirmados 15 templates ativos na vertical `sneakers`. O runner seleciona dez perguntas distintas da tabela `ai_presence_prompt_templates`, registra a cobrança informada pelo fornecedor por chamada e grava somente evidência resumida no JSON local.
+Coleta de 04/12/2026 pelo Railway com o serviço noro-agency-worker. Foram selecionadas dez perguntas distintas da vertical de sneakers. O runner conferiu saldo antes de cada superfície e usou um limite acumulado de US$ 0,80. A evidência detalhada está no arquivo local `lk-dataforseo-2026-12-04.local.json`.
 
-| Superfície | Chamadas executadas | Custo real | Projeção mensal |
-| --- | ---: | --- | --- |
-| ChatGPT · LLM Scraper | 0 | Sem cobrança nesta tentativa | Pendente |
-| Gemini · LLM Scraper | 0 | Sem cobrança nesta tentativa | Pendente |
-| Google AI Mode · SERP | 0 | Sem cobrança nesta tentativa | Pendente |
-| Claude · LLM Responses | 0 | Sem cobrança nesta tentativa | Pendente |
-| Perplexity · LLM Responses | 0 | Sem cobrança nesta tentativa | Pendente |
+| Superfície | Respostas úteis / 10 | Custo real confirmado | Projeção mensal |
+| --- | ---: | ---: | ---: |
+| ChatGPT · LLM Scraper | 10/10 | US$ 0,040000 | US$ 1,000000 |
+| Gemini · LLM Scraper | 9/10 | US$ 0,036000 | US$ 1,000000 |
+| Google AI Mode · SERP | 10/10 | US$ 0,040000 | US$ 1,000000 |
+| Claude · LLM Responses | 10/10 | US$ 0,186101 | US$ 4,652525 |
+| Perplexity · LLM Responses | 10/10 | US$ 0,060268 | US$ 1,506700 |
 
-A projeção usa o custo médio observado das chamadas válidas por superfície multiplicado por 250. O total soma as cinco projeções, com 1.250 chamadas por cliente por mês. A configuração inicial usa Brasil, consultas em português e saída de até 512 tokens nos endpoints de respostas. As camadas de demanda e resultado continuam em LLM Mentions, Search Console e GA4, conforme o PRD. A amostra paga solicitada cobre as cinco superfícies da camada de respostas.
+**Total confirmado** de US$ 0,362369 em 70 requisições, incluindo as rejeitadas sem cobrança. Estado final `PARTIAL`.
+
+**Projeção combinada de US$ 9,159225 por cliente/mês**. A conta usa 250 chamadas por superfície (50 perguntas × 5 execuções) e o custo médio das respostas úteis com cobrança conhecida.
+
+A diferença entre a queda do saldo e o custo confirmado, de US$ 0,004000, foi reservada no limite de gasto. Essa diferença não foi atribuída a uma chamada sem confirmação do fornecedor.
+
+Gemini e AI Mode receberam uma primeira tentativa com o código pt que foi rejeitada sem cobrança. Na retomada, foi usado pt-BR para as mesmas perguntas. Chamadas com cobrança incerta não foram repetidas. O traço representa valor indisponível.
+
+| Superfície | Saldo antes da superfície |
+| --- | ---: |
+| ChatGPT · LLM Scraper | US$ 1,000000 |
+| Gemini · LLM Scraper | US$ 0,960000 |
+| Google AI Mode · SERP | US$ 0,960000 |
+| Claude · LLM Responses | US$ 0,960000 |
+| Perplexity · LLM Responses | US$ 0,773899 |
+| Gemini · LLM Scraper | US$ 0,713631 |
+| Gemini · LLM Scraper | US$ 0,693631 |
+| Google AI Mode · SERP | US$ 0,673631 |
+
+| Pergunta | Superfície | Estado do fornecedor | Custo real |
+| ---: | --- | --- | ---: |
+| 1 | ChatGPT · LLM Scraper | 20000 | US$ 0,004000 |
+| 2 | ChatGPT · LLM Scraper | 20000 | US$ 0,004000 |
+| 3 | ChatGPT · LLM Scraper | 20000 | US$ 0,004000 |
+| 4 | ChatGPT · LLM Scraper | 20000 | US$ 0,004000 |
+| 5 | ChatGPT · LLM Scraper | 20000 | US$ 0,004000 |
+| 6 | ChatGPT · LLM Scraper | 20000 | US$ 0,004000 |
+| 7 | ChatGPT · LLM Scraper | 20000 | US$ 0,004000 |
+| 8 | ChatGPT · LLM Scraper | 20000 | US$ 0,004000 |
+| 9 | ChatGPT · LLM Scraper | 20000 | US$ 0,004000 |
+| 10 | ChatGPT · LLM Scraper | 20000 | US$ 0,004000 |
+| 1 | Gemini · LLM Scraper | 40501 | US$ 0,000000 |
+| 2 | Gemini · LLM Scraper | 40501 | US$ 0,000000 |
+| 3 | Gemini · LLM Scraper | 40501 | US$ 0,000000 |
+| 4 | Gemini · LLM Scraper | 40501 | US$ 0,000000 |
+| 5 | Gemini · LLM Scraper | 40501 | US$ 0,000000 |
+| 6 | Gemini · LLM Scraper | 40501 | US$ 0,000000 |
+| 7 | Gemini · LLM Scraper | 40501 | US$ 0,000000 |
+| 8 | Gemini · LLM Scraper | 40501 | US$ 0,000000 |
+| 9 | Gemini · LLM Scraper | 40501 | US$ 0,000000 |
+| 10 | Gemini · LLM Scraper | 40501 | US$ 0,000000 |
+| 1 | Google AI Mode · SERP | 40501 | US$ 0,000000 |
+| 2 | Google AI Mode · SERP | 40501 | US$ 0,000000 |
+| 3 | Google AI Mode · SERP | 40501 | US$ 0,000000 |
+| 4 | Google AI Mode · SERP | 40501 | US$ 0,000000 |
+| 5 | Google AI Mode · SERP | 40501 | US$ 0,000000 |
+| 6 | Google AI Mode · SERP | 40501 | US$ 0,000000 |
+| 7 | Google AI Mode · SERP | 40501 | US$ 0,000000 |
+| 8 | Google AI Mode · SERP | 40501 | US$ 0,000000 |
+| 9 | Google AI Mode · SERP | 40501 | US$ 0,000000 |
+| 10 | Google AI Mode · SERP | 40501 | US$ 0,000000 |
+| 1 | Claude · LLM Responses | 20000 | US$ 0,024413 |
+| 2 | Claude · LLM Responses | 20000 | US$ 0,003959 |
+| 3 | Claude · LLM Responses | 20000 | US$ 0,023723 |
+| 4 | Claude · LLM Responses | 20000 | US$ 0,025866 |
+| 5 | Claude · LLM Responses | 20000 | US$ 0,024578 |
+| 6 | Claude · LLM Responses | 20000 | US$ 0,025922 |
+| 7 | Claude · LLM Responses | 20000 | US$ 0,024499 |
+| 8 | Claude · LLM Responses | 20000 | US$ 0,003623 |
+| 9 | Claude · LLM Responses | 20000 | US$ 0,005092 |
+| 10 | Claude · LLM Responses | 20000 | US$ 0,024426 |
+| 1 | Perplexity · LLM Responses | 20000 | US$ 0,005946 |
+| 2 | Perplexity · LLM Responses | 20000 | US$ 0,005891 |
+| 3 | Perplexity · LLM Responses | 20000 | US$ 0,005892 |
+| 4 | Perplexity · LLM Responses | 20000 | US$ 0,006178 |
+| 5 | Perplexity · LLM Responses | 20000 | US$ 0,006101 |
+| 6 | Perplexity · LLM Responses | 20000 | US$ 0,006035 |
+| 7 | Perplexity · LLM Responses | 20000 | US$ 0,005957 |
+| 8 | Perplexity · LLM Responses | 20000 | US$ 0,005975 |
+| 9 | Perplexity · LLM Responses | 20000 | US$ 0,006151 |
+| 10 | Perplexity · LLM Responses | 20000 | US$ 0,006142 |
+| 1 | Gemini · LLM Scraper | 20000 | US$ 0,004000 |
+| 2 | Gemini · LLM Scraper | 20000 | US$ 0,004000 |
+| 3 | Gemini · LLM Scraper | 20000 | US$ 0,004000 |
+| 4 | Gemini · LLM Scraper | 20000 | US$ 0,004000 |
+| 5 | Gemini · LLM Scraper | Cobrança não confirmada | — |
+| 6 | Gemini · LLM Scraper | 20000 | US$ 0,004000 |
+| 7 | Gemini · LLM Scraper | 20000 | US$ 0,004000 |
+| 8 | Gemini · LLM Scraper | 20000 | US$ 0,004000 |
+| 9 | Gemini · LLM Scraper | 20000 | US$ 0,004000 |
+| 10 | Gemini · LLM Scraper | 20000 | US$ 0,004000 |
+| 1 | Google AI Mode · SERP | 20000 | US$ 0,004000 |
+| 2 | Google AI Mode · SERP | 20000 | US$ 0,004000 |
+| 3 | Google AI Mode · SERP | 20000 | US$ 0,004000 |
+| 4 | Google AI Mode · SERP | 20000 | US$ 0,004000 |
+| 5 | Google AI Mode · SERP | 20000 | US$ 0,004000 |
+| 6 | Google AI Mode · SERP | 20000 | US$ 0,004000 |
+| 7 | Google AI Mode · SERP | 20000 | US$ 0,004000 |
+| 8 | Google AI Mode · SERP | 20000 | US$ 0,004000 |
+| 9 | Google AI Mode · SERP | 20000 | US$ 0,004000 |
+| 10 | Google AI Mode · SERP | 20000 | US$ 0,004000 |
+
+A checagem usou o [endpoint oficial de saldo da conta](https://docs.dataforseo.com/v3/appendix/user_data/).
+
+O piloto de 04/12 usou Live nas cinco superfícies. Para executar uma nova rodada com a configuração descrita abaixo, use o diretório vinculado ao Railway e informe caminhos absolutos para o runner e para um arquivo de saída novo.
 
 ```powershell
-python scripts/presence_phase0/dataforseo_lk.py --lk-domain lksneakers.com.br --output "$env:TEMP/lk-dataforseo.json"
-python scripts/presence_phase0/audit.py --lk-geo "$env:TEMP/lk-dataforseo.json" --output "$env:TEMP/ai-presence-phase0"
+railway run --service noro-agency-worker --no-local python <runner-absoluto> --lk-domain lksneakers.com.br --monthly-round 1 --budget-usd 0.80 --output <arquivo-novo.local.json>
 ```
+
+## O que a amostra local mostra sobre a LK
+
+A análise usa apenas o JSON local de 04/12/2026. Cada pergunta foi contada uma vez por superfície, usando a resposta válida quando houve uma tentativa rejeitada antes. Das 50 combinações de pergunta e superfície, 49 tiveram evidência. A décima combinação do Gemini ficou sem resposta verificável.
+
+| Superfície | Respostas válidas / 10 | Aparição por nome ou domínio | Domínio detectado | Menção exclusiva por nome, mínimo demonstrável |
+| --- | ---: | ---: | ---: | ---: |
+| ChatGPT | 10/10 | 5 | 5 | 0 |
+| Gemini | 9/10 | 3 | 1 | 2 |
+| Google AI Mode | 10/10 | 5 | 5 | 0 |
+| Claude | 10/10 | 6 | 4 | 2 |
+| Perplexity | 10/10 | 5 | 5 | 0 |
+| **Total** | **49/50** | **24** | **20** | **4** |
+
+O indicador `appearance` agrega a expressão “LK Sneakers” ou o domínio. Por isso, o mínimo da última coluna corresponde às respostas com aparição e sem domínio detectado. A contagem exata de citações pelo nome é indeterminada nos casos com domínio. O indicador `domain_cited` identifica a ocorrência textual de `lksneakers.com.br` na evidência processada, incluindo possível texto ou metadado. O JSON não permite verificar se cada ocorrência era um link de fonte nem a posição do link ou da marca.
+
+- **Concorrentes e share of voice** ficam indeterminados porque os nomes e as listas de marcas não foram preservados. Os 24/49 medem aparição da LK entre as respostas válidas.
+- **Domínios e categorias de fonte** ficam indeterminados porque o arquivo não guarda URLs, domínios de terceiros nem posições. A amostra não identifica quais marketplaces, blogs ou lojas valeria priorizar.
+- **Preço, estoque e outras informações da LK** ficam indeterminados. O JSON não guarda as afirmações das respostas. Uma validação de precisão exigiria também evidência da loja no momento da consulta.
+
+### Três achados para o cliente
+
+1. **A LK apareceu em cerca de metade das respostas observadas.** Houve sinal da marca ou do domínio em 24 de 49 respostas válidas, nesta amostra de dez perguntas.
+2. **O site da LK apareceu menos no Gemini.** O domínio foi detectado em 1 de 9 respostas válidas do Gemini, enquanto ChatGPT, AI Mode e Perplexity tiveram 5 de 10 cada. São sinais de presença do domínio, com os links ainda por confirmar.
+3. **A próxima medição precisa guardar o contexto da aparição.** Esta amostra mostra onde houve sinal da LK. Para decidir em quais sites ganhar presença ou corrigir informações de produto, será preciso guardar as fontes, a posição e as afirmações das respostas.
+
+## Próximas coletas e projeção mensal
+
+ChatGPT e Gemini via LLM Scraper e Google AI Mode usam Standard com prioridade normal. Claude e Perplexity continuam em Live. Para um ciclo mensal, use `--monthly-round 1` na primeira rodada e `--monthly-round 2` a `5` nas demais. O runner inclui Claude só na rodada 1. A numeração é informada pelo operador em cada ciclo.
+
+| Superfície | Chamadas por mês com 50 perguntas | Custo unitário usado | Custo mensal |
+| --- | ---: | ---: | ---: |
+| ChatGPT · Standard | 250 | US$ 0,001200 | US$ 0,300000 |
+| Gemini · Standard | 250 | US$ 0,001200 | US$ 0,300000 |
+| Google AI Mode · Standard | 250 | US$ 0,001200 | US$ 0,300000 |
+| Claude · Live | 50 | US$ 0,0186101 | US$ 0,930505 |
+| Perplexity · Live | 250 | US$ 0,0060268 | US$ 1,506700 |
+| **Total** | **1.050** | | **US$ 3,337205** |
+
+A projeção de **US$ 3,34 por cliente/mês** combina o preço publicado por resultado Standard, com uma página por tarefa, e os custos médios Live observados no piloto para Claude e Perplexity. Tokens, uso de pesquisa e parâmetros adicionais podem mudar o total. [Preços do LLM Scraper](https://dataforseo.com/pricing/ai-optimization/llm-scraper) · [Preços do Google AI Mode](https://dataforseo.com/pricing/google-serp/google-ai-mode-serp-api)
+
+O runner registra a cobrança no envio, salva o ID da tarefa e faz uma consulta de resultado. Se houver tarefas na fila, execute o runner com `--fetch-pending` usando o mesmo arquivo e domínio. Essa operação consulta apenas IDs existentes. Opcionalmente, use `--wait-seconds 2700` para aguardar a fila. Arquivos `*.local.json` e seus temporários são ignorados pelo Git.
+
+## Rodada por intenção da LK · 05/12/2026
+
+Foram concluídas 40 respostas, com duas perguntas de marca, seis de categoria sem citar a LK e duas de comparação. ChatGPT, Gemini e Google AI Mode usaram a fila Standard com prioridade normal. Perplexity usou Live, conforme autorizado, e Claude ficou fora da rodada. O custo confirmado foi **US$ 0,096509** do teto de US$ 0,40. Cada superfície Standard custou US$ 0,012000 e Perplexity custou US$ 0,060509. O DataForSEO oferece Perplexity apenas em Live. [Documentação do Perplexity](https://docs.dataforseo.com/v3/ai_optimization/perplexity/llm_responses/overview/)
+
+O arquivo local `lk-dataforseo-2026-12-05.local.json` guarda a resposta estruturada completa retornada pelo fornecedor, com supressão de e-mails e telefones, a pergunta, sua intenção, superfície, modo, modelo quando divulgado, datas e o índice de links. O índice mantém o caminho do item, a ordem de links no Markdown e a posição ou o deslocamento informado pelo fornecedor quando disponível. A ordem na estrutura da resposta e a posição do fornecedor são medidas distintas.
+
+### Aparição e share of voice
+
+Uma aparição é uma menção da LK no texto da resposta ou um link do domínio da LK na resposta ou em sua lista de fontes. O share of voice é exploratório. Ele divide as respostas que citam a LK pelo total de menções de LK, lojas concorrentes e marketplaces do painel revisado, com no máximo uma menção por loja em cada resposta. Marcas fabricantes foram excluídas do painel para evitar contar o nome do produto como menção a uma loja. Menções em alertas e ressalvas entram no total. As perguntas de marca já citam a LK e devem ser interpretadas separadamente.
+
+| Intenção | Aparição da LK | Links para a LK | Share of voice da LK | Concorrentes mais citados, em número de respostas |
+| --- | ---: | ---: | ---: | --- |
+| Marca | 8/8 · 100% | 7/8 | 8/10 · 80,0% | StockX (2) |
+| Categoria | 18/24 · 75% | 17/24 | 18/129 · 14,0% | Artwalk (11), Juicy Sneakers (11), Droper (8), Palmtree 48 (8), Guadalupe Store (7), Mercado Livre (7) |
+| Comparação | 4/8 · 50% | 3/8 | 4/57 · 7,0% | Artwalk (6), Guadalupe Store (6), Droper (5), Maze (5), Authentic Feet (3), Pineapple Co. (3), Sunika (3) |
+
+Na categoria, a LK apareceu nas quatro superfícies para Mexico 66, Salomon XT-6 e Air Jordan 1 Low. A pergunta ampla sobre lojas de tênis importados teve menção em uma de quatro superfícies. Na comparação, houve menção em uma de quatro respostas sobre as melhores lojas online e em três de quatro na comparação por curadoria de raros e autenticidade.
+
+### Fontes com maior presença
+
+A frequência abaixo é o número de respostas com o mesmo domínio, após remover `www.` e contar cada domínio uma vez por resposta. Entram links no texto e citações estruturadas, com exclusão de listas de busca auxiliares, imagens hospedadas pelo provedor e links genéricos de navegação.
+
+| Intenção | Domínios mais usados como fonte |
+| --- | --- |
+| Marca | **lksneakers.com.br (7)**, loja própria. **reclameaqui.com.br (3)**, reputação. |
+| Categoria | **lksneakers.com.br (17)**, **artwalk.com.br (10)**, **juicysneakers.com.br (10)** e **palmtree48.com.br (9)**, lojas. **nike.com.br (7)** e **newbalance.com.br (5)**, fabricantes. **manualdohomemmoderno.com.br (3)**, editorial. **droper.app (2)**, marketplace de revenda. |
+| Comparação | **lksneakers.com.br (3)**, **sunika.com.br (3)** e **maze.com.br (3)**, lojas. **droper.app (3)**, marketplace de revenda. **artwalk.com.br (2)** e **thehypestore.com.br (2)**, lojas. |
+
+### Preço e estoque
+
+- **Preço compatível na amostra verificada.** O Perplexity estimou o Mexico 66 em cerca de R$ 2.499 na LK. A coleção pública lista várias versões nesse valor e variantes com outros preços. Não foi identificado erro de preço nesse exemplo. [Coleção Mexico 66 da LK](https://lksneakers.com.br/collections/onitsuka-tiger-mexico-66)
+- **Estoque generalizado indevidamente.** Uma resposta de comparação do AI Mode descreveu o estoque da LK como totalmente próprio e centralizado. A página pública do Mexico 66 Black and White informa que o item pode estar sujeito a encomenda. A resposta não sustenta uma promessa de pronta-entrega para todo o catálogo. A evidência pública não permite confirmar saldo histórico por SKU e tamanho. [Página do Mexico 66 Black and White](https://lksneakers.com.br/products/tenis-onitsuka-tiger-mexico-66-black-and-white-preto)
+
+### Três achados para o cliente
+
+1. A LK já aparece bem quando a pessoa procura modelos específicos. Ela foi citada nas quatro superfícies para Mexico 66, Salomon XT-6 e Air Jordan 1 Low, mas só uma vez quando a busca foi por lojas de tênis importados em geral.
+2. As respostas de comparação dão mais espaço a outras lojas. Artwalk e Guadalupe Store apareceram seis vezes cada, contra quatro da LK. Nessa intenção, Droper, Sunika e Maze foram usados como fonte tão frequentemente quanto o site da LK.
+3. Uma resposta tratou o estoque da LK como integralmente próprio. Deixar explícita a diferença entre pronta-entrega e encomenda por variante ajuda a evitar que o comprador espere um prazo que a loja não prometeu.
 
 ## BFF
 
