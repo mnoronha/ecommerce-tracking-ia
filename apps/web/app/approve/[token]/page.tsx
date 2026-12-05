@@ -7,7 +7,6 @@ import {
   MessageSquare, Clock, FileText,
 } from 'lucide-react'
 
-const API = process.env.NEXT_PUBLIC_API_URL || 'https://ecommerce-tracking-ia-production.up.railway.app'
 
 interface ApprovalData {
   status:          string
@@ -61,7 +60,7 @@ export default function ApprovalPage() {
   const [done, setDone]       = useState<'approved' | 'requested_changes' | null>(null)
 
   useEffect(() => {
-    fetch(`${API}/content/approve/${token}`)
+    fetch(`/api/content-approval/${token}`)
       .then(r => {
         if (!r.ok) throw new Error('Link inválido ou expirado')
         return r.json()
@@ -74,7 +73,7 @@ export default function ApprovalPage() {
   async function decide(decision: 'approved' | 'requested_changes') {
     setSub(true)
     try {
-      const r = await fetch(`${API}/content/approve/${token}`, {
+      const r = await fetch(`/api/content-approval/${token}`, {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
         body:    JSON.stringify({ decision, feedback: feedback.trim() || undefined }),

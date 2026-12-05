@@ -7,8 +7,6 @@ import {
   RefreshCw, Send, ChevronDown, ChevronUp, Copy, Shield, Sparkles,
 } from 'lucide-react'
 
-const API = process.env.NEXT_PUBLIC_API_URL || 'https://ecommerce-tracking-ia-production.up.railway.app'
-
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 interface PieceVersion {
@@ -101,7 +99,7 @@ export default function PieceEditorPage() {
   const [showFC, setShowFC]             = useState(true)
   const [copied, setCopied]             = useState(false)
 
-  const base = `${API}/content/${clientId}`
+  const base = `/api/client-proxy/content/${clientId}`
 
   const load = useCallback(async () => {
     try {

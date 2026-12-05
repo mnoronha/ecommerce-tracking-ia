@@ -14,7 +14,6 @@ import { useDatePeriod, periodToQuery } from '@/lib/use-date-range'
 import { PeriodPicker } from '@/components/PeriodPicker'
 import Link from 'next/link'
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || 'https://ecommerce-tracking-ia-production.up.railway.app'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -600,8 +599,8 @@ export default function GA4Page() {
     setError(null)
     try {
       const [res, srcRes] = await Promise.all([
-        fetch(`${API_URL}/ga4/${clientId}/report?${qs}`),
-        fetch(`${API_URL}/ga4/${clientId}/sources?${qs}&limit=20`).catch(() => null),
+        fetch(`/api/client-proxy/ga4/${clientId}/report?${qs}`),
+        fetch(`/api/client-proxy/ga4/${clientId}/sources?${qs}&limit=20`).catch(() => null),
       ])
       if (res.status === 403) { setError('disabled'); return }
       if (res.status === 400) { setError('no_property'); return }
@@ -629,7 +628,7 @@ export default function GA4Page() {
     setTabLoading(true)
     setTabError(null)
     try {
-      const res = await fetch(`${API_URL}${endpoints[tab]}`)
+      const res = await fetch(`/api/client-proxy${endpoints[tab]}`)
       if (!res.ok) { const b = await res.json().catch(() => ({})); setTabError(b.detail || `Erro ${res.status}`); return }
       setters[tab](await res.json())
     } catch { setTabError('Falha de rede') }

@@ -35,3 +35,7 @@ supabase/.temp/
 
 .vercel
 .env*.local
+
+# Local AI Presence collection evidence
+*.local.json
+*.local.json.tmp

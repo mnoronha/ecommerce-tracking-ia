@@ -7,8 +7,6 @@ import {
   Tag, Calendar, Users, Search, AlignLeft, Edit3, Save, Send, Globe,
 } from 'lucide-react'
 
-const API = process.env.NEXT_PUBLIC_API_URL || 'https://ecommerce-tracking-ia-production.up.railway.app'
-
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 interface Briefing {
@@ -104,7 +102,7 @@ export default function BriefingDetailPage() {
   const [sendingApproval, setSendingApproval] = useState(false)
   const [approvalSent, setApprovalSent] = useState(false)
 
-  const base = `${API}/content/${clientId}`
+  const base = `/api/client-proxy/content/${clientId}`
 
   const load = useCallback(async () => {
     try {

@@ -45,3 +45,17 @@ test('builds encoded upstream paths cleanly', () => {
     '/creatives/lk-sneakers',
   )
 })
+
+test('AI Presence proxy allows its explicit operations and denies external writes', () => {
+  const id = '550e8400-e29b-41d4-a716-446655440000'
+  assert.equal(isClientProxyAllowed('GET', 'technical', ['pipeline']), true)
+  assert.equal(isClientProxyAllowed('GET', 'search-console', ['overview']), true)
+  assert.equal(isClientProxyAllowed('POST', 'technical', ['schema', 'issues', id, 'generate']), true)
+  assert.equal(isClientProxyAllowed('PATCH', 'search-console', ['opportunities-db', id]), true)
+  assert.equal(isClientProxyAllowed('POST', 'technical', ['schema', 'issues', id, 'apply']), false)
+  assert.equal(isClientProxyAllowed('POST', 'technical', ['llms-txt', 'apply']), false)
+  assert.equal(isClientProxyAllowed('GET', 'content', ['pieces', id]), true)
+  assert.equal(isClientProxyAllowed('GET', 'content', ['prefix', 'pieces', id]), false)
+  assert.equal(isClientProxyAllowed('POST', 'content', ['documents', 'upload', 'extra']), false)
+  assert.equal(isClientProxyAllowed('GET', 'constructor', []), false)
+})

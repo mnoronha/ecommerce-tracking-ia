@@ -77,7 +77,7 @@ export default function ApiKeysPage() {
   function load() {
     if (!masterKey) return
     setLoading(true)
-    fetch(`${API}/api/v1/api-keys`, {
+    fetch(`/api/managed-api-keys`, {
       headers: { Authorization: `Bearer ${masterKey}` },
     })
       .then(r => r.json())
@@ -92,7 +92,7 @@ export default function ApiKeysPage() {
     if (!form.name || !masterKey) return
     setSaving(true)
     try {
-      const res = await fetch(`${API}/api/v1/api-keys`, {
+      const res = await fetch(`/api/managed-api-keys`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${masterKey}`,
@@ -119,7 +119,7 @@ export default function ApiKeysPage() {
 
   async function revokeKey(keyId: string) {
     if (!masterKey) return
-    await fetch(`${API}/api/v1/api-keys/${keyId}`, {
+    await fetch(`/api/managed-api-keys/${keyId}`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${masterKey}` },
     })
@@ -129,7 +129,7 @@ export default function ApiKeysPage() {
 
   async function rotateKey(keyId: string) {
     if (!masterKey) return
-    const res = await fetch(`${API}/api/v1/api-keys/${keyId}/rotate`, {
+    const res = await fetch(`/api/managed-api-keys/${keyId}/rotate`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${masterKey}` },
     })

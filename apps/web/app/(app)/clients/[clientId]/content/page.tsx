@@ -9,8 +9,6 @@ import {
   Eye, BarChart2, Edit3, Send, FileUp, Globe,
 } from 'lucide-react'
 
-const API = process.env.NEXT_PUBLIC_API_URL || 'https://ecommerce-tracking-ia-production.up.railway.app'
-
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 interface KnowledgeBase {
@@ -173,7 +171,7 @@ export default function ContentPage() {
   // Costs
   const [costs, setCosts] = useState<CostSummary | null>(null)
 
-  const base = `${API}/content/${clientId}`
+  const base = `/api/client-proxy/content/${clientId}`
 
   // ── Loaders ──────────────────────────────────────────────────────────────────
 
@@ -214,7 +212,7 @@ export default function ContentPage() {
   }, [base, pieceFilter])
 
   const loadCosts = useCallback(async () => {
-    const d = await fetch(`${API}/content/costs`).then(r => r.json()).catch(() => null)
+    const d = await fetch(`${base}/costs`).then(r => r.json()).catch(() => null)
     setCosts(d)
   }, [])
 

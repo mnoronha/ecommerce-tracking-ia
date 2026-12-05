@@ -4,8 +4,6 @@ import { useEffect, useState, useCallback } from 'react'
 import { useParams } from 'next/navigation'
 import { Wrench, Loader2, RefreshCw, ChevronRight, AlertTriangle, CheckCircle, Info } from 'lucide-react'
 
-const API = process.env.NEXT_PUBLIC_API_URL || 'https://ecommerce-tracking-ia-production.up.railway.app'
-
 interface OptItem {
   id: string
   type: string
@@ -57,7 +55,7 @@ export default function PendingOptimizationsPage() {
     setLoading(true)
     try {
       const qs = filter ? `?severity=${filter}` : ''
-      const r  = await fetch(`${API}/technical/${clientId}/pending${qs}`)
+      const r  = await fetch(`/api/client-proxy/technical/${clientId}/pending${qs}`)
       const d  = await r.json()
       setItems(d.items || [])
       setTotal(d.total || 0)
@@ -71,7 +69,7 @@ export default function PendingOptimizationsPage() {
     if (id.startsWith('schema_') || id.startsWith('merchant_')) return
     setApplying(id)
     try {
-      await fetch(`${API}/technical/${clientId}/optimizations/${id}`, {
+      await fetch(`/api/client-proxy/technical/${clientId}/optimizations/${id}`, {
         method:  'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body:    JSON.stringify({ status: 'applied' }),

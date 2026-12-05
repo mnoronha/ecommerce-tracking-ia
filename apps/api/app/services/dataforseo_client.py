@@ -42,10 +42,10 @@ class DataForSEOClient:
             "Content-Type":  "application/json",
         }
 
-    def _post(self, path: str, payload: list) -> dict:
+    def _post(self, path: str, payload: list, *, timeout: float = 90.0) -> dict:
         url = f"{_BASE_URL}{path}"
         try:
-            resp = httpx.post(url, json=payload, headers=self._auth_header(), timeout=90.0)
+            resp = httpx.post(url, json=payload, headers=self._auth_header(), timeout=timeout)
         except httpx.TimeoutException:
             raise DataForSEOError(f"Timeout calling DataForSEO {path}")
         except httpx.RequestError as exc:

@@ -287,12 +287,17 @@ class OppUpdate(BaseModel):
     tags=["search_console"],
 )
 def update_opportunity(pixel_id: str, opp_id: str, body: OppUpdate):
-    _get_sc_client(pixel_id)
+    client = _get_sc_client(pixel_id)
     sb     = get_supabase()
     update = {k: v for k, v in body.model_dump().items() if v is not None}
     if not update:
         raise HTTPException(status_code=400, detail="Nothing to update")
-    sb.table("search_console_opportunity_queries").update(update).eq("id", opp_id).execute()
+    if body.related_briefing_id:
+        brief = (sb.table("content_briefings").select("id").eq("id", body.related_briefing_id)
+                 .eq("client_id", client["id"]).limit(1).execute().data)
+        if not brief:
+            raise HTTPException(status_code=404, detail="Briefing not found")
+    sb.table("search_console_opportunity_queries").update(update).eq("id", opp_id).eq("client_id", client["id"]).execute()
     return {"ok": True}
 
 

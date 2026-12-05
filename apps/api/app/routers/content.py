@@ -246,12 +246,12 @@ async def upload_document(
 @router.get("/{pixel_id}/documents/{doc_id}/status")
 def document_status(pixel_id: str, doc_id: str):
     """Retorna status de processamento do documento (para polling de progresso)."""
-    _get_client(pixel_id)
+    client = _get_client(pixel_id)
     rows = (
         get_supabase()
         .table("rag_documents")
         .select("id,processing_status,processing_error,word_count,processed_at")
-        .eq("id", doc_id)
+        .eq("id", doc_id).eq("client_id", client["id"])
         .limit(1)
         .execute()
     ).data
@@ -262,18 +262,18 @@ def document_status(pixel_id: str, doc_id: str):
 
 @router.post("/{pixel_id}/documents/{doc_id}/index")
 def reindex_document(pixel_id: str, doc_id: str, bg: BackgroundTasks):
-    _get_client(pixel_id)
+    document_status(pixel_id, doc_id)
     bg.add_task(rag_indexer.index_document, doc_id)
     return {"ok": True, "message": "indexação iniciada em background"}
 
 
 @router.delete("/{pixel_id}/documents/{doc_id}")
 def deactivate_document(pixel_id: str, doc_id: str):
-    _get_client(pixel_id)
+    client = _get_client(pixel_id)
     get_supabase().table("rag_documents").update({
         "is_active":   False,
         "updated_at":  datetime.now(timezone.utc).isoformat(),
-    }).eq("id", doc_id).execute()
+    }).eq("id", doc_id).eq("client_id", client["id"]).execute()
     return {"ok": True}
 
 
@@ -321,6 +321,11 @@ class BriefingPayload(BaseModel):
 @router.post("/{pixel_id}/briefings")
 def create_briefing(pixel_id: str, body: BriefingPayload):
     c  = _get_client(pixel_id)
+    if body.pauta_id and not (
+        get_supabase().table("content_pautas").select("id").eq("id", body.pauta_id)
+        .eq("client_id", c["id"]).limit(1).execute().data
+    ):
+        raise HTTPException(404, "pauta not found")
     row = (
         get_supabase().table("content_briefings").insert({
             "client_id": c["id"],
@@ -332,8 +337,8 @@ def create_briefing(pixel_id: str, body: BriefingPayload):
 
 @router.get("/{pixel_id}/briefings/{briefing_id}")
 def get_briefing(pixel_id: str, briefing_id: str):
-    _get_client(pixel_id)
-    rows = get_supabase().table("content_briefings").select("*").eq("id", briefing_id).limit(1).execute().data
+    client = _get_client(pixel_id)
+    rows = get_supabase().table("content_briefings").select("*").eq("id", briefing_id).eq("client_id", client["id"]).limit(1).execute().data
     if not rows:
         raise HTTPException(404, "briefing not found")
     return rows[0]
@@ -341,15 +346,16 @@ def get_briefing(pixel_id: str, briefing_id: str):
 
 @router.patch("/{pixel_id}/briefings/{briefing_id}")
 def update_briefing(pixel_id: str, briefing_id: str, body: dict):
-    _get_client(pixel_id)
+    client = _get_client(pixel_id)
+    body = {key: value for key, value in body.items() if key in ['working_title', 'content_type', 'target_query', 'target_audience', 'required_length', 'tone_override', 'additional_instructions', 'priority', 'required_structure', 'due_date', 'status']}
     body["updated_at"] = datetime.now(timezone.utc).isoformat()
-    get_supabase().table("content_briefings").update(body).eq("id", briefing_id).execute()
+    get_supabase().table("content_briefings").update(body).eq("id", briefing_id).eq("client_id", client["id"]).execute()
     return {"ok": True}
 
 
 @router.post("/{pixel_id}/briefings/{briefing_id}/generate")
 def generate_from_briefing(pixel_id: str, briefing_id: str, bg: BackgroundTasks):
-    _get_client(pixel_id)
+    get_briefing(pixel_id, briefing_id)
     bg.add_task(content_generator.generate_piece, briefing_id)
     return {"ok": True, "message": "geração iniciada em background"}
 
@@ -382,9 +388,9 @@ def list_pieces(
 
 @router.get("/{pixel_id}/pieces/{piece_id}")
 def get_piece(pixel_id: str, piece_id: str):
-    _get_client(pixel_id)
+    client = _get_client(pixel_id)
     sb = get_supabase()
-    piece_rows = sb.table("content_pieces").select("*").eq("id", piece_id).limit(1).execute().data
+    piece_rows = sb.table("content_pieces").select("*").eq("id", piece_id).eq("client_id", client["id"]).limit(1).execute().data
     if not piece_rows:
         raise HTTPException(404, "piece not found")
     piece = piece_rows[0]
@@ -419,9 +425,9 @@ class HumanVersionPayload(BaseModel):
 
 @router.post("/{pixel_id}/pieces/{piece_id}/versions")
 def save_human_edit(pixel_id: str, piece_id: str, body: HumanVersionPayload):
-    _get_client(pixel_id)
+    client = _get_client(pixel_id)
     sb = get_supabase()
-    piece_rows = sb.table("content_pieces").select("client_id,current_version").eq("id", piece_id).limit(1).execute().data
+    piece_rows = sb.table("content_pieces").select("client_id,current_version").eq("id", piece_id).eq("client_id", client["id"]).limit(1).execute().data
     if not piece_rows:
         raise HTTPException(404, "piece not found")
     piece = piece_rows[0]
@@ -448,24 +454,25 @@ def save_human_edit(pixel_id: str, piece_id: str, body: HumanVersionPayload):
         "final_title":     title,
         "status":          "reviewed",
         "updated_at":      now,
-    }).eq("id", piece_id).execute()
+    }).eq("id", piece_id).eq("client_id", client["id"]).execute()
     return {"version_id": version_row["id"], "version_number": new_version}
 
 
 @router.patch("/{pixel_id}/pieces/{piece_id}")
 def update_piece(pixel_id: str, piece_id: str, body: dict):
-    _get_client(pixel_id)
+    client = _get_client(pixel_id)
+    body = {key: value for key, value in body.items() if key in ['status']}
     body["updated_at"] = datetime.now(timezone.utc).isoformat()
-    get_supabase().table("content_pieces").update(body).eq("id", piece_id).execute()
+    get_supabase().table("content_pieces").update(body).eq("id", piece_id).eq("client_id", client["id"]).execute()
     return {"ok": True}
 
 
 @router.post("/{pixel_id}/pieces/{piece_id}/regen")
 def regen_piece(pixel_id: str, piece_id: str, bg: BackgroundTasks):
     """Regenera uma peça existente a partir do mesmo briefing (nova versão IA)."""
-    _get_client(pixel_id)
+    client = _get_client(pixel_id)
     sb = get_supabase()
-    piece_rows = sb.table("content_pieces").select("briefing_id,client_id").eq("id", piece_id).limit(1).execute().data
+    piece_rows = sb.table("content_pieces").select("briefing_id,client_id").eq("id", piece_id).eq("client_id", client["id"]).limit(1).execute().data
     if not piece_rows or not piece_rows[0].get("briefing_id"):
         raise HTTPException(400, "peça sem briefing associado — não é possível regenerar")
     briefing_id = piece_rows[0]["briefing_id"]
@@ -476,12 +483,12 @@ def regen_piece(pixel_id: str, piece_id: str, bg: BackgroundTasks):
 @router.post("/{pixel_id}/pieces/{piece_id}/factcheck")
 def trigger_factcheck(pixel_id: str, piece_id: str, bg: BackgroundTasks):
     """Dispara fact-check da versão mais recente em background."""
-    _get_client(pixel_id)
+    client = _get_client(pixel_id)
     sb = get_supabase()
     rows = (
         sb.table("content_piece_versions")
         .select("id,client_id")
-        .eq("piece_id", piece_id)
+        .eq("piece_id", piece_id).eq("client_id", client["id"])
         .order("version_number", desc=True)
         .limit(1)
         .execute()
@@ -503,6 +510,10 @@ class SendApprovalPayload(BaseModel):
 @router.post("/{pixel_id}/pieces/{piece_id}/send-for-approval")
 def send_for_approval(pixel_id: str, piece_id: str, body: SendApprovalPayload):
     c      = _get_client(pixel_id)
+    piece = (get_supabase().table("content_pieces").select("id").eq("id", piece_id)
+             .eq("client_id", c["id"]).limit(1).execute().data)
+    if not piece:
+        raise HTTPException(404, "piece not found")
     result = content_approval.send_for_approval(
         piece_id=piece_id,
         client_id=c["id"],
@@ -551,12 +562,12 @@ def list_approvals(
 
 @router.get("/{pixel_id}/pieces/{piece_id}/factcheck")
 def get_factcheck(pixel_id: str, piece_id: str):
-    _get_client(pixel_id)
+    client = _get_client(pixel_id)
     rows = (
         get_supabase()
         .table("content_factchecks")
         .select("*")
-        .eq("piece_id", piece_id)
+        .eq("piece_id", piece_id).eq("client_id", client["id"])
         .order("created_at", desc=True)
         .limit(1)
         .execute()
@@ -599,17 +610,24 @@ def create_pauta(pixel_id: str, body: PautaPayload):
 
 @router.get("/costs")
 def get_ai_costs(days: int = Query(30, ge=7, le=90)):
-    sb   = get_supabase()
+    return _ai_cost_summary(days)
+
+
+@router.get("/{pixel_id}/costs")
+def get_client_ai_costs(pixel_id: str, days: int = Query(30, ge=7, le=90)):
+    return _ai_cost_summary(days, client_id=_get_client(pixel_id)["id"])
+
+
+def _ai_cost_summary(days: int, *, client_id: str | None = None) -> dict:
     from datetime import date, timedelta
+
     since = (date.today() - timedelta(days=days)).isoformat()
-    rows  = (
-        sb.table("ai_usage_log")
-        .select("client_id,task,provider,model_id,tokens_input,tokens_output,cost_usd,created_at")
-        .gte("created_at", since)
-        .order("created_at", desc=True)
-        .limit(10000)
-        .execute()
-    ).data or []
+    query = (get_supabase().table("ai_usage_log")
+             .select("client_id,task,provider,model_id,tokens_input,tokens_output,cost_usd,created_at")
+             .gte("created_at", since))
+    if client_id:
+        query = query.eq("client_id", client_id)
+    rows = query.order("created_at", desc=True).limit(10000).execute().data or []
 
     total_cost = sum(r.get("cost_usd") or 0 for r in rows)
     by_task: dict[str, float] = {}

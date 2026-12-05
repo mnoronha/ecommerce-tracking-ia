@@ -7,6 +7,7 @@ const SCOPE = [
   'https://www.googleapis.com/auth/adwords',
   'https://www.googleapis.com/auth/analytics.readonly',
   'https://www.googleapis.com/auth/content',
+  'https://www.googleapis.com/auth/webmasters.readonly',
 ].join(' ')
 
 export async function GET(req: NextRequest) {
