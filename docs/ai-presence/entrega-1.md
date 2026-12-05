@@ -218,7 +218,7 @@ A frequência abaixo é o número de respostas com o mesmo domínio, após remov
 
 ## BFF
 
-Pipeline, páginas técnicas, Search Console, GA4 da agência, operações e conteúdo usam rotas relativas na Platform. O proxy exige sessão de agência para os domínios internos, valida o pixel no tenant e usa lista fechada de método e caminho. As escritas por ID existentes nos domínios expostos passam por filtros de cliente no Core. A página de aprovação encaminha o token de capacidade ao Core. O gerenciador de chaves exige sessão de owner/admin e a autenticação de chave que o Core já exigia. As duas operações `apply` de Shopify ficam fora da lista do proxy. A UI legada de AI Visibility e outras telas que ainda usam `API_URL` têm rotas próprias e continuam pendentes.
+Pipeline, páginas técnicas, Search Console, GA4 da agência, operações e conteúdo usam rotas relativas na Platform. O proxy exige sessão de agência para os domínios internos, valida o pixel no tenant e usa lista fechada de método e caminho. As escritas por ID existentes nos domínios expostos passam por filtros de cliente no Core. A página de aprovação encaminha o token de capacidade ao Core. O gerenciador de chaves exige sessão de owner/admin e a autenticação de chave que o Core já exigia. As duas operações `apply` de Shopify ficam fora da lista do proxy. O painel legado de AI Visibility, suas configurações e a importação de CSV foram retirados do roteamento e da navegação da Platform. O cartão de prompts continua exibindo o estado vindo do BFF. Outros módulos com chamadas diretas foram identificados no inventário e seguem com rotas próprias.
 
 ## OAuth e Search Console
 

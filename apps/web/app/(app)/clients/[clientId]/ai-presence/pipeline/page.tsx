@@ -96,7 +96,6 @@ export default function PipelinePage() {
       detail: data.prompts.count > 0
         ? `${data.prompts.count} prompts · ${data.prompts.imports} imports`
         : 'Nenhum prompt configurado',
-      href:   `/clients/${clientId}/ai-visibility`,
     },
     {
       icon:   ShieldCheck,
