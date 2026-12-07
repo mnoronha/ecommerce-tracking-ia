@@ -1,8 +1,8 @@
 """
 Google Merchant Center service.
 
-Coleta diária via Content API for Shopping v2.1. Stores products,
-approval statuses, issues, price benchmarks, best sellers, and performance.
+Coleta diária via Merchant API v1. Stores products, approval statuses,
+issues, price benchmarks, and performance.
 Calcula feed_health_score e gera alertas pós-coleta.
 
 Scope OAuth: https://www.googleapis.com/auth/content
@@ -12,9 +12,13 @@ Credenciais: GOOGLE_ADS_OAUTH_CLIENT_ID/SECRET compartilhados (Railway env)
 
 from __future__ import annotations
 
+from hashlib import sha256
 import logging
+import re
+from collections import defaultdict
 import time
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Optional
 
 import httpx
@@ -26,7 +30,7 @@ from ..services import crypto
 logger = logging.getLogger(__name__)
 
 _TOKEN_URL = "https://oauth2.googleapis.com/token"
-_MC_API    = "https://shoppingcontent.googleapis.com/content/v2.1"
+_MC_API    = "https://merchantapi.googleapis.com"
 _PAGE_SIZE = 250
 
 # Access token cache (mesmo padrão do google_ads.py)
@@ -38,7 +42,7 @@ _token_cache: dict = {}
 def _get_access_token(refresh_token: str) -> Optional[str]:
     """Retorna access token válido, refrescando se necessário."""
     now       = time.time()
-    cache_key = refresh_token[:16]
+    cache_key = sha256(refresh_token.encode()).digest()
     cached    = _token_cache.get(cache_key, {})
     if cached.get("token") and cached.get("expires_at", 0) > now + 60:
         return cached["token"]
@@ -61,9 +65,9 @@ def _get_access_token(refresh_token: str) -> Optional[str]:
                 "expires_at": now + data.get("expires_in", 3600),
             }
             return _token_cache[cache_key]["token"]
-        logger.warning("merchant_center token refresh HTTP %s: %s", resp.status_code, resp.text[:200])
+        logger.warning("merchant_center token refresh HTTP %s", resp.status_code)
     except Exception as exc:
-        logger.error("merchant_center _get_access_token: %s", exc)
+        logger.error("merchant_center _get_access_token: %s", type(exc).__name__)
     return None
 
 
@@ -71,297 +75,242 @@ def _headers(access_token: str) -> dict:
     return {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
 
 
-# ── Collect products ──────────────────────────────────────────────────────────
+# ── Merchant API v1 collection ───────────────────────────────────────────────
 
 _BATCH_SIZE = 500
+_DESTINATIONS = {
+    "SHOPPING_ADS": "shopping",
+    "DISPLAY_ADS": "displayads",
+    "FREE_LISTINGS": "surfacesacrossgoogle",
+    "FREE_LOCAL_LISTINGS": "localsurfacesacrossgoogle",
+    "LOCAL_INVENTORY_ADS": "localinventoryads",
+}
+_PERFORMANCE_DESTINATIONS = {"ADS": "shopping_ads", "ORGANIC": "free_listings"}
+_STORE_CHANNELS = {"ONLINE_STORE": "online", "LOCAL_STORES": "local"}
+
+
+class MerchantRequestError(Exception):
+    def __init__(self, operation: str, status: int | None = None):
+        self.status = status
+        super().__init__(f"{operation}: " + (f"HTTP {status}" if status else "invalid or unavailable response"))
+
+
+def _account_path(merchant_id: str) -> str:
+    if not re.fullmatch(r"[0-9]+", merchant_id):
+        raise ValueError("invalid Merchant Center account ID")
+    return f"accounts/{merchant_id}"
+
+
+def _request(method: str, path: str, access_token: str, operation: str, **kwargs) -> dict:
+    try:
+        response = httpx.request(method, f"{_MC_API}/{path}", headers=_headers(access_token), timeout=30, **kwargs)
+        response.raise_for_status()
+        payload = response.json()
+    except httpx.HTTPStatusError as exc:
+        raise MerchantRequestError(operation, exc.response.status_code) from None
+    except (httpx.RequestError, ValueError):
+        raise MerchantRequestError(operation) from None
+    if not isinstance(payload, dict):
+        raise MerchantRequestError(operation)
+    return payload
+
+
+def _pages(method: str, path: str, token: str, operation: str, field: str, **filters):
+    page_token = None
+    seen = set()
+    while True:
+        payload = {"pageSize": _PAGE_SIZE, **filters}
+        if page_token:
+            payload["pageToken"] = page_token
+        kwargs = {"params" if method == "GET" else "json": payload}
+        page = _request(method, path, token, operation, **kwargs)
+        yield from page.get(field, [])
+        page_token = page.get("nextPageToken")
+        if not page_token:
+            return
+        if page_token in seen:
+            raise MerchantRequestError(operation)
+        seen.add(page_token)
 
 
 def _batch_upsert(sb, table: str, rows: list[dict], on_conflict: str) -> int:
-    """Upsert em lotes de _BATCH_SIZE para evitar timeout."""
-    saved = 0
-    for i in range(0, len(rows), _BATCH_SIZE):
-        chunk = rows[i : i + _BATCH_SIZE]
-        try:
-            sb.table(table).upsert(chunk, on_conflict=on_conflict).execute()
-            saved += len(chunk)
-        except Exception as exc:
-            logger.warning("merchant_center batch_upsert %s chunk %d: %s", table, i, exc)
-    return saved
+    for start in range(0, len(rows), _BATCH_SIZE):
+        sb.table(table).upsert(rows[start:start + _BATCH_SIZE], on_conflict=on_conflict).execute()
+    return len(rows)
 
 
-def collect_products(client_id: str, merchant_id: str, access_token: str, snapshot_date: date) -> int:
-    """Lista todos os produtos do feed e salva snapshot diário."""
-    sb        = get_supabase()
-    url       = f"{_MC_API}/{merchant_id}/products"
-    page_token = None
-    rows: list[dict] = []
-
-    while True:
-        params: dict = {"maxResults": _PAGE_SIZE}
-        if page_token:
-            params["pageToken"] = page_token
-
-        try:
-            resp = httpx.get(url, headers=_headers(access_token), params=params, timeout=20.0)
-            if resp.status_code == 401:
-                raise PermissionError("merchant_center 401 — refresh token may be invalid or scope missing")
-            if resp.status_code == 403:
-                body = resp.text[:300]
-                raise PermissionError(f"merchant_center 403 — token lacks 'content' scope or no access to account {merchant_id}: {body}")
-            resp.raise_for_status()
-            data = resp.json()
-        except PermissionError:
-            raise
-        except Exception as exc:
-            logger.error("merchant_center collect_products: %s", exc)
-            break
-
-        for item in data.get("resources", []):
-            price_info = item.get("price") or {}
-            sale_info  = item.get("salePrice") or {}
-            rows.append({
-                "client_id":              client_id,
-                "snapshot_date":          snapshot_date.isoformat(),
-                "product_id":             item.get("id", ""),
-                "offer_id":               item.get("offerId"),
-                "channel":                item.get("channel", "online"),
-                "language":               item.get("contentLanguage", "pt-BR"),
-                "feed_label":             item.get("feedLabel"),
-                "title":                  item.get("title"),
-                "description":            (item.get("description") or "")[:500] or None,
-                "link":                   item.get("link"),
-                "image_link":             item.get("imageLink"),
-                "brand":                  item.get("brand"),
-                "gtin":                   item.get("gtin"),
-                "mpn":                    item.get("mpn"),
-                "product_type":           item.get("productType"),
-                "google_product_category": item.get("googleProductCategory"),
-                "price":                  float(price_info.get("value", 0)) if price_info.get("value") else None,
-                "sale_price":             float(sale_info.get("value", 0)) if sale_info.get("value") else None,
-                "currency":               price_info.get("currency"),
-                "availability":           item.get("availability"),
-                "custom_label_0":         item.get("customLabel0"),
-                "custom_label_1":         item.get("customLabel1"),
-                "custom_label_2":         item.get("customLabel2"),
-                "custom_label_3":         item.get("customLabel3"),
-                "custom_label_4":         item.get("customLabel4"),
-                "shipping_country":       "BR",
-                "raw_data":               None,
-            })
-
-        page_token = data.get("nextPageToken")
-        if not page_token:
-            break
-        time.sleep(0.5)
-
-    saved = _batch_upsert(sb, "merchant_products", rows, "client_id,product_id,snapshot_date")
-    logger.info("merchant_center: %d products saved for %s", saved, client_id)
-    return saved
+def _price(value: dict | None) -> float | None:
+    micros = (value or {}).get("amountMicros")
+    return None if micros is None else float(Decimal(micros) / 1_000_000)
 
 
-# ── Collect statuses + issues ─────────────────────────────────────────────────
-
-def collect_product_statuses(client_id: str, merchant_id: str, access_token: str, snapshot_date: date) -> tuple[int, int]:
-    """Coleta status de aprovação e issues por produto."""
-    sb         = get_supabase()
-    url        = f"{_MC_API}/{merchant_id}/productstatuses"
-    page_token = None
-    status_rows: list[dict] = []
-    issue_rows:  list[dict] = []
-    iso = snapshot_date.isoformat()
-
-    while True:
-        params: dict = {"maxResults": _PAGE_SIZE}
-        if page_token:
-            params["pageToken"] = page_token
-        try:
-            resp = httpx.get(url, headers=_headers(access_token), params=params, timeout=20.0)
-            if resp.status_code in (401, 403):
-                raise PermissionError(f"merchant_center {resp.status_code} productstatuses: {resp.text[:200]}")
-            resp.raise_for_status()
-            data = resp.json()
-        except PermissionError:
-            raise
-        except Exception as exc:
-            logger.error("merchant_center collect_statuses: %s", exc)
-            break
-
-        for item in data.get("resources", []):
-            product_id = item.get("productId", "")
-
-            for dest in item.get("destinationStatuses", []):
-                dest_name = dest.get("destination", "").lower().replace(" ", "_")
-                status_rows.append({
-                    "client_id":             client_id,
-                    "product_id":            product_id,
-                    "snapshot_date":         iso,
-                    "destination":           dest_name,
-                    "approval_status":       dest.get("status"),
-                    "approved_countries":    dest.get("approvedCountries"),
-                    "disapproved_countries": dest.get("disapprovedCountries"),
-                    "pending_countries":     dest.get("pendingCountries"),
-                    "servability":           dest.get("servability"),
-                })
-
-            for issue in item.get("itemLevelIssues", []):
-                dest_name = (issue.get("destination") or "").lower().replace(" ", "_")
-                issue_rows.append({
-                    "client_id":          client_id,
-                    "product_id":         product_id,
-                    "snapshot_date":      iso,
-                    "code":               issue.get("code", "unknown"),
-                    "severity":           issue.get("resolution") and "warning" or (issue.get("servability") == "disapproved" and "error" or "warning"),
-                    "description":        issue.get("description"),
-                    "attribute_name":     issue.get("attributeName"),
-                    "destination":        dest_name,
-                    "documentation_url":  issue.get("documentation"),
-                    "affected_countries": issue.get("applicableCountries"),
-                    "resolution":         issue.get("resolution"),
-                    "is_resolved":        False,
-                })
-
-        page_token = data.get("nextPageToken")
-        if not page_token:
-            break
-        time.sleep(0.5)
-
-    saved_status = _batch_upsert(sb, "merchant_product_statuses", status_rows, "client_id,product_id,destination,snapshot_date")
-    saved_issues = _batch_upsert(sb, "merchant_product_issues",   issue_rows,  "client_id,product_id,code,destination,snapshot_date")
-    logger.info("merchant_center: %d statuses, %d issues for %s", saved_status, saved_issues, client_id)
-    return saved_status, saved_issues
+def _product_key(channel: str, language: str, feed_label: str, offer_id: str) -> str:
+    if not all((channel, language, feed_label, offer_id)):
+        raise ValueError("Merchant product is missing its identity")
+    return f"{channel}:{language}:{feed_label}:{offer_id}"
 
 
-# ── Collect performance via Reports API ───────────────────────────────────────
+def _catalog_payload(client_id: str, snapshot_date: date, items):
+    products, statuses, issues = {}, {}, {}
+    for item in items:
+        channel = "local" if item.get("legacyLocal") else "online"
+        language, feed_label, offer_id = (item.get(k) for k in ("contentLanguage", "feedLabel", "offerId"))
+        product_id = _product_key(channel, language, feed_label, offer_id)
+        base = {"client_id": client_id, "snapshot_date": snapshot_date.isoformat(), "product_id": product_id}
+        attrs = item.get("productAttributes") or {}
+        price = attrs.get("price") or {}
+        gtins = attrs.get("gtins") or []
+        availability = attrs.get("availability")
+        products[product_id] = {
+            **base, "offer_id": offer_id, "channel": channel, "language": language, "feed_label": feed_label,
+            "title": attrs.get("title"), "description": (attrs.get("description") or "")[:500] or None,
+            "link": attrs.get("link"), "image_link": attrs.get("imageLink"), "brand": attrs.get("brand"),
+            "gtin": gtins[0] if gtins else None, "mpn": attrs.get("mpn"),
+            "product_type": (attrs.get("productTypes") or [None])[0],
+            "google_product_category": attrs.get("googleProductCategory"),
+            "price": _price(price), "sale_price": _price(attrs.get("salePrice")),
+            "currency": price.get("currencyCode"),
+            "availability": availability.lower() if availability and availability != "AVAILABILITY_UNSPECIFIED" else None,
+            **{f"custom_label_{i}": attrs.get(f"customLabel{i}") for i in range(5)},
+            "shipping_country": "BR",
+            "raw_data": {key: attrs[key] for key in ("color", "size", "material") if attrs.get(key)} or None,
+        }
+        product_status = item.get("productStatus") or {}
+        for dest in product_status.get("destinationStatuses", []):
+            context = dest.get("reportingContext") or ""
+            destination = _DESTINATIONS.get(context, context.lower())
+            approved, pending, disapproved = (dest.get(k) for k in (
+                "approvedCountries", "pendingCountries", "disapprovedCountries"))
+            by_country = (("disapproved", disapproved), ("pending", pending), ("approved", approved))
+            approval = next((state for state, countries in by_country if countries and "BR" in countries), None)
+            if not approval:
+                approval = next((state for state, countries in by_country if countries), "undeclared")
+            statuses[(product_id, destination)] = {
+                **base, "destination": destination, "approval_status": approval,
+                "approved_countries": approved, "pending_countries": pending, "disapproved_countries": disapproved,
+                "servability": {"approved": "eligible", "disapproved": "not_eligible"}.get(approval),
+            }
 
-def collect_performance(client_id: str, merchant_id: str, access_token: str, report_date: date) -> int:
-    """Coleta performance de produtos (impressões, cliques, conversões)."""
-    sb  = get_supabase()
-    url = f"{_MC_API}/{merchant_id}/reports/search"
+        for issue in product_status.get("itemLevelIssues", []):
+            context = issue.get("reportingContext") or ""
+            destination = _DESTINATIONS.get(context, context.lower())
+            code = issue.get("code") or "unknown"
+            severity = {"DISAPPROVED": "error", "DEMOTED": "warning", "NOT_IMPACTED": "warning"}.get(
+                issue.get("severity"), "info")
+            key = (product_id, code, destination)
+            row = {
+                **base, "code": code, "destination": destination, "severity": severity,
+                "description": issue.get("description"), "attribute_name": issue.get("attribute"),
+                "documentation_url": issue.get("documentation"), "affected_countries": issue.get("applicableCountries"),
+                "resolution": issue.get("resolution"), "is_resolved": False,
+            }
+            if key in issues:
+                previous = issues[key]
+                row["affected_countries"] = sorted(
+                    set(previous["affected_countries"] or []) | set(row["affected_countries"] or [])
+                ) or None
+                if previous["severity"] == "error" or previous["severity"] == "warning" and severity == "info":
+                    row["severity"] = previous["severity"]
+            issues[key] = row
 
-    query = f"""
-        SELECT
-            segments.date,
-            segments.offer_id,
-            segments.program,
-            metrics.impressions,
-            metrics.clicks,
-            metrics.ctr,
-            metrics.conversions,
-            metrics.conversion_value_micros
-        FROM product_performance_view
-        WHERE segments.date = '{report_date.isoformat()}'
-        AND metrics.impressions > 0
-    """
-    try:
-        resp = httpx.post(url, headers=_headers(access_token), json={"query": query}, timeout=30.0)
-        resp.raise_for_status()
-        results = resp.json().get("results", [])
-    except Exception as exc:
-        logger.warning("merchant_center collect_performance: %s", exc)
-        return 0
+    return list(products.values()), list(statuses.values()), list(issues.values())
 
-    saved = 0
-    for r in results:
-        seg     = r.get("segments", {})
-        metrics = r.get("metrics", {})
-        program = seg.get("program", "").lower()
-        dest    = "free_listings" if "free" in program else "shopping_ads"
-        offer_id = seg.get("offerId", "")
-        if not offer_id:
+
+def _performance_payload(client_id: str, report_date: date, results, products: list[dict], currency: str | None):
+    ids = defaultdict(set)
+    for product in products:
+        ids[product["channel"], product["offer_id"]].add(product["product_id"])
+    rows, incomplete_keys, skipped = {}, set(), 0
+    for result in results:
+        item = result["productPerformanceView"]
+        destination = _PERFORMANCE_DESTINATIONS.get(item.get("marketingMethod"))
+        if not destination:
             continue
-        # Reconstruct product_id from offer_id
-        product_id = f"online:pt-BR:BR:{offer_id}"
-        try:
-            sb.table("merchant_product_performance").upsert({
-                "client_id":       client_id,
-                "product_id":      product_id,
-                "date":            report_date.isoformat(),
-                "destination":     dest,
-                "impressions":     int(metrics.get("impressions") or 0),
-                "clicks":          int(metrics.get("clicks") or 0),
-                "ctr":             float(metrics.get("ctr") or 0),
-                "click_share":     float(metrics.get("clickShare") or 0) if metrics.get("clickShare") else None,
-                "conversions":     float(metrics.get("conversions") or 0),
-                "conversion_value": float(metrics.get("conversionValueMicros") or 0) / 1_000_000,
-            }, on_conflict="client_id,product_id,destination,date").execute()
-            saved += 1
-        except Exception as exc:
-            logger.warning("merchant_center performance upsert: %s", exc)
-
-    logger.info("merchant_center: %d performance rows for %s on %s", saved, client_id, report_date)
-    return saved
-
-
-# ── Collect price benchmarks ──────────────────────────────────────────────────
-
-def collect_price_benchmarks(client_id: str, merchant_id: str, access_token: str, report_date: date) -> int:
-    """Coleta price competitiveness report."""
-    sb  = get_supabase()
-    url = f"{_MC_API}/{merchant_id}/reports/search"
-
-    query = f"""
-        SELECT
-            price_competitiveness_product_view.offer_id,
-            price_competitiveness_product_view.price_micros,
-            price_competitiveness_product_view.price_currency_code,
-            price_competitiveness_product_view.benchmark_price_micros,
-            price_competitiveness_product_view.country_code,
-            price_competitiveness_product_view.report_date
-        FROM price_competitiveness_product_view
-        WHERE price_competitiveness_product_view.report_date = '{report_date.isoformat()}'
-        AND price_competitiveness_product_view.country_code = 'BR'
-    """
-    try:
-        resp = httpx.post(url, headers=_headers(access_token), json={"query": query}, timeout=30.0)
-        resp.raise_for_status()
-        results = resp.json().get("results", [])
-    except Exception as exc:
-        logger.warning("merchant_center collect_price_benchmarks: %s", exc)
-        return 0
-
-    saved = 0
-    for r in results:
-        row = r.get("priceCompetitivenessProductView", {})
-        offer_id        = row.get("offerId", "")
-        price_micros    = row.get("priceMicros")
-        benchmark_micros = row.get("benchmarkPriceMicros")
-        if not (offer_id and price_micros):
+        channel = _STORE_CHANNELS.get(item.get("storeType"))
+        candidates = ids.get((channel, item.get("offerId")), set())
+        if len(candidates) != 1:
+            skipped += 1
             continue
+        product_id = next(iter(candidates))
+        value = item.get("conversionValue") or {}
+        conversion_value = _price(value)
+        key = (product_id, destination)
+        required = ("impressions", "clicks", "conversions")
+        report_currency = value.get("currencyCode")
+        currency_matches = bool(currency and report_currency == currency)
+        organic_zero = destination == "free_listings" and conversion_value == 0 and not report_currency
+        if (any(item.get(field) is None for field in required)
+                or conversion_value is None or not (currency_matches or organic_zero)):
+            # The legacy table requires these fields and carries no currency.
+            # Omit incomplete groups instead of publishing partial totals or fake zeros.
+            incomplete_keys.add(key)
+            skipped += 1
+            continue
+        row = rows.setdefault(key, {
+            "client_id": client_id, "product_id": product_id, "date": report_date.isoformat(),
+            "destination": destination, "impressions": 0, "clicks": 0, "ctr": None, "click_share": None,
+            "conversions": 0, "conversion_value": 0,
+        })
+        row["impressions"] += int(item["impressions"])
+        row["clicks"] += int(item["clicks"])
+        row["conversions"] += float(item["conversions"])
+        row["conversion_value"] += conversion_value
+    for key in incomplete_keys:
+        rows.pop(key, None)
+    reported = [row for row in rows.values() if row["impressions"] > 0]
+    for row in reported:
+        row["ctr"] = row["clicks"] / row["impressions"]
+    return reported, skipped
 
-        product_price    = float(price_micros) / 1_000_000
-        benchmark_price  = float(benchmark_micros) / 1_000_000 if benchmark_micros else None
-        diff_pct = None
-        status   = None
-        if benchmark_price and benchmark_price > 0:
-            diff_pct = round((product_price - benchmark_price) / benchmark_price * 100, 2)
-            if diff_pct > 10:
-                status = "above_market"
-            elif diff_pct < -10:
-                status = "below_market"
-            else:
-                status = "competitive"
 
-        product_id = f"online:pt-BR:BR:{offer_id}"
-        try:
-            sb.table("merchant_price_benchmarks").upsert({
-                "client_id":           client_id,
-                "product_id":          product_id,
-                "snapshot_date":       report_date.isoformat(),
-                "product_price":       product_price,
-                "benchmark_price":     benchmark_price,
-                "price_difference_pct": diff_pct,
-                "competitive_status":  status,
-                "country":             row.get("countryCode", "BR"),
-            }, on_conflict="client_id,product_id,country,snapshot_date").execute()
-            saved += 1
-        except Exception as exc:
-            logger.warning("merchant_center price_benchmarks upsert: %s", exc)
+def _benchmark_payload(client_id: str, report_date: date, results):
+    rows = []
+    for result in results:
+        item = result["priceCompetitivenessProductView"]
+        # Reports can return an explicit legacy channel or the current three-part REST ID.
+        identity = item["id"]
+        channel = "online"
+        if identity.startswith(("online~", "local~")):
+            channel, identity = identity.split("~", 1)
+        language, label, offer_id = identity.split("~", 2)
+        product_id = _product_key(channel, language, label, offer_id)
+        price, benchmark = item.get("price") or {}, item.get("benchmarkPrice") or {}
+        current = _price(price)
+        if current is None:
+            continue
+        market = _price(benchmark) if price.get("currencyCode") == benchmark.get("currencyCode") else None
+        diff = round((current - market) / market * 100, 2) if market and market > 0 else None
+        status = None
+        if diff is not None:
+            status = "above_market" if diff > 10 else "below_market" if diff < -10 else "competitive"
+        rows.append({
+            "client_id": client_id, "product_id": product_id, "snapshot_date": report_date.isoformat(),
+            "product_price": current, "benchmark_price": market, "price_difference_pct": diff,
+            "competitive_status": status, "country": item["reportCountryCode"],
+        })
+    return rows
 
-    logger.info("merchant_center: %d price benchmarks for %s", saved, client_id)
-    return saved
+
+def register_developer(merchant_id: str, access_token: str, developer_email: str) -> None:
+    """Explicit, one-time operator action. Never called by the collector."""
+    path = f"accounts/v1/{_account_path(merchant_id)}/developerRegistration:registerGcp"
+    _request("POST", path, access_token, "registerGcp", json={"developerEmail": developer_email})
 
 
 # ── Feed health snapshot ──────────────────────────────────────────────────────
+
+def _snapshot_rows(sb, table: str, fields: str, filters: dict):
+    offset = 0
+    while True:
+        query = sb.table(table).select(fields).order("id")
+        for key, value in filters.items():
+            query = query.eq(key, value)
+        page = query.range(offset, offset + _BATCH_SIZE - 1).execute().data or []
+        if not page:
+            return
+        yield from page
+        offset += len(page)
+
 
 def calculate_feed_health_snapshot(client_id: str, snapshot_date: date) -> int:
     """Agrega dados do dia e calcula Feed Health Score (0-100)."""
@@ -385,33 +334,14 @@ def calculate_feed_health_snapshot(client_id: str, snapshot_date: date) -> int:
     total        = _count("merchant_products", base)
     out_of_stock = _count_in("merchant_products", base, "availability", ["out_of_stock", "preorder"])
 
-    # Distinct product_ids por status — busca apenas os distintos usando limit alto
-    def _distinct_prods_by_status(status: str) -> int:
-        rows = (
-            sb.table("merchant_product_statuses")
-            .select("product_id")
-            .eq("client_id", client_id)
-            .eq("snapshot_date", iso)
-            .eq("approval_status", status)
-            .limit(100_000)
-            .execute()
-        ).data or []
-        return len({r["product_id"] for r in rows})
-
-    approved    = _distinct_prods_by_status("approved")
-    disapproved = _distinct_prods_by_status("disapproved")
-    pending     = _distinct_prods_by_status("pending")
-
-    # Issues — só precisamos de product_id + code + severity (volume menor)
-    issues = (
-        sb.table("merchant_product_issues")
-        .select("product_id,code,severity")
-        .eq("client_id", client_id)
-        .eq("snapshot_date", iso)
-        .eq("is_resolved", False)
-        .limit(100_000)
-        .execute()
-    ).data or []
+    status_rows = _snapshot_rows(sb, "merchant_product_statuses", "product_id,approval_status", base)
+    by_status = defaultdict(set)
+    for row in status_rows:
+        by_status[row["approval_status"]].add(row["product_id"])
+    approved, disapproved, pending = (len(by_status[key]) for key in ("approved", "disapproved", "pending"))
+    issues = list(_snapshot_rows(
+        sb, "merchant_product_issues", "product_id,code,severity", {**base, "is_resolved": False},
+    ))
 
     errors         = [i for i in issues if i.get("severity") == "error"]
     warnings       = [i for i in issues if i.get("severity") == "warning"]
@@ -425,15 +355,7 @@ def calculate_feed_health_snapshot(client_id: str, snapshot_date: date) -> int:
     top_codes = sorted(code_counts.items(), key=lambda x: -x[1])[:5]
     top_codes_json = [{"code": c, "count": n} for c, n in top_codes]
 
-    # Price benchmarks — volume pequeno, limite explícito por precaução
-    benchmarks = (
-        sb.table("merchant_price_benchmarks")
-        .select("competitive_status")
-        .eq("client_id", client_id)
-        .eq("snapshot_date", iso)
-        .limit(100_000)
-        .execute()
-    ).data or []
+    benchmarks = list(_snapshot_rows(sb, "merchant_price_benchmarks", "competitive_status", base))
 
     above_market = sum(1 for b in benchmarks if b.get("competitive_status") == "above_market")
     below_market = sum(1 for b in benchmarks if b.get("competitive_status") == "below_market")
@@ -459,27 +381,24 @@ def calculate_feed_health_snapshot(client_id: str, snapshot_date: date) -> int:
 
     score = min(100, max(0, score))
 
-    try:
-        sb.table("merchant_feed_health_snapshots").upsert({
-            "client_id":                 client_id,
-            "snapshot_date":             iso,
-            "total_products":            total,
-            "approved_products":         approved,
-            "pending_products":          pending,
-            "disapproved_products":      disapproved,
-            "out_of_stock_products":     out_of_stock,
-            "products_with_warnings":    prods_w_warns,
-            "products_with_errors":      prods_w_errors,
-            "total_warnings":            len(warnings),
-            "total_errors":              len(errors),
-            "unique_issue_codes":        len(code_counts),
-            "top_issue_codes":           top_codes_json,
-            "products_above_market_price": above_market,
-            "products_below_market_price": below_market,
-            "feed_health_score":         score,
-        }, on_conflict="client_id,snapshot_date").execute()
-    except Exception as exc:
-        logger.error("merchant_center feed_health upsert: %s", exc)
+    sb.table("merchant_feed_health_snapshots").upsert({
+        "client_id":                 client_id,
+        "snapshot_date":             iso,
+        "total_products":            total,
+        "approved_products":         approved,
+        "pending_products":          pending,
+        "disapproved_products":      disapproved,
+        "out_of_stock_products":     out_of_stock,
+        "products_with_warnings":    prods_w_warns,
+        "products_with_errors":      prods_w_errors,
+        "total_warnings":            len(warnings),
+        "total_errors":              len(errors),
+        "unique_issue_codes":        len(code_counts),
+        "top_issue_codes":           top_codes_json,
+        "products_above_market_price": above_market,
+        "products_below_market_price": below_market,
+        "feed_health_score":         score,
+    }, on_conflict="client_id,snapshot_date").execute()
 
     logger.info("merchant_center: feed health score=%d for %s on %s", score, client_id, iso)
     return score
@@ -491,24 +410,16 @@ def detect_resolved_issues(client_id: str, snapshot_date: date) -> None:
     today_iso    = snapshot_date.isoformat()
     previous_iso = (snapshot_date - timedelta(days=1)).isoformat()
 
-    yesterday = (
-        sb.table("merchant_product_issues")
-        .select("id,product_id,code,destination")
-        .eq("client_id", client_id)
-        .eq("snapshot_date", previous_iso)
-        .eq("is_resolved", False)
-        .execute()
-    ).data or []
-
+    yesterday = list(_snapshot_rows(
+        sb, "merchant_product_issues", "id,product_id,code,destination",
+        {"client_id": client_id, "snapshot_date": previous_iso, "is_resolved": False},
+    ))
     today_keys = {
         (r["product_id"], r["code"], r.get("destination") or "")
-        for r in (
-            sb.table("merchant_product_issues")
-            .select("product_id,code,destination")
-            .eq("client_id", client_id)
-            .eq("snapshot_date", today_iso)
-            .execute()
-        ).data or []
+        for r in _snapshot_rows(
+            sb, "merchant_product_issues", "product_id,code,destination",
+            {"client_id": client_id, "snapshot_date": today_iso},
+        )
     }
 
     resolved_now = datetime.now(timezone.utc).isoformat()
@@ -521,7 +432,7 @@ def detect_resolved_issues(client_id: str, snapshot_date: date) -> None:
                     "resolved_at": resolved_now,
                 }).eq("id", row["id"]).execute()
             except Exception as exc:
-                logger.debug("merchant_center resolve issue %s: %s", row["id"], exc)
+                logger.warning("merchant_center resolve issue failed: %s", type(exc).__name__)
 
 
 # ── Full daily sync ───────────────────────────────────────────────────────────
@@ -531,7 +442,7 @@ def sync_client(client_id: str) -> dict:
     sb = get_supabase()
     row = (
         sb.table("clients")
-        .select("id,pixel_id,name,merchant_center_id,merchant_center_refresh_token")
+        .select("id,pixel_id,merchant_center_id,merchant_center_refresh_token,currency")
         .eq("id", client_id)
         .limit(1)
         .execute()
@@ -560,10 +471,38 @@ def sync_client(client_id: str) -> dict:
     yesterday = date.today() - timedelta(days=1)
 
     try:
-        products       = collect_products(client_id, merchant_id, access_token, yesterday)
-        statuses, issues = collect_product_statuses(client_id, merchant_id, access_token, yesterday)
-        performance    = collect_performance(client_id, merchant_id, access_token, yesterday)
-        benchmarks     = collect_price_benchmarks(client_id, merchant_id, access_token, yesterday)
+        account = _account_path(merchant_id)
+        products_rows, status_rows, issue_rows = _catalog_payload(
+            client_id, yesterday,
+            _pages("GET", f"products/v1/{account}/products", access_token, "list products", "products"),
+        )
+        reports_path = f"reports/v1/{account}/reports:search"
+        performance_query = f"""
+            SELECT offer_id, store_type, marketing_method, impressions, clicks, conversions, conversion_value
+            FROM product_performance_view
+            WHERE date = '{yesterday.isoformat()}'
+        """
+        performance_rows, incomplete_performance = _performance_payload(
+            client_id, yesterday,
+            _pages("POST", reports_path, access_token, "product performance", "results", query=performance_query),
+            products_rows, c.get("currency"),
+        )
+        benchmark_query = """
+            SELECT id, price, benchmark_price, report_country_code
+            FROM price_competitiveness_product_view
+            WHERE report_country_code = 'BR'
+        """
+        benchmark_rows = _benchmark_payload(
+            client_id, yesterday,
+            _pages("POST", reports_path, access_token, "price competitiveness", "results", query=benchmark_query),
+        )
+
+        # Complete upstream pagination and adaptation before changing any snapshot table.
+        products = _batch_upsert(sb, "merchant_products", products_rows, "client_id,product_id,snapshot_date")
+        statuses = _batch_upsert(sb, "merchant_product_statuses", status_rows, "client_id,product_id,destination,snapshot_date")
+        issues = _batch_upsert(sb, "merchant_product_issues", issue_rows, "client_id,product_id,code,destination,snapshot_date")
+        performance = _batch_upsert(sb, "merchant_product_performance", performance_rows, "client_id,product_id,destination,date")
+        benchmarks = _batch_upsert(sb, "merchant_price_benchmarks", benchmark_rows, "client_id,product_id,country,snapshot_date")
         detect_resolved_issues(client_id, yesterday)
         score          = calculate_feed_health_snapshot(client_id, yesterday)
 
@@ -571,12 +510,17 @@ def sync_client(client_id: str) -> dict:
             "merchant_center_last_sync_at": datetime.now(timezone.utc).isoformat(),
         }).eq("id", client_id).execute()
 
-    except PermissionError as exc:
-        logger.error("merchant_center: 401 for %s — %s", pixel, exc)
-        return {"error": "unauthorized", "detail": str(exc)}
+    except MerchantRequestError as exc:
+        logger.warning("merchant_center: sync failed for %s: %s", pixel, exc)
+        if exc.status in (401, 403):
+            return {"error": "unauthorized", "detail": str(exc)}
+        return {"error": "merchant_api_failed", "detail": str(exc)}
     except Exception as exc:
-        logger.error("merchant_center: sync failed for %s: %s", pixel, exc)
-        return {"error": str(exc)}
+        logger.error("merchant_center: sync failed for %s: %s", pixel, type(exc).__name__)
+        return {"error": "merchant_sync_failed"}
+
+    if incomplete_performance:
+        logger.warning("merchant_center: %d incompatible performance rows for %s", incomplete_performance, pixel)
 
     return {
         "client_id": client_id,
@@ -585,6 +529,7 @@ def sync_client(client_id: str) -> dict:
         "statuses":  statuses,
         "issues":    issues,
         "performance": performance,
+        "performance_rows_skipped": incomplete_performance,
         "benchmarks": benchmarks,
         "feed_health_score": score,
     }
