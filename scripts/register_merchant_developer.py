@@ -12,13 +12,30 @@ from app.database import get_supabase
 from app.services import crypto, merchant_center
 
 
+def verify_admin(account: str, access_token: str) -> bool:
+    identity = merchant_center._request(
+        "GET", f"accounts/v1/{account}/users/me", access_token, "verify direct ADMIN",
+    )
+    verified = (
+        "ADMIN" in identity.get("accessRights", [])
+        and identity.get("state") == "VERIFIED"
+        and identity.get("name", "").startswith(f"{account}/users/")
+    )
+    print("Verified direct ADMIN access." if verified else "Direct ADMIN access was not verified.")
+    return verified
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--client", required=True, help="Client slug used only to load the OAuth credential")
     parser.add_argument("--merchant-account-id", required=True, help="Agency's primary Merchant Center account ID")
     parser.add_argument("--execute", action="store_true", help="Register after verifying direct ADMIN access")
     parser.add_argument("--project-number", help="Expected Google Cloud project number for verification")
+    parser.add_argument("--skip-admin-check", action="store_true",
+                        help="Bootstrap only, after independently verifying direct ADMIN in Merchant Center")
     args = parser.parse_args()
+    if args.skip_admin_check and not args.execute:
+        parser.error("--skip-admin-check requires --execute")
     if args.execute and not re.fullmatch(r"[0-9]+", args.project_number or ""):
         parser.error("--execute requires a numeric --project-number")
 
@@ -41,15 +58,10 @@ def main() -> int:
         if not access_token:
             print("Google did not issue an access token.", file=sys.stderr)
             return 1
-        identity = merchant_center._request(
-            "GET", f"accounts/v1/{account}/users/me", access_token, "verify direct ADMIN",
-        )
-        if ("ADMIN" not in identity.get("accessRights", [])
-                or identity.get("state") != "VERIFIED"
-                or not identity.get("name", "").startswith(f"{account}/users/")):
-            print("Direct ADMIN access was not verified.", file=sys.stderr)
+        if args.skip_admin_check:
+            print("Using operator-confirmed ADMIN access for bootstrap.")
+        elif not verify_admin(account, access_token):
             return 1
-        print("Verified direct ADMIN access.")
         if not args.execute:
             return 0
 
@@ -65,6 +77,9 @@ def main() -> int:
         if args.project_number not in {str(number) for number in registration.get("gcpIds", [])}:
             print("Project number not verified. Check the registration before retrying.", file=sys.stderr)
             return 1
+        print("Expected project number verified.")
+        if args.skip_admin_check and not verify_admin(account, access_token):
+            return 1
     except merchant_center.MerchantRequestError as exc:
         print(str(exc), file=sys.stderr)
         return 1
@@ -74,7 +89,6 @@ def main() -> int:
         print(f"Registration failed ({type(exc).__name__}).", file=sys.stderr)
         return 1
 
-    print("Expected project number verified.")
     return 0
 
 

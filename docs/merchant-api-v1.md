@@ -27,7 +27,11 @@ python scripts/register_merchant_developer.py --client lk-sneakers --merchant-ac
 
 Com o acesso confirmado, execute uma vez com `--execute --project-number 492262372066`. Informe o e-mail Google de contato da agência no prompt oculto. O script consulta `getDeveloperRegistration` para verificar o número em `gcpIds`. Se a confirmação falhar após o Google aceitar o POST, aguarde até cinco minutos e consulte o vínculo novamente antes de considerar outro registro. [Verificação do vínculo](https://developers.google.com/merchant/api/guides/accounts/manage-transition-gcp-projects)
 
-O Google pode bloquear a consulta de identidade com HTTP 401 enquanto o projeto estiver sem registro. Nesse caso, o script interrompe a operação. Para confirmar o papel antes do primeiro registro, use a interface do Merchant Center com a mesma identidade Google, ou uma credencial dessa identidade emitida por um projeto já registrado. Faça o POST final com credenciais do projeto que se deseja registrar. [FAQ oficial](https://developers.google.com/merchant/api/guides/quickstart/faq)
+O Google pode bloquear a consulta de identidade com HTTP 401 enquanto o projeto estiver sem registro. Para o primeiro registro, confirme na interface do Merchant Center que a mesma identidade Google é administradora direta e verificada da conta principal da NoroLabs. Depois use a exceção explícita abaixo. O script envia um único POST, confirma o projeto com `getDeveloperRegistration` e só depois consulta `users/me`. Se o POST for aceito, consulte o vínculo novamente em caso de atraso e evite outro POST. [FAQ oficial](https://developers.google.com/merchant/api/guides/quickstart/faq)
+
+~~~powershell
+python scripts/register_merchant_developer.py --client lk-sneakers --merchant-account-id 5828372839 --execute --project-number 492262372066 --skip-admin-check
+~~~
 
 Após o registro, o projeto pode consultar as contas dos clientes conforme o acesso da identidade OAuth em cada conta. Para relatórios, a identidade precisa de `PERFORMANCE_REPORTING` ou `ADMIN`. [Acesso aos relatórios](https://developers.google.com/merchant/api/guides/reports/get-started)
 
