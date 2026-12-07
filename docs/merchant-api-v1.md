@@ -32,3 +32,11 @@ A parada local registrada em 01/08/2026 antecede o sunset oficial em 18/08. O te
 ## Product Studio
 
 Próximo passo separado. O endpoint de sugestões da Merchant API está em `productstudio/v1alpha`. Antes de integrar ao AI Presence, validar elegibilidade, limites e a gravação como sugestão para revisão humana, sem alterar o feed automaticamente. [Endpoint de sugestões](https://developers.google.com/merchant/api/reference/rpc/google.shopping.merchant.productstudio.v1alpha/TextSuggestionsService/GenerateProductTextSuggestions)
+
+## Agregação e retenção proposta
+
+O cálculo do snapshot lê status e problemas em intervalos de IDs de produto, usando os índices existentes de cliente e produto. Cada intervalo é paginado de forma independente. O agregado preserva as contagens por produto distinto e só é publicado depois que todas as leituras terminam. Um produto pode ter destinos aprovados e reprovados no mesmo dia.
+
+Proposta: manter **30 dias de detalhe** em `merchant_product_statuses` e `merchant_product_issues`. Com o volume observado na LK, a janela equivale a aproximadamente 2,9 milhões de linhas por cliente. Após esse prazo, manter os agregados diários, incluindo contagens por aprovação, severidade e destino online/local. Preservar também a frequência por código se o histórico precisar explicar a evolução de um problema. O snapshot atual guarda os cinco códigos mais comuns. A granularidade adicional exige uma entrega separada antes da retenção.
+
+O expurgo deve rodar em lotes pequenos por cliente e data, com um único worker e registro do progresso. Só expurgar datas cujo agregado foi validado. Fazer uma simulação com contagens, conferir o plano de consulta, validar backup e fazer o primeiro lote com supervisão. Manter uma exceção explícita para investigações que precisem do detalhe. Nenhum expurgo ou migration é executado por esta mudança.
