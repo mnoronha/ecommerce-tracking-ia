@@ -16,12 +16,15 @@ import re
 from datetime import datetime, timezone
 from typing import Optional
 
+from .ingest_timing import ingest_stage, tracking_db
+
 logger = logging.getLogger(__name__)
 
 _VALID_EVENT_NAMES = frozenset(
     {"page_view", "view_item", "add_to_cart", "begin_checkout", "purchase"}
 )
 _CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
+_FILTER_SAFE_EVENT_ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 
 # Maps Phase 7 API event names to the legacy tracking_events.event_type CHECK values.
 _EVENT_TYPE_MAP = {
@@ -111,7 +114,9 @@ def extract_checkout_token(event) -> Optional[str]:
 
 def _missing_column_error(exc: Exception, columns: tuple) -> bool:
     msg = str(exc).lower()
-    return any(col in msg for col in columns) or "pgrst204" in msg or "column" in msg
+    return getattr(exc, "code", None) == "PGRST204" or (
+        "column" in msg and any(col in msg for col in columns)
+    )
 
 
 def _write_resilient(op, row: dict, optional_cols: tuple):
@@ -124,7 +129,7 @@ def _write_resilient(op, row: dict, optional_cols: tuple):
     except Exception as exc:
         stripped = {k: v for k, v in row.items() if k not in optional_cols}
         if stripped != row and _missing_column_error(exc, optional_cols):
-            logger.warning("tracking v4.3 columns unavailable (apply migration 067): %s", exc)
+            logger.warning("tracking_optional_columns_unavailable")
             return op(stripped)
         raise
 
@@ -160,18 +165,30 @@ def validate_event(event) -> tuple[bool, Optional[str]]:
 def _check_duplicate(sb, client_uuid: str, event_id: str) -> bool:
     """Return True if this client already has a tracking_event with this event_id."""
     try:
-        r = (
+        query = (
             sb.table("tracking_events")
             .select("id")
             .eq("client_id", client_uuid)
             .eq("event_id", event_id)
             .limit(1)
-            .execute()
         )
-        return bool(r.data)
-    except Exception as exc:
-        logger.warning("dedup_check failed client=%s: %s", client_uuid[:8], exc)
+        return bool(tracking_db("db_dedup", query).data)
+    except Exception:
+        logger.warning("tracking_dedup_check_failed")
         return False
+
+
+def _batch_duplicates(sb, client_uuid: str, events: list) -> tuple[set[str], set[str]]:
+    ids = {event.event_id for event in events if _FILTER_SAFE_EVENT_ID.fullmatch(event.event_id)}
+    if len(ids) < 2:
+        return set(), set()
+    try:
+        result = tracking_db("db_dedup_batch", sb.table("tracking_events").select("event_id")
+                             .eq("client_id", client_uuid).in_("event_id", sorted(ids)))
+        return ids, {row["event_id"] for row in result.data or []}
+    except Exception:
+        logger.warning("tracking_batch_dedup_fallback")
+        return set(), set()
 
 
 # ── Session resolution ────────────────────────────────────────────────────────
@@ -190,18 +207,18 @@ def _resolve_session(sb, client_uuid: str, event) -> bool:
         return False
 
     try:
-        check = (
+        query = (
             sb.table("tracking_sessions")
             .select("id")
             .eq("client_id", client_uuid)
             .eq("session_id", event.session_id)
             .maybe_single()
-            .execute()
         )
+        check = tracking_db("db_session_lookup", query)
         if check is not None and check.data:
             return False
 
-        sb.table("tracking_sessions").insert({
+        tracking_db("db_session_insert", sb.table("tracking_sessions").insert({
             "client_id":          client_uuid,
             "session_id":         event.session_id,
             "visitor_cookie_id":  getattr(event, "visitor_cookie_id", None) or "",
@@ -211,12 +228,11 @@ def _resolve_session(sb, client_uuid: str, event) -> bool:
             "utm_medium":         getattr(event, "utm_medium", None),
             "utm_campaign":       getattr(event, "utm_campaign", None),
             "landing_url":        getattr(event, "url", None),
-        }).execute()
+        }))
         return True
 
-    except Exception as exc:
-        logger.warning("session_resolve failed client=%s session=%s: %s",
-                       client_uuid[:8], event.session_id, exc)
+    except Exception:
+        logger.warning("tracking_session_resolve_failed")
         return False
 
 
@@ -267,14 +283,14 @@ def _resolve_identity(sb, client_uuid: str, event, request_meta: Optional[dict] 
     now = _now_iso()
     signals = _identity_signals(event, request_meta)
     try:
-        check = (
+        query = (
             sb.table("tracking_identities")
             .select("id")
             .eq("client_id", client_uuid)
             .eq("visitor_cookie_id", vid)
             .maybe_single()
-            .execute()
         )
+        check = tracking_db("db_identity_lookup", query)
         if check is not None and check.data:
             update_data: dict = {"last_seen_at": now, **signals}
             # Consent revoked: drop stored ad identifiers for this visitor.
@@ -282,15 +298,15 @@ def _resolve_identity(sb, client_uuid: str, event, request_meta: Optional[dict] 
                 for col in ("gclid", "gbraid", "wbraid", "fbc", "fbp", "last_ip_address", "last_user_agent"):
                     update_data[col] = None
             _write_resilient(
-                lambda row: sb.table("tracking_identities").update(row)
-                .eq("client_id", client_uuid).eq("visitor_cookie_id", vid).execute(),
+                lambda row: tracking_db("db_identity_update", sb.table("tracking_identities").update(row)
+                .eq("client_id", client_uuid).eq("visitor_cookie_id", vid)),
                 update_data,
                 _V43_IDENTITY_COLUMNS,
             )
             return False, True
 
         _write_resilient(
-            lambda row: sb.table("tracking_identities").insert(row).execute(),
+            lambda row: tracking_db("db_identity_insert", sb.table("tracking_identities").insert(row)),
             {
                 "client_id":         client_uuid,
                 "visitor_cookie_id": vid,
@@ -302,9 +318,8 @@ def _resolve_identity(sb, client_uuid: str, event, request_meta: Optional[dict] 
         )
         return True, False
 
-    except Exception as exc:
-        logger.warning("identity_resolve failed client=%s vid=%s: %s",
-                       client_uuid[:8], vid[:8] if len(vid) > 8 else vid, exc)
+    except Exception:
+        logger.warning("tracking_identity_resolve_failed")
         return False, False
 
 
@@ -324,7 +339,7 @@ def _store_attribution_input(sb, client_uuid: str, event) -> None:
     if not order_id:
         return
     try:
-        sb.table("tracking_attribution_inputs").upsert(
+        tracking_db("db_attribution_upsert", sb.table("tracking_attribution_inputs").upsert(
             {
                 "client_id":        client_uuid,
                 "order_id":         order_id,
@@ -343,10 +358,9 @@ def _store_attribution_input(sb, client_uuid: str, event) -> None:
             },
             on_conflict="client_id,order_id",
             ignore_duplicates=True,
-        ).execute()
-    except Exception as exc:
-        logger.warning("attribution_input failed client=%s order=%s: %s",
-                       client_uuid[:8], order_id, exc)
+        ))
+    except Exception:
+        logger.warning("tracking_attribution_input_failed")
 
 
 # ── Main ingestion orchestrator ───────────────────────────────────────────────
@@ -375,28 +389,34 @@ def ingest_events(sb, client_uuid: str, events: list, request_meta: Optional[dic
         "identities_linked":   0,
     }
     results: list[dict] = []
+    pending: list[tuple[dict, dict]] = []
+    queued: dict[str, dict] = {}
+    repeated: list[tuple[dict, dict]] = []
+    valid_events = []
 
     for event in events:
         eid = getattr(event, "event_id", None) or "?"
 
         # 1. Validate
-        ok, reason = validate_event(event)
+        with ingest_stage("tracking", "validation"):
+            ok, reason = validate_event(event)
         if not ok:
             counters["events_rejected"] += 1
             results.append({"event_id": eid, "status": "rejected", "reason": reason})
-            logger.info(
-                "tracking_ingest rejected client=%s event_id=%s reason=%s",
-                client_uuid[:8], eid, reason,
-            )
             continue
+        result = {"event_id": eid}
+        results.append(result)
+        valid_events.append((event, result))
 
-        # 2. Dedup
-        if _check_duplicate(sb, client_uuid, eid):
+    checked, existing = _batch_duplicates(sb, client_uuid, [event for event, _ in valid_events])
+    for event, result in valid_events:
+        eid = event.event_id
+        if eid in queued:
+            repeated.append((result, queued[eid]))
+            continue
+        if eid in existing or (eid not in checked and _check_duplicate(sb, client_uuid, eid)):
             counters["events_deduplicated"] += 1
-            results.append({"event_id": eid, "status": "duplicate"})
-            logger.debug(
-                "tracking_ingest dedup client=%s event_id=%s", client_uuid[:8], eid
-            )
+            result["status"] = "duplicate"
             continue
 
         # 3. Session resolution (first-touch preserved)
@@ -437,58 +457,91 @@ def ingest_events(sb, client_uuid: str, events: list, request_meta: Optional[dic
             "event_source":        extract_event_source(event),
         }
 
-        try:
-            _write_resilient(lambda row: sb.table("tracking_events").insert(row).execute(), {
-                **v43_fields,
-                "client_id":        client_uuid,
-                "event_id":         eid,
-                "event_type":       _EVENT_TYPE_MAP.get(event.event_name, event.event_name),
-                "session_id":       getattr(event, "session_id", None),
-                "visitor_cookie_id": getattr(event, "visitor_cookie_id", None),
-                "url":              getattr(event, "url", None),
-                "referrer":         getattr(event, "referrer", None),
-                "utm_source":       getattr(event, "utm_source", None),
-                "utm_medium":       getattr(event, "utm_medium", None),
-                "utm_campaign":     getattr(event, "utm_campaign", None),
-                "utm_content":      getattr(event, "utm_content", None),
-                "utm_term":         getattr(event, "utm_term", None),
-                "fbp":              getattr(event, "fbp", None),
-                "fbc":              getattr(event, "fbc", None),
-                "gbraid":           getattr(event, "gbraid", None),
-                "wbraid":           getattr(event, "wbraid", None),
-                "order_id":         getattr(event, "order_id", None),
-                "product_id":       getattr(event, "product_id", None),
-                "product_name":     getattr(event, "product_name", None),
-                "product_price":    (
-                    getattr(event, "value", None)
-                    if getattr(event, "value", None) is not None
-                    else getattr(event, "product_price", None)
-                ),
-                "product_quantity": getattr(event, "product_quantity", None),
-                "product_category": getattr(event, "product_category", None),
-                "properties":       extra_props,
-                "created_at":       _occurred_iso(event),
-            }, _V43_EVENT_COLUMNS)
-            counters["events_inserted"] += 1
-            results.append({"event_id": eid, "status": "accepted"})
-            logger.info(
-                "tracking_ingest accepted client=%s event_id=%s type=%s",
-                client_uuid[:8], eid, event.event_name,
-            )
-        except Exception as exc:
-            logger.error(
-                "tracking_insert failed client=%s event_id=%s: %s",
-                client_uuid[:8], eid, exc,
-            )
-            counters["events_rejected"] += 1
-            results.append({"event_id": eid, "status": "rejected", "reason": "insert_failed"})
+        row = {
+            **v43_fields,
+            "client_id":        client_uuid,
+            "event_id":         eid,
+            "event_type":       _EVENT_TYPE_MAP.get(event.event_name, event.event_name),
+            "session_id":       getattr(event, "session_id", None),
+            "visitor_cookie_id": getattr(event, "visitor_cookie_id", None),
+            "url":              getattr(event, "url", None),
+            "referrer":         getattr(event, "referrer", None),
+            "utm_source":       getattr(event, "utm_source", None),
+            "utm_medium":       getattr(event, "utm_medium", None),
+            "utm_campaign":     getattr(event, "utm_campaign", None),
+            "utm_content":      getattr(event, "utm_content", None),
+            "utm_term":         getattr(event, "utm_term", None),
+            "fbp":              getattr(event, "fbp", None),
+            "fbc":              getattr(event, "fbc", None),
+            "gbraid":           getattr(event, "gbraid", None),
+            "wbraid":           getattr(event, "wbraid", None),
+            "order_id":         getattr(event, "order_id", None),
+            "product_id":       getattr(event, "product_id", None),
+            "product_name":     getattr(event, "product_name", None),
+            "product_price":    (
+                getattr(event, "value", None)
+                if getattr(event, "value", None) is not None
+                else getattr(event, "product_price", None)
+            ),
+            "product_quantity": getattr(event, "product_quantity", None),
+            "product_category": getattr(event, "product_category", None),
+            "properties":       extra_props,
+            "created_at":       _occurred_iso(event),
+        }
+        pending.append((row, result))
+        queued[eid] = result
 
-    logger.info(
-        "tracking_ingest summary client=%s recv=%d inserted=%d dedup=%d rejected=%d",
-        client_uuid[:8],
-        counters["events_received"],
-        counters["events_inserted"],
-        counters["events_deduplicated"],
-        counters["events_rejected"],
-    )
+    def write(rows):
+        payload = rows[0] if len(rows) == 1 else rows
+        return tracking_db("db_events_insert", sb.table("tracking_events").insert(payload))
+
+    def persist(batch):
+        try:
+            write([row for row, _ in batch])
+        except Exception as exc:
+            if _missing_column_error(exc, _V43_EVENT_COLUMNS):
+                legacy = [{k: v for k, v in row.items() if k not in _V43_EVENT_COLUMNS} for row, _ in batch]
+                write(legacy)
+            else:
+                raise
+
+    if pending:
+        try:
+            persist(pending)
+        except Exception as batch_error:
+            # An atomic batch error can be a single bad row or a concurrent
+            # duplicate. Isolate rows so unrelated events can still be accepted.
+            for row, result in pending:
+                try:
+                    sqlstate = str(getattr(batch_error, "code", ""))
+                    if len(pending) == 1 or not sqlstate.startswith(("22", "23")):
+                        raise batch_error
+                    persist([(row, result)])
+                except Exception as exc:
+                    if getattr(exc, "code", None) == "23505" and _check_duplicate(sb, client_uuid, row["event_id"]):
+                        counters["events_deduplicated"] += 1
+                        result["status"] = "duplicate"
+                    else:
+                        logger.warning("tracking_event_insert_failed")
+                        counters["events_rejected"] += 1
+                        result.update(status="rejected", reason="insert_failed")
+                else:
+                    counters["events_inserted"] += 1
+                    result["status"] = "accepted"
+        else:
+            for _, result in pending:
+                result["status"] = "accepted"
+            counters["events_inserted"] += len(pending)
+
+    for result, original in repeated:
+        if original["status"] == "rejected":
+            result.update(status="rejected", reason=original["reason"])
+            counters["events_rejected"] += 1
+        else:
+            result["status"] = "duplicate"
+            counters["events_deduplicated"] += 1
+
+    logger.info("tracking_ingest_summary received=%d inserted=%d duplicate=%d rejected=%d",
+                counters["events_received"], counters["events_inserted"],
+                counters["events_deduplicated"], counters["events_rejected"])
     return {**counters, "results": results}

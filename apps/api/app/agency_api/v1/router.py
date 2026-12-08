@@ -68,6 +68,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, Response
+from ...core.ingest_timing import ingest_stage
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +84,7 @@ from .auth import (
     SCOPE_TRACKING_WRITE,
     SCOPE_WRITE_ANY,
     AuthContext,
+    _get_client_uuid_for_tracking,
     require_scopes,
 )
 from .schemas import (
@@ -6847,13 +6849,18 @@ def ingest_tracking_events(
     """
     from ...core.tracking_ingestion import ingest_events
 
-    meta = _load_client_meta(client_id)
-    if not meta:
-        raise HTTPException(status_code=404, detail=f"Client '{client_id}' not found")
-
-    client_uuid = str(meta["id"])
-    db = _get_db()
-    result = ingest_events(db, client_uuid, body.events, _tracking_request_meta(request))
+    with ingest_stage("tracking", "processing"):
+        client_uuid = ctx.tracking_client_uuid
+        if client_uuid is None:
+            with ingest_stage("tracking", "client_resolution"):
+                client_uuid = _get_client_uuid_for_tracking(client_id)
+        if not client_uuid:
+            raise HTTPException(status_code=404, detail="Client not found")
+        if ctx.scope == "tracking_ingest" and client_uuid not in (ctx.client_ids or []):
+            raise HTTPException(status_code=403, detail="Token is not authorized for this client")
+        result = ingest_events(_get_db(), client_uuid, body.events, _tracking_request_meta(request))
+        if any(event.get("reason") == "insert_failed" for event in result["results"]):
+            raise HTTPException(status_code=503, detail="Tracking persistence unavailable")
     return TrackingIngestOut(**result)
 
 

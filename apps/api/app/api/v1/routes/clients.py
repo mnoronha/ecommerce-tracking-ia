@@ -243,6 +243,9 @@ def create_client(request: Request, key: ApiKey, body: CreateClientRequest):
         .execute()
     ).data[0]
 
+    from ....agency_api.v1.auth import invalidate_tracking_client_cache
+
+    invalidate_tracking_client_cache()
     # Re-fetch with full columns
     full = _get_client_or_404(row["id"])
     ms = int((datetime.now(timezone.utc) - t0).total_seconds() * 1000)
@@ -305,4 +308,7 @@ def archive_client(request: Request, client_id: str, key: ApiKey):
     _get_client_or_404(client_id)
     sb = get_supabase()
     sb.table("clients").update({"is_active": False}).eq("id", client_id).execute()
+    from ....agency_api.v1.auth import invalidate_tracking_client_cache
+
+    invalidate_tracking_client_cache()
     log_request(request, 204, 0, client_id=client_id)
