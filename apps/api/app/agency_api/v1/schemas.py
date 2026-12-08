@@ -1512,7 +1512,8 @@ class TrackingEventIn(_Base):
 class TrackingEventBatchIn(_Base):
     """Batch wrapper. Use `{\"events\": [...]}` for single or multiple events."""
 
-    events: list[TrackingEventIn]
+    # Validate individual items at ingestion so schema errors cannot reject sibling events.
+    events: list[Any]
 
     @field_validator("events")
     @classmethod

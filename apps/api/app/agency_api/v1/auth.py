@@ -355,12 +355,12 @@ def invalidate_tracking_client_cache() -> None:
         _tracking_generation += 1
 
 
-def _get_client_uuid_for_tracking(client_id: str) -> str | None:
+def _get_client_uuid_for_tracking(client_id: str, *, use_cache: bool = True) -> str | None:
     """Resolve pixel_id or slug to clients.id UUID without importing router.py."""
     from ...database import get_supabase
     with _tracking_lock:
         cached = _tracking_clients.get(client_id)
-        if cached and cached[0] > monotonic():
+        if use_cache and cached and cached[0] > monotonic():
             return cached[1]
         generation = _tracking_generation
     sb = get_supabase()
@@ -371,7 +371,7 @@ def _get_client_uuid_for_tracking(client_id: str) -> str | None:
             if result and result.data:
                 client_uuid = str(result.data[0]["id"])
                 with _tracking_lock:
-                    if generation == _tracking_generation:
+                    if use_cache and generation == _tracking_generation:
                         _tracking_clients[client_id] = (monotonic() + _TRACKING_CACHE_TTL, client_uuid)
                         _tracking_clients.move_to_end(client_id)
                         if len(_tracking_clients) > _TRACKING_CACHE_LIMIT:
@@ -443,9 +443,10 @@ def require_tracking_write() -> Callable:
         try:
             token_row = tracking_db("db_token_lookup",
                 sb.table("tracking_ingest_tokens")
-                .select("client_id")
+                .select("client_id,clients!inner(id)")
                 .eq("token_hash", token_hash)
                 .eq("is_active", True)
+                .eq("clients.is_active", True)
                 .maybe_single()
             )
         except Exception:

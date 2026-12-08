@@ -30,6 +30,7 @@ from fastapi.testclient import TestClient
 from app.agency_api.v1.auth import AuthContext, SCOPE_TRACKING_WRITE
 from app.agency_api.v1 import auth as tracking_auth
 from app.core.ingest_timing import IngestTimingMiddleware
+from app.core import ingest_timing
 from app.agency_api.v1.router import router as agency_router
 from app.agency_api.v1.schemas import TrackingEventIn, TrackingEventBatchIn
 from app.core.tracking_ingestion import (
@@ -460,7 +461,7 @@ def test_background_touch_failure_keeps_inserted_events_and_is_throttled(monkeyp
     token = MagicMock()
     clients = MagicMock()
     sb.table.side_effect = {"tracking_ingest_tokens": token, "clients": clients}.__getitem__
-    token_query = token.select.return_value.eq.return_value.eq.return_value.maybe_single.return_value
+    token_query = token.select.return_value.eq.return_value.eq.return_value.eq.return_value.maybe_single.return_value
     token_query.execute.return_value = SimpleNamespace(data={"client_id": _CLIENT_UUID})
     client_query = clients.select.return_value.eq.return_value.eq.return_value.limit.return_value
     client_query.execute.return_value = SimpleNamespace(data=[{"id": _CLIENT_UUID}])
@@ -478,16 +479,23 @@ def test_background_touch_failure_keeps_inserted_events_and_is_throttled(monkeyp
     app.add_middleware(IngestTimingMiddleware)
     app.include_router(agency_router)
     with TestClient(app) as client:
+        route = f"/agency/v1/clients/{_CLIENT_SLUG}/tracking/events"
+        headers = {"Authorization": "Bearer unit-test-browser-token"}
         for eid in ("event-one", "event-two"):
             response = client.post(
-                f"/agency/v1/clients/{_CLIENT_SLUG}/tracking/events",
-                headers={"Authorization": "Bearer unit-test-browser-token"},
+                route, headers=headers,
                 json={"events": [_event(event_id=eid).model_dump(mode="json")]},
             )
             assert response.status_code == 200
             assert response.json()["events_inserted"] == 1
+        # PostgREST returns no row for either an inactive token or inactive joined client.
+        token_query.execute.return_value = None
+        assert client.post(route, headers=headers, json={"events": [_event().model_dump(mode="json")]}).status_code == 401
     assert client_query.execute.call_count == 1
-    assert token_query.execute.call_count == 2
+    assert token_query.execute.call_count == 3
+    token.select.assert_called_with("client_id,clients!inner(id)")
+    token.select.return_value.eq.return_value.eq.assert_called_with("is_active", True)
+    token.select.return_value.eq.return_value.eq.return_value.eq.assert_called_with("clients.is_active", True)
     assert touch.call_count == 1
     assert [row["event_id"] for row in ingestion_db.inserts["tracking_events"]] == ["event-one", "event-two"]
     assert "tracking_token_last_used_failed" in caplog.text
@@ -500,7 +508,7 @@ def test_endpoint_returns_retryable_error_when_insert_is_unconfirmed(monkeypatch
         def insert(self, data):
             raise RuntimeError("database unavailable")
 
-    monkeypatch.setattr(_ROUTER_MODULE, "_get_client_uuid_for_tracking", lambda _: _CLIENT_UUID)
+    monkeypatch.setattr(_ROUTER_MODULE, "_get_client_uuid_for_tracking", lambda *_a, **_kw: _CLIENT_UUID)
     monkeypatch.setattr(_ROUTER_MODULE, "_get_db", FailingDB)
     response = TestClient(_app_as(_ADMIN)).post(
         f"/agency/v1/clients/{_CLIENT_SLUG}/tracking/events",
@@ -508,6 +516,67 @@ def test_endpoint_returns_retryable_error_when_insert_is_unconfirmed(monkeypatch
     )
     assert response.status_code == 503
     assert response.json()["detail"] == "Tracking persistence unavailable"
+
+
+def test_retry_after_503_deduplicates_an_insert_committed_before_connection_failure(monkeypatch):
+    class CommittedWithoutResponseDB(_MockSB):
+        def insert(self, data):
+            super().insert(data)
+            self._existing_ids.add(data["event_id"])
+            raise RuntimeError("connection closed after commit")
+
+    sb = CommittedWithoutResponseDB()
+    monkeypatch.setattr(_ROUTER_MODULE, "_get_client_uuid_for_tracking", lambda *_a, **_kw: _CLIENT_UUID)
+    monkeypatch.setattr(_ROUTER_MODULE, "_get_db", lambda: sb)
+    client = TestClient(_app_as(_ADMIN))
+    route = f"/agency/v1/clients/{_CLIENT_SLUG}/tracking/events"
+    payload = {"events": [_event(event_id="retry-stable-id").model_dump(mode="json")]}
+    assert client.post(route, json=payload).status_code == 503
+    retry = client.post(route, json=payload)
+    assert retry.status_code == 200
+    assert retry.json()["events_deduplicated"] == 1
+    assert len(sb.inserts["tracking_events"]) == 1
+
+
+def test_endpoint_persists_valid_siblings_of_bad_schema_and_business_events(monkeypatch):
+    sb = _MockSB()
+    monkeypatch.setattr(_ROUTER_MODULE, "_get_client_uuid_for_tracking", lambda *_a, **_kw: _CLIENT_UUID)
+    monkeypatch.setattr(_ROUTER_MODULE, "_get_db", lambda: sb)
+    events = [
+        {"event_id": "bad-schema", "event_name": "unrecognized"},
+        _event(event_id="good").model_dump(mode="json"),
+        _event(event_id="bad-purchase", event_name="purchase").model_dump(mode="json"),
+        None,
+    ]
+    response = TestClient(_app_as(_ADMIN)).post(
+        f"/agency/v1/clients/{_CLIENT_SLUG}/tracking/events", json={"events": events},
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert (result["events_inserted"], result["events_rejected"]) == (1, 3)
+    assert [r["status"] for r in result["results"]] == ["rejected", "accepted", "rejected", "rejected"]
+    assert sb.inserts["tracking_events"][0]["event_id"] == "good"
+
+
+@pytest.mark.parametrize("offset,rate,logged", [(0.8, "0", False), (0.8, "0.05", True), (1.1, "0", True)])
+def test_ingest_timing_samples_fast_requests_and_keeps_slow_requests(monkeypatch, caplog, offset, rate, logged):
+    monkeypatch.setenv("INGEST_TIMING_SAMPLE_RATE", rate)
+    monkeypatch.setattr(ingest_timing, "random", lambda: 0.04)
+    clock = [0.0]
+    monkeypatch.setattr(ingest_timing, "perf_counter", lambda: clock[0])
+    app = FastAPI()
+    app.add_middleware(IngestTimingMiddleware)
+
+    @app.post("/agency/v1/clients/test/tracking/events")
+    def sample_route():
+        with ingest_timing.ingest_stage("tracking", "validation"):
+            clock[0] += offset
+        return {}
+
+    caplog.set_level("INFO", logger=ingest_timing.__name__)
+    assert TestClient(app).post("/agency/v1/clients/test/tracking/events").status_code == 200
+    assert ("stage=validation" in caplog.text) is logged
+    assert ("stage=response" in caplog.text) is logged
 
 
 # ── §7 BatchIngestion ────────────────────────────────────────────────────────

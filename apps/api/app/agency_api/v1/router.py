@@ -68,6 +68,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, Response
+from pydantic import ValidationError
 from ...core.ingest_timing import ingest_stage
 
 logger = logging.getLogger(__name__)
@@ -216,6 +217,7 @@ from .schemas import (
     ObsidianExportOut,
     # Phase 7 — Tracking Ingestion
     TrackingEventBatchIn,
+    TrackingEventIn,
     TrackingIngestOut,
     # Fireflies Admin
     FirefliesStatusOut,
@@ -6853,12 +6855,31 @@ def ingest_tracking_events(
         client_uuid = ctx.tracking_client_uuid
         if client_uuid is None:
             with ingest_stage("tracking", "client_resolution"):
-                client_uuid = _get_client_uuid_for_tracking(client_id)
+                client_uuid = _get_client_uuid_for_tracking(client_id, use_cache=False)
         if not client_uuid:
             raise HTTPException(status_code=404, detail="Client not found")
         if ctx.scope == "tracking_ingest" and client_uuid not in (ctx.client_ids or []):
             raise HTTPException(status_code=403, detail="Token is not authorized for this client")
-        result = ingest_events(_get_db(), client_uuid, body.events, _tracking_request_meta(request))
+        valid = []
+        rejected = {}
+        with ingest_stage("tracking", "schema_validation"):
+            for index, item in enumerate(body.events):
+                try:
+                    valid.append(TrackingEventIn.model_validate(item))
+                except ValidationError:
+                    event_id = item.get("event_id") if isinstance(item, dict) else None
+                    rejected[index] = {
+                        "event_id": event_id if isinstance(event_id, str) else "?",
+                        "status": "rejected", "reason": f"invalid_event_schema at index {index}",
+                    }
+        result = ingest_events(_get_db(), client_uuid, valid, _tracking_request_meta(request))
+        accepted_results = iter(result["results"])
+        result["results"] = [
+            rejected[index] if index in rejected else next(accepted_results)
+            for index in range(len(body.events))
+        ]
+        result["events_received"] += len(rejected)
+        result["events_rejected"] += len(rejected)
         if any(event.get("reason") == "insert_failed" for event in result["results"]):
             raise HTTPException(status_code=503, detail="Tracking persistence unavailable")
     return TrackingIngestOut(**result)
