@@ -15,6 +15,7 @@ from .agency_api.v1.admin_router import admin_router as agency_v1_admin_router
 from .agency_api.v1.auth import SCOPE_INTERNAL_OPERATOR
 from .agency_api.v1.openapi_patch import patch_agency_v1_openapi
 from .agency_api.v1.request_id import AgencyRequestIDMiddleware
+from .core.ingest_timing import IngestTimingMiddleware
 from .api.v1 import router as public_api_router
 from .api.v1.errors import NoroPlatformError, http_exception_handler, noro_error_handler
 from .config import settings
@@ -199,9 +200,10 @@ async def _body_size_limit(request, call_next):
 
 
 # ── Agency API request correlation (CCR-012) ──────────────────────────────────
-# Outermost middleware: echoes X-Request-ID for /agency/v1 routes,
+# Echoes X-Request-ID for /agency/v1 routes,
 # generates req_<hex12> when absent. Applies to all responses including errors.
 app.add_middleware(AgencyRequestIDMiddleware)
+app.add_middleware(IngestTimingMiddleware)
 
 # ── Static files (pixel tracker.js) ──────────────────────────────────────────
 _static_dir = Path(__file__).parent.parent / "static"

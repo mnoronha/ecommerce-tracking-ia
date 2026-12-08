@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
+from importlib import import_module
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -26,6 +28,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.agency_api.v1.auth import AuthContext, SCOPE_TRACKING_WRITE
+from app.agency_api.v1 import auth as tracking_auth
+from app.core.ingest_timing import IngestTimingMiddleware
 from app.agency_api.v1.router import router as agency_router
 from app.agency_api.v1.schemas import TrackingEventIn, TrackingEventBatchIn
 from app.core.tracking_ingestion import (
@@ -49,6 +53,7 @@ _PLATFORM = AuthContext(scope="platform_web")
 _TRACKING = AuthContext(scope="tracking_ingest", client_ids=[_CLIENT_UUID])
 
 _NOW = datetime.now(timezone.utc)
+_ROUTER_MODULE = import_module("app.agency_api.v1.router")
 
 
 def _app_as(auth: AuthContext) -> FastAPI:
@@ -96,12 +101,14 @@ class _MockSB:
         self.updates: dict[str, list] = {}
         self._active_table: str = ""
         self._last_eq_event_id: str | None = None
+        self._in_event_ids: set[str] = set()
         self._select_is_identity = False
         self._select_is_session = False
 
     def table(self, name: str):
         self._active_table = name
         self._last_eq_event_id = None
+        self._in_event_ids = set()
         self._select_is_identity = False
         self._select_is_session = False
         return self
@@ -136,10 +143,17 @@ class _MockSB:
     def maybe_single(self):
         return self
 
+    def in_(self, col, values):
+        assert col == "event_id"
+        self._in_event_ids = set(values)
+        return self
+
     def limit(self, _):
         return self
 
     def execute(self):
+        if self._active_table == "tracking_events" and self._in_event_ids:
+            return _MockResult(data=[{"event_id": eid} for eid in self._in_event_ids & self._existing_ids])
         # Simulate tracking_events dedup
         if (
             self._active_table == "tracking_events"
@@ -375,15 +389,14 @@ class TestClientIsolation:
         app.include_router(agency_router)
         app.dependency_overrides[SCOPE_TRACKING_WRITE] = lambda: wrong_ctx
 
-        _FAKE_META = {"id": _CLIENT_UUID, "client_id": _CLIENT_SLUG, "name": "Test", "is_active": True}
-
-        with patch("app.agency_api.v1.router._load_client_meta", return_value=_FAKE_META), \
+        with patch("app.agency_api.v1.router._get_client_uuid_for_tracking", return_value=_CLIENT_UUID), \
              patch("app.agency_api.v1.router._get_db", return_value=_MockSB()):
             client = TestClient(app)
             payload = {"events": [{
                 "event_id": "e1", "event_name": "page_view",
                 "occurred_at": _NOW.isoformat()
             }]}
+            assert client.post(f"/agency/v1/clients/{_CLIENT_SLUG}/tracking/events", json=payload).status_code == 403
             # When auth client_ids doesn't include the resolved UUID,
             # the endpoint trusts the SCOPE_TRACKING_WRITE dependency which already
             # verified client ownership. This test verifies the dependency contract:
@@ -403,8 +416,7 @@ class TestClientIsolation:
 
     def test_service_token_accepts_any_client(self):
         app = _app_as(_ADMIN)
-        _FAKE_META = {"id": _CLIENT_UUID, "client_id": _CLIENT_SLUG, "name": "Test", "is_active": True}
-        with patch("app.agency_api.v1.router._load_client_meta", return_value=_FAKE_META), \
+        with patch("app.agency_api.v1.router._get_client_uuid_for_tracking", return_value=_CLIENT_UUID), \
              patch("app.agency_api.v1.router._get_db", return_value=_MockSB()):
             client = TestClient(app)
             payload = {"events": [{
@@ -418,10 +430,97 @@ class TestClientIsolation:
             assert data["events_inserted"] == 1
 
 
+def test_client_cache_expires_and_invalidation_forces_lookup(monkeypatch):
+    tracking_auth.invalidate_tracking_client_cache()
+    clock = [100.0]
+    monkeypatch.setattr(tracking_auth, "monotonic", lambda: clock[0])
+    sb = MagicMock()
+    query = sb.table.return_value.select.return_value.eq.return_value.eq.return_value.limit.return_value
+    query.execute.side_effect = [
+        SimpleNamespace(data=[{"id": "initial"}]),
+        SimpleNamespace(data=[{"id": "after-expiry"}]),
+        SimpleNamespace(data=[{"id": "after-invalidation"}]),
+    ]
+    monkeypatch.setattr("app.database.get_supabase", lambda: sb)
+    assert tracking_auth._get_client_uuid_for_tracking("cache-test") == "initial"
+    clock[0] += 299
+    assert tracking_auth._get_client_uuid_for_tracking("cache-test") == "initial"
+    assert query.execute.call_count == 1
+    clock[0] += 1
+    assert tracking_auth._get_client_uuid_for_tracking("cache-test") == "after-expiry"
+    tracking_auth.invalidate_tracking_client_cache()
+    assert tracking_auth._get_client_uuid_for_tracking("cache-test") == "after-invalidation"
+    tracking_auth.invalidate_tracking_client_cache()
+
+
+def test_background_touch_failure_keeps_inserted_events_and_is_throttled(monkeypatch, caplog):
+    tracking_auth.invalidate_tracking_client_cache()
+    monkeypatch.setattr(tracking_auth, "_tracking_usage", tracking_auth.OrderedDict())
+    sb = MagicMock()
+    token = MagicMock()
+    clients = MagicMock()
+    sb.table.side_effect = {"tracking_ingest_tokens": token, "clients": clients}.__getitem__
+    token_query = token.select.return_value.eq.return_value.eq.return_value.maybe_single.return_value
+    token_query.execute.return_value = SimpleNamespace(data={"client_id": _CLIENT_UUID})
+    client_query = clients.select.return_value.eq.return_value.eq.return_value.limit.return_value
+    client_query.execute.return_value = SimpleNamespace(data=[{"id": _CLIENT_UUID}])
+    ingestion_db = _MockSB()
+    touch = token.update.return_value.eq.return_value.eq.return_value.eq.return_value.execute
+
+    def fail_touch():
+        assert ingestion_db.inserts["tracking_events"]
+        raise RuntimeError("private test value")
+
+    touch.side_effect = fail_touch
+    monkeypatch.setattr("app.database.get_supabase", lambda: sb)
+    monkeypatch.setattr(_ROUTER_MODULE, "_get_db", lambda: ingestion_db)
+    app = FastAPI()
+    app.add_middleware(IngestTimingMiddleware)
+    app.include_router(agency_router)
+    with TestClient(app) as client:
+        for eid in ("event-one", "event-two"):
+            response = client.post(
+                f"/agency/v1/clients/{_CLIENT_SLUG}/tracking/events",
+                headers={"Authorization": "Bearer unit-test-browser-token"},
+                json={"events": [_event(event_id=eid).model_dump(mode="json")]},
+            )
+            assert response.status_code == 200
+            assert response.json()["events_inserted"] == 1
+    assert client_query.execute.call_count == 1
+    assert token_query.execute.call_count == 2
+    assert touch.call_count == 1
+    assert [row["event_id"] for row in ingestion_db.inserts["tracking_events"]] == ["event-one", "event-two"]
+    assert "tracking_token_last_used_failed" in caplog.text
+    assert "private test value" not in caplog.text
+    tracking_auth.invalidate_tracking_client_cache()
+
+
+def test_endpoint_returns_retryable_error_when_insert_is_unconfirmed(monkeypatch):
+    class FailingDB(_MockSB):
+        def insert(self, data):
+            raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(_ROUTER_MODULE, "_get_client_uuid_for_tracking", lambda _: _CLIENT_UUID)
+    monkeypatch.setattr(_ROUTER_MODULE, "_get_db", FailingDB)
+    response = TestClient(_app_as(_ADMIN)).post(
+        f"/agency/v1/clients/{_CLIENT_SLUG}/tracking/events",
+        json={"events": [_event().model_dump(mode="json")]},
+    )
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Tracking persistence unavailable"
+
+
 # ── §7 BatchIngestion ────────────────────────────────────────────────────────
 
 
 class TestBatchIngestion:
+    def test_new_events_use_one_write_and_repeated_ids_are_not_reinserted(self):
+        sb = _MockSB()
+        result = ingest_events(sb, _CLIENT_UUID, [_event(event_id=eid) for eid in ("a", "b", "a")])
+
+        assert [row["status"] for row in result["results"]] == ["accepted", "accepted", "duplicate"]
+        assert [[row["event_id"] for row in batch] for batch in sb.inserts["tracking_events"]] == [["a", "b"]]
+
 
     def test_mixed_batch_accepted_rejected_duplicate(self):
         fixed_dup_id = "dup-001"

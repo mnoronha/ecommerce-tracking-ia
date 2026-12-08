@@ -21,13 +21,18 @@ from __future__ import annotations
 
 import hmac
 import logging
+from collections import OrderedDict
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from threading import Lock
+from time import monotonic
 from typing import Callable
 
 import httpx
-from fastapi import Header, HTTPException
+from fastapi import BackgroundTasks, Header, HTTPException
 
 from ...config import settings
+from ...core.ingest_timing import ingest_stage, tracking_db
 
 try:
     import jwt as pyjwt
@@ -54,6 +59,7 @@ class AuthContext:
     client_ids: list[str] | None = field(default=None)
     # Supabase auth.users.id (JWT sub claim). Populated only for JWT auth.
     subject: str | None = field(default=None)
+    tracking_client_uuid: str | None = field(default=None)
 
 
 # ── Service token resolution (sync, no I/O) ──────────────────────────────────
@@ -334,19 +340,68 @@ SCOPE_RECOMMENDATION_APPROVE = require_scopes("agency_admin", "hermes_service")
 
 import hashlib as _hashlib
 
+_TRACKING_CACHE_TTL = 300
+_TRACKING_CACHE_LIMIT = 2048
+_tracking_lock = Lock()
+_tracking_clients: OrderedDict[str, tuple[float, str]] = OrderedDict()
+_tracking_usage: OrderedDict[str, float] = OrderedDict()
+_tracking_generation = 0
+
+
+def invalidate_tracking_client_cache() -> None:
+    global _tracking_generation
+    with _tracking_lock:
+        _tracking_clients.clear()
+        _tracking_generation += 1
+
 
 def _get_client_uuid_for_tracking(client_id: str) -> str | None:
     """Resolve pixel_id or slug to clients.id UUID without importing router.py."""
     from ...database import get_supabase
+    with _tracking_lock:
+        cached = _tracking_clients.get(client_id)
+        if cached and cached[0] > monotonic():
+            return cached[1]
+        generation = _tracking_generation
     sb = get_supabase()
     try:
-        r = sb.table("clients").select("id").eq("pixel_id", client_id).limit(1).execute()
-        if r and r.data:
-            return str(r.data[0]["id"])
-        r2 = sb.table("clients").select("id").eq("client_id", client_id).limit(1).execute()
-        return str(r2.data[0]["id"]) if (r2 and r2.data) else None
+        for field in ("pixel_id", "client_id"):
+            result = tracking_db("db_client_" + field, sb.table("clients").select("id")
+                                 .eq(field, client_id).eq("is_active", True).limit(1))
+            if result and result.data:
+                client_uuid = str(result.data[0]["id"])
+                with _tracking_lock:
+                    if generation == _tracking_generation:
+                        _tracking_clients[client_id] = (monotonic() + _TRACKING_CACHE_TTL, client_uuid)
+                        _tracking_clients.move_to_end(client_id)
+                        if len(_tracking_clients) > _TRACKING_CACHE_LIMIT:
+                            _tracking_clients.popitem(last=False)
+                return client_uuid
     except Exception:
-        return None
+        logger.warning("tracking_client_lookup_failed")
+    return None
+
+
+def _touch_tracking_token(client_uuid: str, token_hash: str) -> None:
+    from ...database import get_supabase
+
+    try:
+        tracking_db("db_token_last_used_background", get_supabase().table("tracking_ingest_tokens")
+                    .update({"last_used_at": datetime.now(timezone.utc).isoformat()})
+                    .eq("client_id", client_uuid).eq("token_hash", token_hash).eq("is_active", True))
+    except Exception:
+        logger.warning("tracking_token_last_used_failed")
+
+
+def _schedule_tracking_token_touch(tasks: BackgroundTasks, client_uuid: str, token_hash: str) -> None:
+    with _tracking_lock:
+        now = monotonic()
+        while _tracking_usage and next(iter(_tracking_usage.values())) <= now:
+            _tracking_usage.popitem(last=False)
+        if client_uuid in _tracking_usage or len(_tracking_usage) >= _TRACKING_CACHE_LIMIT:
+            return
+        _tracking_usage[client_uuid] = now + 60
+    tasks.add_task(_touch_tracking_token, client_uuid, token_hash)
 
 
 def require_tracking_write() -> Callable:
@@ -359,7 +414,11 @@ def require_tracking_write() -> Callable:
 
     The `client_id` path parameter is injected by FastAPI automatically.
     """
-    def _dep(client_id: str, authorization: str = Header(default="")) -> AuthContext:
+    def _dep(client_id: str, background_tasks: BackgroundTasks, authorization: str = Header(default="")) -> AuthContext:
+        with ingest_stage("tracking", "authorization"):
+            return authorize(client_id, background_tasks, authorization)
+
+    def authorize(client_id: str, background_tasks: BackgroundTasks, authorization: str) -> AuthContext:
         scheme, _, token = authorization.partition(" ")
         if scheme.lower() != "bearer" or not token:
             raise HTTPException(
@@ -382,16 +441,15 @@ def require_tracking_write() -> Callable:
         from ...database import get_supabase
         sb = get_supabase()
         try:
-            token_row = (
+            token_row = tracking_db("db_token_lookup",
                 sb.table("tracking_ingest_tokens")
                 .select("client_id")
                 .eq("token_hash", token_hash)
                 .eq("is_active", True)
                 .maybe_single()
-                .execute()
             )
         except Exception:
-            logger.exception("tracking_ingest_tokens lookup failed")
+            logger.warning("tracking_ingest_token_lookup_failed")
             raise HTTPException(status_code=503, detail="Auth service unavailable")
 
         if not token_row or not token_row.data:
@@ -400,22 +458,16 @@ def require_tracking_write() -> Callable:
         token_client_uuid = str(token_row.data["client_id"])
 
         # Verify the URL client_id resolves to the same UUID the token is bound to
-        url_client_uuid = _get_client_uuid_for_tracking(client_id)
+        with ingest_stage("tracking", "client_resolution"):
+            url_client_uuid = _get_client_uuid_for_tracking(client_id)
         if not url_client_uuid:
             raise HTTPException(status_code=404, detail=f"Client '{client_id}' not found")
         if url_client_uuid != token_client_uuid:
             raise HTTPException(status_code=403, detail="Token is not authorized for this client")
 
-        # Best-effort last_used_at update
-        try:
-            from datetime import datetime, timezone
-            sb.table("tracking_ingest_tokens").update(
-                {"last_used_at": datetime.now(timezone.utc).isoformat()}
-            ).eq("token_hash", token_hash).execute()
-        except Exception:
-            pass
-
-        return AuthContext(scope="tracking_ingest", client_ids=[token_client_uuid])
+        _schedule_tracking_token_touch(background_tasks, token_client_uuid, token_hash)
+        return AuthContext(scope="tracking_ingest", client_ids=[token_client_uuid],
+                           tracking_client_uuid=token_client_uuid)
 
     return _dep
 

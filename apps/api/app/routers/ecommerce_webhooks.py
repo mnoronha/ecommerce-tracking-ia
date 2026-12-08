@@ -1,6 +1,7 @@
 import json
 import time
 import logging
+import re
 from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
@@ -9,6 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from ..config import settings
 from ..database import get_supabase
 from ..core import send_guard, tracking_reconciliation
+from ..core.ingest_timing import ingest_stage
 from ..core.pii import email_hash
 from ..services import attribution_engine, crypto, ga4, google_ads, meta_capi, pinterest_capi, profitability, tiktok_capi, writer
 from ..services.adapters import (
@@ -34,6 +36,7 @@ _OFFLINE_SOURCE_NAMES = {"pos", "shopify_draft_order"}
 
 
 _SECRET_CACHE: dict = {}
+_SHOP_DOMAIN_CACHE: dict[str, tuple[str, float]] = {}
 _SECRET_TTL_S = 300
 
 
@@ -82,29 +85,29 @@ def _fetch_client_secrets(client_id: str, platform: str) -> list[str]:
     if not cols:
         return [settings.DEFAULT_WEBHOOK_SECRET] if settings.DEFAULT_WEBHOOK_SECRET else []
 
-    select_expr = ", ".join(cols)
+    select_expr = ", ".join((*cols, "shopify_domain") if platform == "shopify" else cols)
     row_data: Optional[dict] = None
     try:
         sb = get_supabase()
         # Lookup by pixel_id first, then fall back to canonical client_id slug
         for lookup_col in ("pixel_id", "client_id"):
-            result = (
-                sb.table("clients")
-                .select(select_expr)
-                .eq(lookup_col, client_id)
-                .eq("is_active", True)
-                .maybe_single()
-                .execute()
-            )
+            with ingest_stage("webhook", "db_config_" + lookup_col):
+                result = (
+                    sb.table("clients").select(select_expr).eq(lookup_col, client_id)
+                    .eq("is_active", True).maybe_single().execute()
+                )
             if result and result.data:
                 row_data = result.data
                 break
-    except Exception as exc:
-        logger.warning("Could not fetch client secret for %s/%s: %s", platform, client_id, exc)
+    except Exception:
+        logger.warning("webhook_secret_lookup_failed")
         return []
 
     candidates: list[str] = []
     if row_data:
+        if platform == "shopify":
+            domain = (row_data.get("shopify_domain") or "").strip().lower()
+            _SHOP_DOMAIN_CACHE[client_id] = (domain, time.monotonic() + _SECRET_TTL_S)
         for col in cols:
             raw_val = row_data.get(col)
             if not raw_val:
@@ -863,11 +866,13 @@ async def receive_webhook(
             detail=f"Platform '{platform}' not supported. Supported: {', '.join(ADAPTERS)}",
         )
 
-    raw_body: bytes = await request.body()
+    with ingest_stage("webhook", "read_body"):
+        raw_body: bytes = await request.body()
     headers: dict = dict(request.headers)
 
     try:
-        payload_dict: dict = json.loads(raw_body)
+        with ingest_stage("webhook", "parse_json"):
+            payload_dict: dict = json.loads(raw_body)
     except json.JSONDecodeError:
         raise HTTPException(status_code=400, detail="Request body is not valid JSON")
 
@@ -891,48 +896,61 @@ class _RunNow:
 
 
 def _verify_webhook(platform: str, client_id: str, raw_body: bytes, payload_dict: dict, headers: dict):
-    secrets = _get_client_secrets(client_id, platform)
+    with ingest_stage("webhook", "resolve_signing_config"):
+        secrets = _get_client_secrets(client_id, platform)
     adapter = ADAPTERS[platform]
 
+    if platform == "shopify":
+        normalized = {key.lower(): value for key, value in headers.items()}
+        if not normalized.get("x-shopify-hmac-sha256") and not settings.DEBUG:
+            logger.warning("shopify_webhook_verification outcome=hmac_missing")
+            raise HTTPException(status_code=401, detail="Invalid webhook signature")
+
     if not secrets:
-        logger.warning(
-            "Signature validation failed for %s/%s: no webhook secret configured (topic=%s)",
-            platform,
-            client_id,
-            headers.get("x-shopify-topic") or headers.get("X-Shopify-Topic") or "unknown",
-        )
+        logger.warning("webhook_verification outcome=no_signing_candidates")
         raise HTTPException(status_code=401, detail="Invalid webhook signature")
 
     last_exc: Optional[SignatureError] = None
     for secret in secrets:
         try:
-            return adapter.process(
-                payload=raw_body,
-                payload_dict=payload_dict,
-                headers=headers,
-                client_id=client_id,
-                secret=secret,
-            )
+            with ingest_stage("webhook", "verify_and_normalize"):
+                event = adapter.process(
+                    payload=raw_body, payload_dict=payload_dict, headers=headers,
+                    client_id=client_id, secret=secret,
+                )
+            if platform == "shopify":
+                _log_shopify_routing(client_id, normalized, adapter)
+            return event
         except SignatureError as exc:
             last_exc = exc
             continue
 
-    logger.warning(
-        "Signature validation failed for %s/%s (topic=%s, candidates_checked=%d): %s",
-        platform,
-        client_id,
-        headers.get("x-shopify-topic") or headers.get("X-Shopify-Topic") or "unknown",
-        len(secrets),
-        last_exc,
-    )
+    logger.warning("webhook_verification outcome=hmac_mismatch candidates_checked=%d", len(secrets))
     raise HTTPException(status_code=401, detail=str(last_exc or "Invalid webhook signature"))
+
+
+def _log_shopify_routing(client_id: str, headers: dict, adapter: ShopifyAdapter) -> None:
+    topic = headers.get("x-shopify-topic")
+    topic_status = "missing" if not topic else "known" if topic in adapter.TOPIC_MAP else "unknown"
+    domain = (headers.get("x-shopify-shop-domain") or "").strip().lower()
+    expected, expires = _SHOP_DOMAIN_CACHE.get(client_id, ("", 0))
+    if not domain:
+        shop_status = "missing"
+    elif not re.fullmatch(r"[a-z0-9][a-z0-9-]*\.myshopify\.com", domain):
+        shop_status = "malformed"
+    elif not expected or expires <= time.monotonic():
+        shop_status = "unconfigured"
+    else:
+        shop_status = "match" if domain == expected else "mismatch"
+    logger.info("shopify_webhook_routing topic=%s shop=%s", topic_status, shop_status)
 
 
 def _handle_event_safe(platform: str, client_id: str, event, headers: dict) -> None:
     try:
-        _handle_event(platform, client_id, event, headers, _RunNow())
-    except Exception as exc:
-        logger.exception("webhook processing failed for %s/%s %s", platform, client_id, event.event_id)
+        with ingest_stage("webhook", "background_processing"):
+            _handle_event(platform, client_id, event, headers, _RunNow())
+    except Exception:
+        logger.error("webhook_background_processing_failed")
         # Keep the payload so the delivery can be replayed (Shopify will not retry: it got 200).
         try:
             get_supabase().table("webhook_deliveries").insert({
@@ -945,7 +963,7 @@ def _handle_event_safe(platform: str, client_id: str, event, headers: dict) -> N
                 "status": "failed",
             }).execute()
         except Exception:
-            logger.exception("could not record failed webhook delivery %s", event.event_id)
+            logger.error("webhook_failure_record_failed")
 
 
 def _handle_event(platform: str, client_id: str, event, headers: dict, background_tasks) -> None:

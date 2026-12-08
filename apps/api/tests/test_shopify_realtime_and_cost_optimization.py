@@ -74,6 +74,28 @@ class TestShopifyWebhookHmacHardening:
     def setup_method(self):
         wh._SECRET_CACHE.clear()
 
+    def test_verification_reasons_log_without_header_values(self, monkeypatch, caplog):
+        monkeypatch.setattr(settings, "DEBUG", False)
+        monkeypatch.setattr(wh, "_get_client_secrets", lambda *_: ["fixture-secret"])
+        caplog.set_level("INFO")
+        payload = {"id": 1}
+        raw = json.dumps(payload).encode()
+        for headers in ({}, {"x-shopify-hmac-sha256": "invalid-fixture-hmac"}):
+            with pytest.raises(HTTPException) as error:
+                wh._verify_webhook("shopify", "fixture-client", raw, payload, headers)
+            assert error.value.status_code == 401
+        monkeypatch.setattr(wh, "_SHOP_DOMAIN_CACHE", {"fixture-client": ("expected.myshopify.com", float("inf"))})
+        wh._verify_webhook("shopify", "fixture-client", raw, payload, {
+            "x-shopify-hmac-sha256": _sign_shopify(raw, "fixture-secret"),
+            "x-shopify-shop-domain": "other.myshopify.com",
+            "x-shopify-topic": "fake-topic",
+        })
+        assert "outcome=hmac_missing" in caplog.text
+        assert "outcome=hmac_mismatch" in caplog.text
+        assert "topic=unknown shop=mismatch" in caplog.text
+        for value in ("fixture-client", "fixture-secret", "invalid-fixture-hmac", "other.myshopify.com", "fake-topic"):
+            assert value not in caplog.text
+
     def test_accepts_app_client_secret_and_slug_lookup(self, monkeypatch):
         monkeypatch.setattr(settings, "DEBUG", False)
         rows = [
