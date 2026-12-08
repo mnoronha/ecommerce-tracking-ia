@@ -8,6 +8,24 @@ import pytest
 from app.services import merchant_center as merchant
 
 
+def test_feed_ranges_cover_tail_and_use_exclusive_lower_bound():
+    db = Mock()
+    catalog = db.table.return_value.select.return_value.eq.return_value.eq.return_value.order.return_value.limit.return_value
+    catalog.execute.return_value.data = [{"product_id": "p250"}]
+    catalog.gt.return_value.execute.side_effect = [
+        SimpleNamespace(data=[{"product_id": "p500"}]),
+        SimpleNamespace(data=[]),
+    ]
+    base = {"client_id": "client", "snapshot_date": "2026-12-06"}
+
+    assert list(merchant._feed_product_ranges(db, base)) == [
+        (None, "p250"), ("p250", "p500"), ("p500", None),
+    ]
+    assert [call.args for call in catalog.gt.call_args_list] == [
+        ("product_id", "p250"), ("product_id", "p500"),
+    ]
+
+
 DAY = date(2026, 12, 4)
 PRODUCT = {
     "offerId": "variant:one",

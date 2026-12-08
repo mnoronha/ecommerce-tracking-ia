@@ -299,17 +299,48 @@ def register_developer(merchant_id: str, access_token: str, developer_email: str
 
 # ── Feed health snapshot ──────────────────────────────────────────────────────
 
-def _snapshot_rows(sb, table: str, fields: str, filters: dict):
+def _snapshot_rows(sb, table: str, fields: str, filters: dict, *, product_range=None):
     offset = 0
     while True:
         query = sb.table(table).select(fields).order("id")
         for key, value in filters.items():
             query = query.eq(key, value)
+        if product_range:
+            lower, upper = product_range
+            if lower is not None:
+                query = query.gt("product_id", lower)
+            if upper is not None:
+                query = query.lte("product_id", upper)
         page = query.range(offset, offset + _BATCH_SIZE - 1).execute().data or []
         if not page:
             return
         yield from page
         offset += len(page)
+
+
+def _feed_product_ranges(sb, base: dict):
+    """Bound detail queries by product ID using the existing tenant/product indexes."""
+    lower = None
+    while True:
+        query = (
+            sb.table("merchant_products").select("product_id")
+            .eq("client_id", base["client_id"]).eq("snapshot_date", base["snapshot_date"])
+            .order("product_id").limit(250)
+        )
+        if lower is not None:
+            query = query.gt("product_id", lower)
+        page = query.execute().data or []
+        if not page:
+            yield lower, None
+            return
+        upper = page[-1]["product_id"]
+        yield lower, upper
+        lower = upper
+
+
+def _feed_detail_rows(sb, table: str, fields: str, filters: dict, ranges):
+    for bounds in ranges:
+        yield from _snapshot_rows(sb, table, fields, filters, product_range=bounds)
 
 
 def calculate_feed_health_snapshot(client_id: str, snapshot_date: date) -> int:
@@ -321,26 +352,27 @@ def calculate_feed_health_snapshot(client_id: str, snapshot_date: date) -> int:
         q = sb.table(table).select(count_col, count="exact")
         for k, v in filters.items():
             q = q.eq(k, v)
-        return q.execute().count or 0
+        return q.limit(1).execute().count or 0
 
     def _count_in(table: str, filters: dict, col: str, values: list) -> int:
         q = sb.table(table).select(col, count="exact")
         for k, v in filters.items():
             q = q.eq(k, v)
-        return q.in_(col, values).execute().count or 0
+        return q.in_(col, values).limit(1).execute().count or 0
 
     base = {"client_id": client_id, "snapshot_date": iso}
 
     total        = _count("merchant_products", base)
     out_of_stock = _count_in("merchant_products", base, "availability", ["out_of_stock", "preorder"])
 
-    status_rows = _snapshot_rows(sb, "merchant_product_statuses", "product_id,approval_status", base)
+    ranges = list(_feed_product_ranges(sb, base))
+    status_rows = _feed_detail_rows(sb, "merchant_product_statuses", "product_id,approval_status", base, ranges)
     by_status = defaultdict(set)
     for row in status_rows:
         by_status[row["approval_status"]].add(row["product_id"])
     approved, disapproved, pending = (len(by_status[key]) for key in ("approved", "disapproved", "pending"))
-    issues = list(_snapshot_rows(
-        sb, "merchant_product_issues", "product_id,code,severity", {**base, "is_resolved": False},
+    issues = list(_feed_detail_rows(
+        sb, "merchant_product_issues", "product_id,code,severity", {**base, "is_resolved": False}, ranges,
     ))
 
     errors         = [i for i in issues if i.get("severity") == "error"]
@@ -414,11 +446,14 @@ def detect_resolved_issues(client_id: str, snapshot_date: date) -> None:
         sb, "merchant_product_issues", "id,product_id,code,destination",
         {"client_id": client_id, "snapshot_date": previous_iso, "is_resolved": False},
     ))
+    if not yesterday:
+        return
     today_keys = {
         (r["product_id"], r["code"], r.get("destination") or "")
-        for r in _snapshot_rows(
+        for r in _feed_detail_rows(
             sb, "merchant_product_issues", "product_id,code,destination",
             {"client_id": client_id, "snapshot_date": today_iso},
+            _feed_product_ranges(sb, {"client_id": client_id, "snapshot_date": today_iso}),
         )
     }
 
