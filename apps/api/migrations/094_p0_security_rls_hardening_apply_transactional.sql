@@ -1,14 +1,16 @@
 -- ============================================================================
 -- Transactional Apply & Validation Script for Migration 094 (Supabase SQL Editor)
+-- Revisão 2 (2026-12-04): corrige constraint de *_token_health da Colab55,
+-- localiza o usuário de portal da LK pelo pixel_id real, compara clientes por id
+-- e só conta contratos NÃO publicados da LK na validação (b).
 -- ============================================================================
--- HOW TO RUN IN SUPABASE SQL EDITOR:
---   Pass 1 (Dry-run): Run this file AS-IS (COMMIT is commented out; Postgres/SQL Editor
---     automatically rolls back the open transaction at the end of the request if COMMIT
---     is not executed, or you can uncomment ROLLBACK;). Confirm the NOTICE output:
---     "ALL P0 SECURITY VALIDATIONS PASSED".
---   Pass 2 (Apply): Uncomment `COMMIT;` at the very bottom (leave ROLLBACK commented)
---     and run the entire script in one execution. Any failed assertion raises an
---     EXCEPTION and aborts/rolls back the entire transaction automatically.
+-- COMO RODAR NO SUPABASE SQL EDITOR:
+--   Passo 1 (Ensaio): rode o arquivo como está. A última linha ativa é ROLLBACK;
+--     Resultado esperado: "Success. No rows returned" SEM nenhum erro.
+--     Qualquer falha de validação aparece como ERROR com o texto FAIL(...) ou
+--     VALIDATION_SETUP_ERROR, e nada é gravado.
+--   Passo 2 (Aplicar): comente a linha ROLLBACK; (coloque -- na frente),
+--     descomente COMMIT; e rode o arquivo inteiro UMA única vez.
 -- ============================================================================
 
 BEGIN;
@@ -200,6 +202,8 @@ REVOKE ALL ON public.geo_brand_overview, public.geo_top_sources FROM anon;
 
 -- ----------------------------------------------------------------------------
 -- 7. Clear expired/invalid residual tokens on inactive client Colab55
+--    (CORRIGIDO: 'revoked' não é aceito pelas constraints *_token_health;
+--     valores permitidos: healthy, expiring_soon, expired, invalid, unknown)
 -- ----------------------------------------------------------------------------
 
 UPDATE public.clients
@@ -224,20 +228,30 @@ DECLARE
   v_dipua_id        uuid := '84585b15-acdf-4d07-91b8-e5ae51d22ff5';
   v_lk_id           uuid := '3e20e8b9-c1b5-449f-bc5c-eb0a00704387';
   v_enutri_id       uuid := 'f7731f1b-d132-4a81-ab9d-1bd37c52b8e5';
+  v_lk_pixel        text;
+  v_dipua_pixel     text;
   v_cnt             bigint;
   v_denied          boolean;
   v_tbl             text;
 BEGIN
+  -- Resolve pixel_ids reais a partir dos ids dos clientes
+  SELECT pixel_id INTO v_lk_pixel    FROM public.clients WHERE id = v_lk_id;
+  SELECT pixel_id INTO v_dipua_pixel FROM public.clients WHERE id = v_dipua_id;
+
+  IF v_lk_pixel IS NULL OR v_dipua_pixel IS NULL THEN
+    RAISE EXCEPTION 'VALIDATION_SETUP_ERROR: pixel_id not found for LK (%) or Dipua (%)', v_lk_pixel, v_dipua_pixel;
+  END IF;
+
   -- Resolve real test identities (non-agency LK portal user + agency owner)
   SELECT u.id, u.email INTO v_lk_uid, v_lk_email
   FROM public.client_users cu
   JOIN auth.users u ON lower(u.email) = lower(cu.email)
-  WHERE cu.pixel_id = 'lk-sneakers'
+  WHERE cu.pixel_id = v_lk_pixel
     AND NOT EXISTS (SELECT 1 FROM public.agency_members am WHERE am.user_id = u.id)
   LIMIT 1;
 
   IF v_lk_uid IS NULL THEN
-    RAISE EXCEPTION 'VALIDATION_SETUP_ERROR: No non-agency LK Sneakers portal user found in client_users + auth.users';
+    RAISE EXCEPTION 'VALIDATION_SETUP_ERROR: No non-agency LK Sneakers portal user found (pixel_id=%)', v_lk_pixel;
   END IF;
 
   SELECT u.id, u.email, am.agency_id INTO v_ag_uid, v_ag_email, v_agency_id
@@ -262,16 +276,14 @@ BEGIN
   ]
   LOOP
     v_denied := false;
+    v_cnt := 0;
     BEGIN
       EXECUTE format('SELECT count(*) FROM public.%I', v_tbl) INTO v_cnt;
-      IF v_cnt > 0 THEN
-        RAISE EXCEPTION 'FAIL(a): anon read % rows from public.%', v_cnt, v_tbl;
-      END IF;
     EXCEPTION WHEN insufficient_privilege THEN
       v_denied := true;
     END;
     IF NOT v_denied AND v_cnt > 0 THEN
-      RAISE EXCEPTION 'FAIL(a): anon was not denied on public.%', v_tbl;
+      RAISE EXCEPTION 'FAIL(a): anon read % rows from public.%', v_cnt, v_tbl;
     END IF;
   END LOOP;
 
@@ -327,14 +339,14 @@ BEGIN
   SET LOCAL ROLE authenticated;
 
   -- LK sees own client & own orders
-  SELECT count(*) INTO v_cnt FROM public.clients WHERE client_id = 'lk-sneakers';
+  SELECT count(*) INTO v_cnt FROM public.clients WHERE id = v_lk_id;
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL(b): LK portal user saw % rows for own client (expected 1)', v_cnt; END IF;
 
   SELECT count(*) INTO v_cnt FROM public.orders WHERE client_id = v_lk_id;
   IF v_cnt <= 0 THEN RAISE EXCEPTION 'FAIL(b): LK portal user saw 0 own orders (expected > 0)'; END IF;
 
   -- LK CANNOT see Dipua client, Enutri orders, or Dipua contracts
-  SELECT count(*) INTO v_cnt FROM public.clients WHERE client_id = 'dipua';
+  SELECT count(*) INTO v_cnt FROM public.clients WHERE id = v_dipua_id;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL(b): LK portal user leaked % Dipua client rows', v_cnt; END IF;
 
   SELECT count(*) INTO v_cnt FROM public.orders WHERE client_id = v_enutri_id;
@@ -343,7 +355,11 @@ BEGIN
   SELECT count(*) INTO v_cnt FROM public.agency_report_contracts WHERE client_slug = 'dipua';
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL(b): LK portal user leaked % Dipua contracts', v_cnt; END IF;
 
-  SELECT count(*) INTO v_cnt FROM public.agency_report_contracts WHERE client_slug = 'lk-sneakers';
+  -- LK may see its own PUBLISHED contracts, but never unpublished ones
+  SELECT count(*) INTO v_cnt
+  FROM public.agency_report_contracts
+  WHERE client_slug = 'lk-sneakers'
+    AND upper(COALESCE(contract->>'status', contract->'report'->>'status', '')) <> 'PUBLISHED';
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL(b): LK portal user saw % unpublished LK contracts', v_cnt; END IF;
 
   -- LK sees ONLY own row in client_users
@@ -353,7 +369,7 @@ BEGIN
   -- LK CANNOT insert into client_users (self-escalation blocked)
   v_denied := false;
   BEGIN
-    INSERT INTO public.client_users(email, pixel_id, role) VALUES (v_lk_email, 'dipua-qe5p', 'viewer');
+    INSERT INTO public.client_users(email, pixel_id, role) VALUES (v_lk_email, v_dipua_pixel, 'viewer');
   EXCEPTION WHEN insufficient_privilege THEN
     v_denied := true;
   END;
@@ -426,7 +442,7 @@ BEGIN
 
   RESET ROLE;
 
-  -- Confirm Colab55 tokens cleared
+  -- (d) Confirm Colab55 tokens cleared
   SELECT count(*) INTO v_cnt
   FROM public.clients
   WHERE id = 'c9c57386-3bd1-477f-b9e3-eca8bf794293'
@@ -436,6 +452,9 @@ BEGIN
   RAISE NOTICE 'ALL P0 SECURITY VALIDATIONS PASSED (anon denied, LK isolated, agency intact, Colab55 cleared).';
 END $$;
 
--- Uncomment COMMIT; ONLY after verifying the NOTICE above succeeds with zero errors:
+-- ============================================================================
+-- PASSO 1 (ensaio): deixe como está. ROLLBACK desfaz tudo.
+-- PASSO 2 (aplicar): coloque -- na frente de ROLLBACK; e tire o -- de COMMIT;
+-- ============================================================================
+ROLLBACK;
 -- COMMIT;
--- ROLLBACK;

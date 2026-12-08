@@ -257,7 +257,7 @@ Legenda: `FUNCIONANDO` | `PARCIAL` | `PARADO` | `QUEBRADO` | `SÓ CÓDIGO` | `N�
 ### 3.1 Tabelas sem RLS e Policies Permissivas Críticas
 - **Tabelas com `relrowsecurity = false`:** **`0`** (todas as 134 tabelas têm RLS habilitado).
 - **Tabelas com RLS habilitado e 0 policies:** **`66`** tabelas (majoritariamente `core_*`, `geo_*`, `rag_*`, `ad_spend`, `events`, `tracking_sessions`, `tracking_order_matches`). Por padrão no Postgres, isso é *fail-closed* para `anon`/`authenticated` e acessível apenas ao backend via `service_role`.
-- **FALHA CRÍTICA #1 — Exposição irrestrita para `anon` (`qual = true`) e incidente confirmado em logs (`2026-11-24`):**
+- **FALHA CRÍTICA #1 — Exposição irrestrita para `anon` (`qual = true`):**
   As 6 tabelas abaixo possuem policies `SELECT` com `roles = {anon}` e `qual = true`, somadas a `GRANT SELECT, INSERT, UPDATE, DELETE ... TO anon` no schema `public`:
   1. `clients` (`dash_clients_read`) — expõe colunas de credenciais (todas cifradas em repouso com prefixo `enc:v1:` via Fernet/`CREDENTIALS_KEY` no Railway; nenhum token em texto claro encontrado) e metadados/e-mails de todos os clientes.
   2. `orders` (`dash_orders_read`) — expõe todos os `10.488` pedidos de todos os clientes.
@@ -265,7 +265,7 @@ Legenda: `FUNCIONANDO` | `PARCIAL` | `PARADO` | `QUEBRADO` | `SÓ CÓDIGO` | `N�
   4. `visitors` (`dash_visitors_read`) — expõe `768.807` visitantes.
   5. `webhook_deliveries` (`dash_deliveries_read`) — expõe `25.886` payloads brutos de webhooks Shopify.
   6. `ai_insights` (`dash_insights_read`).
-  - **Evidência forense nos logs (`edge_logs`, retenção verificada de 90 dias: `2026-09-06` a `2026-12-04`):** em **`2026-11-24` (`08:41Z`–`19:49Z`)**, houve extração paginada automatizada usando chave `sb_publishable` (role `anon`) via `curl/8.21.0`, `python-requests/2.32.5` e `Python-urllib/3.14` a partir de `Hostinger Operations UAB` + ~99 IPs residenciais brasileiros rotativos (74 operadoras), com `HTTP 200`/`206` em `clients` (`16` reqs), `orders` (`84` reqs paginando `offset=0..8500+`), `webhook_deliveries` (`134` reqs paginando `offset=0..18250+` + buscas por `additional_cpf_cnpj`, `name`, `email`, `phone` da Enutri) e `visitors` (`13` reqs), além de sondagens de SQLi (`400`) e tentativa `POST /rest/v1/clients` (`401`). Nos demais 13 dias analisados (`2026-11-21..23`, `2026-11-25..12-04`) e amostras (`2026-11-14..15`, `2026-11-19..20`), houve `0` requisições `GET/POST` de `anon` (apenas `OPTIONS` CORS preflight de `https://track.noroia.com.br/`).
+  - Incidente de 24/11/2026 documentado fora do repositório (material jurídico).
   - **Decisão de rotação de credenciais (`2026-12-04`):** como 100% dos segredos em `clients` estavam cifrados (`enc:v1:`) e a `CREDENTIALS_KEY` (exclusiva do Railway) não vazou, optou-se por não rotacionar as credenciais dos 6 clientes ativos neste momento e **revogar/limpar apenas os tokens da cliente inativa `Colab55`** (`meta_access_token` e `google_ads_refresh_token`, já `expired`/`invalid`), incluído na migration `094`.
 - **FALHA CRÍTICA #2 — Quebra de Isolamento Entre Clientes (Escalação Cross-Tenant via `client_users`):**
   - Em `client_users`, a policy `agency_full_access` concede **`cmd = ALL` para `roles = {public}` com `qual = (auth.role() = 'authenticated')`**.
@@ -368,7 +368,7 @@ Avaliação de tudo o que já existe na Noro Platform e pode ser reaproveitado p
 ### 7.1 Testes Externos Somente Leitura Pós-`094` (`legacy anon` + `sb_publishable`)
 Todos os **18 testes externos** contra `https://tucvziseomxiptkcremv.supabase.co/rest/v1/*` (9 endpoints × 2 chaves públicas) retornaram **`HTTP 401`** com código Postgres **`42501` (`permission denied`)**:
 
-| Método | Endpoint | `NEXT_PUBLIC_SUPABASE_ANON_KEY` (legacy `anon`) | `sb_publishable` (usada em 24/11) |
+| Método | Endpoint | `NEXT_PUBLIC_SUPABASE_ANON_KEY` (legacy `anon`) | `sb_publishable` (chave pública) |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/rest/v1/clients` | `HTTP 401` (`184 bytes`, `42501`) | `HTTP 401` (`184 bytes`, `42501`) |
 | `GET` | `/rest/v1/orders` | `HTTP 401` (`182 bytes`, `42501`) | `HTTP 401` (`182 bytes`, `42501`) |
