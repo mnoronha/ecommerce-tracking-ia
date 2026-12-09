@@ -257,7 +257,7 @@ Legenda: `FUNCIONANDO` | `PARCIAL` | `PARADO` | `QUEBRADO` | `SÓ CÓDIGO` | `N�
 ### 3.1 Tabelas sem RLS e Policies Permissivas Críticas
 - **Tabelas com `relrowsecurity = false`:** **`0`** (todas as 134 tabelas têm RLS habilitado).
 - **Tabelas com RLS habilitado e 0 policies:** **`66`** tabelas (majoritariamente `core_*`, `geo_*`, `rag_*`, `ad_spend`, `events`, `tracking_sessions`, `tracking_order_matches`). Por padrão no Postgres, isso é *fail-closed* para `anon`/`authenticated` e acessível apenas ao backend via `service_role`.
-- **FALHA CRÍTICA #1 — Exposição irrestrita para `anon` (`qual = true`) e incidente confirmado em logs (`2026-11-24`):**
+- **FALHA CRÍTICA #1 — Exposição irrestrita para `anon` (`qual = true`):**
   As 6 tabelas abaixo possuem policies `SELECT` com `roles = {anon}` e `qual = true`, somadas a `GRANT SELECT, INSERT, UPDATE, DELETE ... TO anon` no schema `public`:
   1. `clients` (`dash_clients_read`) — expõe colunas de credenciais (todas cifradas em repouso com prefixo `enc:v1:` via Fernet/`CREDENTIALS_KEY` no Railway; nenhum token em texto claro encontrado) e metadados/e-mails de todos os clientes.
   2. `orders` (`dash_orders_read`) — expõe todos os `10.488` pedidos de todos os clientes.
@@ -265,7 +265,7 @@ Legenda: `FUNCIONANDO` | `PARCIAL` | `PARADO` | `QUEBRADO` | `SÓ CÓDIGO` | `N�
   4. `visitors` (`dash_visitors_read`) — expõe `768.807` visitantes.
   5. `webhook_deliveries` (`dash_deliveries_read`) — expõe `25.886` payloads brutos de webhooks Shopify.
   6. `ai_insights` (`dash_insights_read`).
-  - **Evidência forense nos logs (`edge_logs`, retenção verificada de 90 dias: `2026-09-06` a `2026-12-04`):** em **`2026-11-24` (`08:41Z`–`19:49Z`)**, houve extração paginada automatizada usando chave `sb_publishable` (role `anon`) via `curl/8.21.0`, `python-requests/2.32.5` e `Python-urllib/3.14` a partir de `Hostinger Operations UAB` + ~99 IPs residenciais brasileiros rotativos (74 operadoras), com `HTTP 200`/`206` em `clients` (`16` reqs), `orders` (`84` reqs paginando `offset=0..8500+`), `webhook_deliveries` (`134` reqs paginando `offset=0..18250+` + buscas por `additional_cpf_cnpj`, `name`, `email`, `phone` da Enutri) e `visitors` (`13` reqs), além de sondagens de SQLi (`400`) e tentativa `POST /rest/v1/clients` (`401`). Nos demais 13 dias analisados (`2026-11-21..23`, `2026-11-25..12-04`) e amostras (`2026-11-14..15`, `2026-11-19..20`), houve `0` requisições `GET/POST` de `anon` (apenas `OPTIONS` CORS preflight de `https://track.noroia.com.br/`).
+  - Incidente de 24/11/2026 documentado fora do repositório (material jurídico).
   - **Decisão de rotação de credenciais (`2026-12-04`):** como 100% dos segredos em `clients` estavam cifrados (`enc:v1:`) e a `CREDENTIALS_KEY` (exclusiva do Railway) não vazou, optou-se por não rotacionar as credenciais dos 6 clientes ativos neste momento e **revogar/limpar apenas os tokens da cliente inativa `Colab55`** (`meta_access_token` e `google_ads_refresh_token`, já `expired`/`invalid`), incluído na migration `094`.
 - **FALHA CRÍTICA #2 — Quebra de Isolamento Entre Clientes (Escalação Cross-Tenant via `client_users`):**
   - Em `client_users`, a policy `agency_full_access` concede **`cmd = ALL` para `roles = {public}` com `qual = (auth.role() = 'authenticated')`**.
@@ -354,3 +354,38 @@ Avaliação de tudo o que já existe na Noro Platform e pode ser reaproveitado p
 4. **Status Live da Instância Evolution API (WhatsApp):** embora `EVOLUTION_API_URL`/`KEY`/`INSTANCE` existam no Railway, não fizemos chamada externa à instância Evolution (regra de auditoria read-only + ausência de acesso direto de rede no sandbox); portanto, se a instância WhatsApp está conectada hoje é **DESCONHECIDO**.
 5. **Permissões e Status Reais dentro dos Painéis Externos (Meta Business Manager, Google Cloud Console / OAuth Consent Screen, Google Search Console, Shopify Admin, Fireflies Webhook Logs):** verificamos apenas o reflexo observado nos logs do Railway e nos registros de saúde no Supabase (`clients.*_health`, `core_data_sources`, `core_fireflies_events`).
 6. **Valores das Flags Não-Secretas no Railway (`GA4_DISPATCH_MODE`, `CONVERSION_SENDS_DISABLED`, `CONVERSION_SENDS_ALLOW`, `ENABLE_EMBEDDED_SCHEDULER`):** respeitando a regra de nunca exibir valores de variáveis de ambiente, seu estado operacional foi inferido exclusivamente pelos logs do worker e pelos registros reais de `tracking_order_matches` (`ga4_send_result='sent'` para Enutri e `send_guard` bloqueando LK Sneakers).
+
+
+---
+
+## 7. Registro de Remediação P0 (Migration `094`) e Validação Pós-COMMIT
+
+- **PR de Código/BFF mergeado na `main`:** PR #83 (`21372ac`) — BFF autenticado `GET /api/orders/stats`, migração de `dashboard/page.tsx` e `pedidos/page.tsx`, e guard de `agency_members` em `apps/web/proxy.ts`.
+- **Deploy Produção Vercel (`ecommerce-tracking-ia`):** `dpl_DxduJ3id61Fya8sxjNSaczNS1EZ2` → **`READY`** (`target: production`, commit `21372ac`).
+- **Data e hora do `COMMIT` da Migration `094` em Produção (`tucvziseomxiptkcremv`):** **`2026-12-04 18:59:08.265564+00`** (`2026-12-04 15:59:08 BRT`, evidenciado via `public.audit_log` no `UPDATE` de limpeza da `Colab55`).
+- **Versão aplicada:** `094_p0_security_rls_hardening` (versão revisada com `meta_token_health = 'invalid'` e `google_ads_token_health = 'invalid'` para `Colab55`, `has_meta_tok = false`, `has_gads_tok = false`).
+
+### 7.1 Testes Externos Somente Leitura Pós-`094` (`legacy anon` + `sb_publishable`)
+Todos os **18 testes externos** contra `https://tucvziseomxiptkcremv.supabase.co/rest/v1/*` (9 endpoints × 2 chaves públicas) retornaram **`HTTP 401`** com código Postgres **`42501` (`permission denied`)**:
+
+| Método | Endpoint | `NEXT_PUBLIC_SUPABASE_ANON_KEY` (legacy `anon`) | `sb_publishable` (chave pública) |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/rest/v1/clients` | `HTTP 401` (`184 bytes`, `42501`) | `HTTP 401` (`184 bytes`, `42501`) |
+| `GET` | `/rest/v1/orders` | `HTTP 401` (`182 bytes`, `42501`) | `HTTP 401` (`182 bytes`, `42501`) |
+| `GET` | `/rest/v1/visitors` | `HTTP 401` (`186 bytes`, `42501`) | `HTTP 401` (`186 bytes`, `42501`) |
+| `GET` | `/rest/v1/tracking_events` | `HTTP 401` (`200 bytes`, `42501`) | `HTTP 401` (`200 bytes`, `42501`) |
+| `GET` | `/rest/v1/webhook_deliveries` | `HTTP 401` (`206 bytes`, `42501`) | `HTTP 401` (`206 bytes`, `42501`) |
+| `GET` | `/rest/v1/client_users` | `HTTP 401` (`194 bytes`, `42501`) | `HTTP 401` (`194 bytes`, `42501`) |
+| `GET` | `/rest/v1/agency_members` | `HTTP 401` (`198 bytes`, `42501`) | `HTTP 401` (`198 bytes`, `42501`) |
+| `POST` | `/rest/v1/rpc/delete_ghost_orders` | `HTTP 401` (`106 bytes`, `42501`) | `HTTP 401` (`106 bytes`, `42501`) |
+| `POST` | `/rest/v1/rpc/orders_revenue_sum` | `HTTP 401` (`105 bytes`, `42501`) | `HTTP 401` (`105 bytes`, `42501`) |
+
+### 7.2 Supabase Security Advisors — Antes vs. Depois da `094`
+- **`ERROR security_definer_view`:** `2` → **`0`** (`geo_brand_overview` e `geo_top_sources` com `security_invoker=true`).
+- **`WARN anon_security_definer_function_executable`:** `13` → **`0`** (100% eliminados).
+- **`WARN authenticated_security_definer_function_executable`:** `13` → **`1`** (apenas `public.get_user_client_ids()`, mantida intencionalmente como helper RLS para evitar recursão em `clients`; `get_user_agency_ids()` convertida para `SECURITY INVOKER`).
+- **`WARN function_search_path_mutable`:** `13` → **`7`** (todas as 6 funções `SECURITY DEFINER` corrigidas; 7 remanescentes são funções `SECURITY INVOKER` fora do escopo P0).
+
+### 7.3 Validação do BFF `GET /api/orders/stats` em Produção
+- **Sem sessão (produção `dpl_DxduJ3id61Fya8sxjNSaczNS1EZ2`):** `GET /api/orders/stats?mode=revenue_sum&clientId=3e20e8b9-...` → **`HTTP 401`** `{"error":"Unauthorized"}`.
+- **Com sessão autenticada (evidência em `edge_logs` do Supabase):** `2026-12-04T18:46:50.950Z` — chamada real originada da Vercel (`Amazon Data Services Northern Virginia` / `iad1`) executando `POST /rest/v1/rpc/new_returning_stats` com `role = service_role` → **`HTTP 200`**.
