@@ -182,6 +182,9 @@ def main() -> None:
         level=logging.DEBUG if settings.DEBUG else logging.INFO,
         format="%(asctime)s  %(levelname)-8s  %(name)s  %(message)s",
     )
+    # Never emit INFO outbound request URLs (prevents query-string secret leaks in Railway logs)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
 
     stop_event = threading.Event()
 

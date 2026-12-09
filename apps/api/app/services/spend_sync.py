@@ -214,8 +214,8 @@ def _fetch_meta_spend(ad_account_id: str, access_token: str, target_date: date) 
                 "fields":     "spend,impressions,clicks,actions,action_values",
                 "time_range": f'{{"since":"{date_str}","until":"{date_str}"}}',
                 "level":      "account",
-                "access_token": access_token,
             },
+            headers={"Authorization": f"Bearer {access_token}"},
             timeout=15.0,
         )
         if resp.status_code != 200:
@@ -407,8 +407,8 @@ def fetch_meta_spend_monthly(
                 "time_range":     f'{{"since":"{start_date.isoformat()}","until":"{end_date.isoformat()}"}}',
                 "time_increment": "monthly",
                 "level":          "account",
-                "access_token":   access_token,
             },
+            headers={"Authorization": f"Bearer {access_token}"},
             timeout=30.0,
         )
         if resp.status_code != 200:
