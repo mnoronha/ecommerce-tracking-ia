@@ -40,17 +40,18 @@ _TIMEOUT = 8.0
 
 def check_meta(access_token: Optional[str], pixel_id: Optional[str] = None) -> dict:
     """
-    Validates the Meta access token using `/me` — works without APP_SECRET
-    and without requiring the developer account that owns the app to have
-    completed Developer Registration. Falls through to `debug_token` only
-    when the app credentials are present and we want expiry data.
+    Validates the Meta access token using `/me` (Authorization: Bearer header) —
+    works without APP_SECRET and without requiring the developer account that owns
+    the app to have completed Developer Registration. Falls through to `debug_token`
+    only as optional expiry enrichment when app credentials are present.
     """
     if not access_token:
         return {"status": "unknown", "error": "no token configured"}
     try:
         me = httpx.get(
             "https://graph.facebook.com/v19.0/me",
-            params={"access_token": access_token, "fields": "id"},
+            params={"fields": "id"},
+            headers={"Authorization": f"Bearer {access_token}"},
             timeout=_TIMEOUT,
         )
         body = me.json()
@@ -69,26 +70,34 @@ def check_meta(access_token: Optional[str], pixel_id: Optional[str] = None) -> d
         try:
             r = httpx.get(
                 "https://graph.facebook.com/v19.0/debug_token",
-                params={
-                    "input_token":  access_token,
-                    "access_token": f"{settings.META_APP_ID}|{settings.META_APP_SECRET}",
-                },
+                params={"input_token": access_token},
+                headers={"Authorization": f"Bearer {settings.META_APP_ID}|{settings.META_APP_SECRET}"},
                 timeout=_TIMEOUT,
             )
+            if r.status_code != 200:
+                err_code = ((r.json().get("error") or {}).get("code")) if r.content else None
+                logger.warning(
+                    "integrations_health: optional /debug_token HTTP %s (code=%s) ignored because /me succeeded",
+                    r.status_code,
+                    err_code,
+                )
+                return {"status": "healthy", "expires_at": None}
             data = (r.json().get("data") or {})
-            if r.status_code == 200 and data.get("is_valid"):
+            if data.get("is_valid"):
                 expires = int(data.get("expires_at") or 0)
                 now = time.time()
                 if expires and expires - now < 7 * 86400 and expires > now:
                     return {"status": "expiring_soon", "expires_at": expires}
                 if expires and expires <= now:
                     return {"status": "expired"}
-                return {"status": "healthy", "expires_at": expires or None}
+                return {"status": "healthy", "expires_at": expires or None, "never_expires": expires == 0}
             # debug_token failed — that's fine if /me passed. Mark healthy
             # but signal we can't read expiry. Keeps the dashboard green
             # when the only failure is the agency's dev-registration step.
+            logger.warning("integrations_health: optional /debug_token is_valid=False ignored because /me succeeded")
             return {"status": "healthy", "expires_at": None}
-        except Exception:
+        except Exception as exc:
+            logger.warning("integrations_health: optional /debug_token exception (%s) ignored", type(exc).__name__)
             return {"status": "healthy", "expires_at": None}
     return {"status": "healthy", "expires_at": None}
 
@@ -338,6 +347,8 @@ def check_all(client: dict, persist: bool = True) -> dict:
             update[health_col]  = info["status"]
             if info.get("expires_at"):
                 update[checked_col] = datetime.fromtimestamp(info["expires_at"], tz=timezone.utc).isoformat()
+            elif info.get("never_expires"):
+                update[checked_col] = None
             continue
         update[health_col]  = info["status"]
         update[checked_col] = now_iso

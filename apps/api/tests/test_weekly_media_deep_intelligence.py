@@ -189,8 +189,9 @@ class TestSpendSyncMetaConversionValue:
     def test_fetch_meta_spend_extracts_real_conversion_value(self, monkeypatch):
         captured = {}
 
-        def fake_get(url, params=None, timeout=None):
+        def fake_get(url, params=None, headers=None, timeout=None):
             captured["params"] = params
+            captured["headers"] = headers
             return httpx.Response(200, json={
                 "data": [{
                     "spend": "1518.06",
@@ -211,6 +212,8 @@ class TestSpendSyncMetaConversionValue:
         monkeypatch.setattr(spend_sync.httpx, "get", fake_get)
         out = spend_sync._fetch_meta_spend("act_246734409255695", "tok", date(2026, 12, 1))
         assert "action_values" in captured["params"]["fields"]
+        assert "access_token" not in captured["params"]
+        assert captured["headers"] == {"Authorization": "Bearer tok"}
         assert out == {
             "spend": 1518.06,
             "impressions": 77337,

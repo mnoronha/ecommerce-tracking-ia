@@ -64,8 +64,8 @@ def fetch_campaign_insights(
                 ),
                 "time_range": f'{{"since":"{since}","until":"{until}"}}',
                 "level":      "campaign",
-                "access_token": access_token,
             },
+            headers={"Authorization": f"Bearer {access_token}"},
             timeout=15.0,
         )
         if resp.status_code != 200:
@@ -143,8 +143,8 @@ def fetch_campaign_breakdowns(
                 "time_range":   f'{{"since":"{since}","until":"{until}"}}',
                 "level":        "campaign",
                 "breakdowns":   bd_field,
-                "access_token": access_token,
             },
+            headers={"Authorization": f"Bearer {access_token}"},
             timeout=20.0,
         )
         if resp.status_code != 200:
@@ -198,8 +198,8 @@ def fetch_account_balance(account_id: str, access_token: str) -> dict:
             _ACCOUNT_URL.format(account_id=clean_id),
             params={
                 "fields": "balance,currency,funding_source_details,spend_cap,amount_spent",
-                "access_token": access_token,
             },
+            headers={"Authorization": f"Bearer {access_token}"},
             timeout=10.0,
         )
         if resp.status_code != 200:
