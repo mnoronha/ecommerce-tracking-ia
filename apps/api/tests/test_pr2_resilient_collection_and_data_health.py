@@ -310,32 +310,44 @@ def test_compute_health_state_deterministic_matrix():
     ) == "HEALTHY"
 
 
-# ── 5. webhook_deliveries batched 30d retention ──────────────────────────────
+# ── 5. webhook_deliveries batched retention (30d processed / 90d failed) ────
 
 
-def test_purge_old_webhook_deliveries_only_touches_webhook_deliveries():
+def test_purge_old_webhook_deliveries_30d_processed_and_90d_failed_only():
     sb = MagicMock()
     tbl = sb.table.return_value
-    tbl.select.return_value.lt.return_value.limit.return_value.execute.side_effect = [
-        SimpleNamespace(data=[{"id": "w1"}, {"id": "w2"}]),
-    ]
+    # Pass 1 (processed >30d) returns 2 rows; Pass 2 (failed/rejected >90d) returns 1 row
+    q_proc = tbl.select.return_value.lt.return_value.eq.return_value.neq.return_value.limit.return_value.execute
+    q_proc.return_value = SimpleNamespace(data=[{"id": "w-ok-1"}, {"id": "w-ok-2"}])
+    q_fail = tbl.select.return_value.lt.return_value.or_.return_value.limit.return_value.execute
+    q_fail.return_value = SimpleNamespace(data=[{"id": "w-fail-1"}])
 
     with patch.object(retention, "get_supabase", return_value=sb):
-        res = retention.purge_old_webhook_deliveries(days=30, batch=200, use_direct_pg=False)
+        res = retention.purge_old_webhook_deliveries(days=30, failed_days=90, batch=200, use_direct_pg=False)
 
-    assert res["deleted"] == 2
-    assert res["batches"] == 1
+    assert res["deleted"] == 3
+    assert res["deleted_processed"] == 2
+    assert res["deleted_failed"] == 1
+    assert res["batches"] == 2
     assert res["engine"] == "postgrest"
+    # Verify cutoff_failed is ~60 days earlier than cutoff (90d vs 30d)
+    dt_proc = datetime.fromisoformat(res["cutoff"])
+    dt_fail = datetime.fromisoformat(res["cutoff_failed"])
+    assert 59 <= (dt_proc - dt_fail).days <= 61
+    # Must touch ONLY webhook_deliveries
     for call in sb.table.call_args_list:
         assert call.args[0] == "webhook_deliveries"
+    # Verify processed filter was explicitly applied
+    tbl.select.return_value.lt.return_value.eq.assert_called_with("status", "processed")
+    tbl.select.return_value.lt.return_value.eq.return_value.neq.assert_called_with("signature_valid", False)
 
 
-# ── 6. Scheduler registration check ──────────────────────────────────────────
+# ── 6. Scheduler registration & non-collision check ─────────────────────────
 
 
-def test_scheduler_registers_pr2_overnight_and_tracked_jobs():
+def test_scheduler_registers_pr2_overnight_jobs_with_safe_spacing():
     scheduler, _ = build_scheduler()
-    job_ids = {j.id for j in scheduler.get_jobs()}
+    jobs = {j.id: j for j in scheduler.get_jobs()}
     for expected in (
         "spend_sync_daily",
         "spend_gap_backfill_nightly",
@@ -343,5 +355,21 @@ def test_scheduler_registers_pr2_overnight_and_tracked_jobs():
         "shopify_nightly_reconcile_30d",
         "shopify_api_sync",
         "integrations_health_hourly",
+        "tracking_events_retention_weekly",
     ):
-        assert expected in job_ids, f"Missing job {expected}"
+        assert expected in jobs, f"Missing job {expected}"
+
+    def _cron_minutes(job) -> int:
+        fields = {f.name: str(f) for f in job.trigger.fields}
+        return int(fields["hour"]) * 60 + int(fields["minute"])
+
+    wh_min = _cron_minutes(jobs["webhook_deliveries_retention_nightly"])
+    te_min = _cron_minutes(jobs["tracking_events_retention_weekly"])
+    sb_min = _cron_minutes(jobs["spend_gap_backfill_nightly"])
+    sh_min = _cron_minutes(jobs["shopify_nightly_reconcile_30d"])
+
+    # Webhook retention must be >= 60 minutes away from weekly tracking_events retention (Sun 04:00 UTC)
+    assert abs(wh_min - te_min) >= 60
+    # None of the 3 new jobs may collide inside 03:45–04:30 UTC (00:45–01:30 BRT)
+    for m in (wh_min, sb_min, sh_min):
+        assert not (225 <= m <= 270), f"Job scheduled inside 03:45-04:30 UTC heavy window: {m} min"

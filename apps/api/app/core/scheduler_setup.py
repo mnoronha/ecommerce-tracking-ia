@@ -224,21 +224,24 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
         max_instances=1,
         misfire_grace_time=3600,
     )
+    # Overnight batched hygiene & backfill jobs — spaced away from Sunday 04:00 UTC
+    # (`tracking_events_retention_weekly`), Monday 03:00/04:15 UTC (AI Presence),
+    # and the 03:45–04:30 UTC (00:45–01:30 BRT) heavy window.
     scheduler.add_job(
-        _run_spend_gap_backfill_nightly,
+        _run_webhook_deliveries_retention_nightly,
         "cron",
-        hour=3,
-        minute=45,
-        id="spend_gap_backfill_nightly",
+        hour=2,
+        minute=0,
+        id="webhook_deliveries_retention_nightly",
         max_instances=1,
         misfire_grace_time=3600,
     )
     scheduler.add_job(
-        _run_webhook_deliveries_retention_nightly,
+        _run_spend_gap_backfill_nightly,
         "cron",
-        hour=4,
-        minute=15,
-        id="webhook_deliveries_retention_nightly",
+        hour=3,
+        minute=30,
+        id="spend_gap_backfill_nightly",
         max_instances=1,
         misfire_grace_time=3600,
     )
@@ -246,7 +249,7 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
         _run_shopify_nightly_reconcile,
         "cron",
         hour=4,
-        minute=30,
+        minute=40,
         id="shopify_nightly_reconcile_30d",
         max_instances=1,
         misfire_grace_time=3600,
