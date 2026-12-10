@@ -1,0 +1,71 @@
+"""Data contracts and check catalog metadata for noro_presence."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Optional
+
+AUDIT_VERSION = "1"
+SCORING_VERSION = "1"
+CHECKS_VERSION = "1"
+METHODOLOGY_VERSION = "1"
+
+# Status -> numeric score weight (PRD v2, scoring_version 1)
+STATUS_SCORE: dict[str, float] = {
+    "PASS": 1.0,
+    "WARN": 0.5,
+    "FAIL": 0.0,
+}
+
+CONFIDENCE_RANK: dict[str, int] = {
+    "LOW": 1,
+    "MEDIUM": 2,
+    "HIGH": 3,
+}
+RANK_TO_CONFIDENCE: dict[int, str] = {1: "LOW", 2: "MEDIUM", 3: "HIGH"}
+
+# Check catalog: check_id -> (area, default_weight)
+CHECK_CATALOG: dict[str, tuple[str, int]] = {
+    "geo.appearance": ("ai", 3),
+    "feed.disapprovals": ("google", 3),
+    "feed.attributes": ("google", 3),
+    "feed.custom_labels": ("google", 2),
+    "schema.product": ("seo", 3),
+    "schema.local": ("seo", 3),
+    "access.robots": ("seo", 3),
+    "perf.cwv": ("seo", 2),
+    "local.gbp_complete": ("local", 3),
+    "rep.reviews": ("local", 3),
+    "track.ai_sources": ("measurement", 2),
+    "search_console.health": ("measurement", 1),
+}
+
+
+@dataclass
+class FindingSpec:
+    check_id: str
+    entity: str
+    severity: str  # LOW | MEDIUM | HIGH | CRITICAL
+    owner: str  # NOROLABS_MEDIA | NOROLABS_SEO | NOROLABS_TRACKING | CLIENT | DEVELOPER | ECOMMERCE_PLATFORM | UNKNOWN
+    summary: str
+    recommendation: str
+    evidence: dict[str, Any] = field(default_factory=dict)
+    confidence: str = "MEDIUM"  # LOW | MEDIUM | HIGH
+    regulatory_review: bool = False
+
+    def fingerprint_for(self, client_slug: str) -> str:
+        return f"{client_slug}:{self.check_id}:{self.entity}"
+
+
+@dataclass
+class CheckResult:
+    check_id: str
+    area: str
+    status: str  # PASS | WARN | FAIL | UNKNOWN | NOT_APPLICABLE | NOT_TESTED | ERROR
+    weight: int
+    confidence: Optional[str] = None  # LOW | MEDIUM | HIGH
+    sample_coverage: Optional[float] = None
+    evidence_snapshot: dict[str, Any] = field(default_factory=dict)
+    findings: list[FindingSpec] = field(default_factory=list)
+    check_version: str = CHECKS_VERSION
+    methodology_version: str = METHODOLOGY_VERSION
