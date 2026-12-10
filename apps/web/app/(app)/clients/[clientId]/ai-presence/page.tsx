@@ -43,7 +43,10 @@ interface AreaCard {
 
 interface CompetitorItem {
   domain: string
+  display_name?: string
   mentions: number
+  category?: string
+  category_label?: string
 }
 
 interface IntentMetrics {
@@ -576,6 +579,20 @@ export default function AiPresencePage() {
     (d) => sourceCatFilter === 'ALL' || d.category === sourceCatFilter,
   )
 
+  const schemaCheck = data.checks.find((c) => c.check_id === 'schema.product')
+  const schemaEv = (schemaCheck?.evidence_snapshot ?? {}) as {
+    sampled_count?: number
+    valid_count?: number
+    invalid_urls?: string[]
+  }
+  const schemaInvalidCount = Array.isArray(schemaEv.invalid_urls) ? schemaEv.invalid_urls.length : 0
+  const schemaSampledCount =
+    typeof schemaEv.sampled_count === 'number' ? schemaEv.sampled_count : schemaInvalidCount
+  const schemaValidCount =
+    typeof schemaEv.valid_count === 'number'
+      ? schemaEv.valid_count
+      : Math.max(0, schemaSampledCount - schemaInvalidCount)
+
   return (
     <div className="max-w-7xl mx-auto px-6 py-6 space-y-6">
       {/* Header */}
@@ -691,7 +708,8 @@ export default function AiPresencePage() {
               ) : (
                 <Download size={13} className="text-amber-400" />
               )}
-              Sem GTIN Online (.csv)
+              Sem GTIN Online
+              {feed?.online?.missing_gtin != null ? ` (${fmtInt(feed.online.missing_gtin)})` : ''} (.csv)
             </button>
             <button
               type="button"
@@ -704,7 +722,8 @@ export default function AiPresencePage() {
               ) : (
                 <Download size={13} className="text-rose-400" />
               )}
-              Erros Merchant Online (.csv)
+              Erros Merchant Online
+              {feed?.online?.products_with_errors != null ? ` (${fmtInt(feed.online.products_with_errors)})` : ''} (.csv)
             </button>
             <button
               type="button"
@@ -717,9 +736,20 @@ export default function AiPresencePage() {
               ) : (
                 <Download size={13} className="text-sky-400" />
               )}
-              Schema Product Inválido (.csv)
+              Schema Product Inválido
+              {schemaSampledCount > 0 ? ` (${schemaInvalidCount} de ${schemaSampledCount} testadas)` : ''} (.csv)
             </button>
           </div>
+
+          {schemaSampledCount > 0 && (
+            <p className="text-[11px] text-slate-400">
+              Amostra de schema: {schemaInvalidCount}{' '}
+              {schemaInvalidCount === 1 ? 'inválida' : 'inválidas'} de {schemaSampledCount} páginas de produto testadas
+              {schemaValidCount > 0
+                ? ` (${schemaValidCount} ${schemaValidCount === 1 ? 'válida não entra' : 'válidas não entram'} na lista de correção).`
+                : '.'}
+            </p>
+          )}
 
           {exportError && (
             <div className="text-xs text-rose-300 flex items-center gap-1.5">
@@ -1166,7 +1196,7 @@ export default function AiPresencePage() {
                     <h3 className="text-xs font-semibold text-slate-300">
                       {isClinic
                         ? 'Fontes e domínios mais citados nas respostas'
-                        : 'Concorrentes mais citados (sem marca)'}
+                        : 'Domínios mais citados (sem marca)'}
                     </h3>
                     {(aiVis.non_brand_top_competitors ?? []).length === 0 ? (
                       <p className="text-xs text-slate-500">Nenhum domínio terceiro registrado.</p>
@@ -1175,11 +1205,16 @@ export default function AiPresencePage() {
                         {(aiVis.non_brand_top_competitors ?? []).slice(0, 8).map((c) => (
                           <li
                             key={c.domain}
-                            className="flex items-center justify-between text-xs text-slate-300"
+                            className="flex items-center justify-between gap-2 text-xs text-slate-300"
                           >
-                            <span className="truncate pr-2 flex items-center gap-1.5">
+                            <span className="truncate flex items-center gap-1.5">
                               <Globe size={12} className="text-slate-500 shrink-0" />
-                              {c.domain}
+                              <span className="truncate">{c.domain}</span>
+                              {c.category_label && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 shrink-0">
+                                  {c.category_label}
+                                </span>
+                              )}
                             </span>
                             <span className="text-slate-400 font-mono shrink-0">
                               {c.mentions}x
@@ -1198,15 +1233,17 @@ export default function AiPresencePage() {
           {sourceMap && sourceMap.available && (
             <section className="bg-[#151b27] border border-[#2a2f3e] rounded-xl p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Globe size={16} className="text-indigo-400" />
                   <h2 className="text-sm font-semibold text-white">
                     Mapa de Fontes Citadas (Onde a Marca Não Apareceu)
                   </h2>
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-500/15 text-indigo-200 border border-indigo-500/35">
+                    Amostra: {sourceMap.summary.missed_with_sources}/{sourceMap.summary.missed_non_brand_total} respostas sem marca com URL
+                  </span>
                 </div>
                 <span className="text-[11px] text-slate-400">
-                  {sourceMap.summary.unique_domains} domínios · {sourceMap.summary.total_url_citations} URLs em{' '}
-                  {sourceMap.summary.missed_with_sources} de {sourceMap.summary.missed_non_brand_total} respostas sem marca
+                  {sourceMap.summary.unique_domains} domínios · {sourceMap.summary.total_url_citations} URLs citadas
                   {sourceMap.collection_date ? ` · Coleta ${fmtShortDate(sourceMap.collection_date)}` : ''}
                 </span>
               </div>
@@ -1261,7 +1298,9 @@ export default function AiPresencePage() {
                       <tr className="border-b border-[#2a2f3e] text-slate-400">
                         <th className="py-2 pr-3 font-medium">Domínio</th>
                         <th className="py-2 px-3 font-medium">Categoria</th>
-                        <th className="py-2 px-3 font-medium text-right">Respostas / URLs</th>
+                        <th className="py-2 px-3 font-medium text-right">
+                          Respostas (amostra {sourceMap.summary.missed_with_sources}/{sourceMap.summary.missed_non_brand_total}) · URLs
+                        </th>
                         <th className="py-2 px-3 font-medium">IAs</th>
                         <th className="py-2 px-3 font-medium">Tipos de pergunta</th>
                         <th className="py-2 pl-3 font-medium">Exemplos de URL</th>
@@ -1280,7 +1319,8 @@ export default function AiPresencePage() {
                             </span>
                           </td>
                           <td className="py-2.5 px-3 text-right font-mono text-slate-200">
-                            {d.responses_cited}x <span className="text-slate-500">({d.url_citations})</span>
+                            {d.responses_cited}/{sourceMap.summary.missed_with_sources}{' '}
+                            <span className="text-slate-500">({d.url_citations} URLs)</span>
                           </td>
                           <td className="py-2.5 px-3 text-slate-300">
                             {d.platform_labels.join(', ')}

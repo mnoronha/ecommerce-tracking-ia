@@ -169,6 +169,8 @@ def test_build_presence_export_datasets_paginates_and_filters_online_only():
                         "status": "WARN",
                         "fetched_at": "2026-12-10T10:00:00Z",
                         "evidence_snapshot": {
+                            "sampled_count": 3,
+                            "valid_count": 1,
                             "invalid_urls": [
                                 "https://lksneakers.com.br/products/kasina-x-nike-air-max-1-won-ang-grey",
                                 "https://lksneakers.com.br/products/nike-sb-dunk-low-court-purple",
@@ -188,9 +190,11 @@ def test_build_presence_export_datasets_paginates_and_filters_online_only():
     err_row = bundle["datasets"]["merchant_errors"]["rows"][0]
     assert err_row[3] == "SKU-0"
     assert "Inappropriate image" in err_row[7]
-    # Schema invalid URLs
+    # Schema invalid URLs + coherent sample metadata (2 invalid of 3 tested, 1 valid)
     assert bundle["counts"]["schema_invalid"] == 2
+    assert bundle["schema_sample"] == {"sampled_count": 3, "valid_count": 1, "invalid_count": 2}
     assert bundle["datasets"]["schema_invalid"]["rows"][0][1] == "kasina-x-nike-air-max-1-won-ang-grey"
+    assert bundle["datasets"]["schema_invalid"]["rows"][0][3] == "2 inválidas de 3 testadas (1 válida)"
 
 
 def test_export_endpoint_requires_auth_and_serves_xlsx_and_csv():

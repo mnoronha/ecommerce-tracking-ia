@@ -66,6 +66,7 @@ interface ClientViewPayload {
   competitors_split: {
     competitor_stores: CompetitorEntry[]
     cited_brands: CompetitorEntry[]
+    editorial_sources?: CompetitorEntry[]
   }
   action_plan: {
     client_team_title: string
@@ -547,6 +548,15 @@ export default function AiPresenceReportDraftPage() {
                     </div>
                   )}
                 </div>
+                {(cv.competitors_split.editorial_sources?.length ?? 0) > 0 && (
+                  <p className="text-[11px] text-slate-400">
+                    Sites editoriais e guias também citados (não são lojas concorrentes):{' '}
+                    {cv.competitors_split.editorial_sources!
+                      .map((e) => `${e.name} (${e.mentions} citações)`)
+                      .join(', ')}
+                    .
+                  </p>
+                )}
               </section>
             )}
           </article>
@@ -827,13 +837,21 @@ export default function AiPresenceReportDraftPage() {
           {report.source_map && report.source_map.available && (
             <section className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-white">
-                  3b. Mapa de Fontes Citadas (Perguntas Sem Marca em que o Cliente Não Apareceu)
-                </h2>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-semibold text-white">
+                    3b. Mapa de Fontes Citadas (Perguntas Sem Marca em que o Cliente Não Apareceu)
+                  </h2>
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-500/15 text-indigo-200 border border-indigo-500/35">
+                    Amostra: {report.source_map.summary.missed_with_sources}/
+                    {report.source_map.summary.missed_non_brand_total} respostas sem marca com URL
+                  </span>
+                </div>
                 <span className="text-[11px] text-slate-400">
                   {report.source_map.summary.unique_domains} domínios · {report.source_map.summary.total_url_citations}{' '}
-                  URLs em {report.source_map.summary.missed_with_sources}/{report.source_map.summary.missed_non_brand_total}{' '}
-                  respostas
+                  URLs citadas
+                  {report.source_map.summary.missed_without_sources > 0
+                    ? ` (${report.source_map.summary.missed_without_sources} sem URL)`
+                    : ''}
                 </span>
               </div>
 
@@ -854,7 +872,10 @@ export default function AiPresenceReportDraftPage() {
                       <tr className="border-b border-[#2a2f3e] text-slate-400">
                         <th className="py-1.5 pr-3 font-medium">Domínio</th>
                         <th className="py-1.5 px-3 font-medium">Categoria</th>
-                        <th className="py-1.5 px-3 font-medium text-right">Respostas (URLs)</th>
+                        <th className="py-1.5 px-3 font-medium text-right">
+                          Respostas (amostra {report.source_map.summary.missed_with_sources}/
+                          {report.source_map.summary.missed_non_brand_total}) · URLs
+                        </th>
                         <th className="py-1.5 px-3 font-medium">IAs</th>
                         <th className="py-1.5 pl-3 font-medium">Tipo de pergunta</th>
                       </tr>
@@ -868,7 +889,7 @@ export default function AiPresenceReportDraftPage() {
                           </td>
                           <td className="py-1.5 px-3">{d.category_label}</td>
                           <td className="py-1.5 px-3 text-right font-mono">
-                            {d.responses_cited}x ({d.url_citations})
+                            {d.responses_cited}/{report.source_map!.summary.missed_with_sources} ({d.url_citations} URLs)
                           </td>
                           <td className="py-1.5 px-3">{d.platform_labels.join(', ')}</td>
                           <td className="py-1.5 pl-3">{d.question_type_labels.join(', ')}</td>

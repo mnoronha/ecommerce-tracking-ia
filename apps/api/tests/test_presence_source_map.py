@@ -142,3 +142,60 @@ def test_source_map_omits_comparacao_for_clinica_cfm():
     sm = build_missed_source_map_from_rows(rows, prompts, vertical="clinica", collection_date="2026-12-10")
     assert sm["summary"]["missed_non_brand_total"] == 1
     assert [d["domain"] for d in sm["domains"]] == ["sbcp.org.br"]
+
+
+def test_client_report_and_source_map_classify_domains_identically():
+    from app.routers.presence import _split_competitors
+
+    # Known stores stay `competitor_stores` even if cited via a /blogs/ URL
+    assert classify_source_domain("thegamecollective.com.br", ["https://thegamecollective.com.br/blogs/news/post"]) == "competitor_stores"
+    assert classify_source_domain("juicysneakers.com.br", ["https://juicysneakers.com.br/blogs/sneaker-news/x"]) == "competitor_stores"
+    # Editorial & coupon portals are ALWAYS `media_blogs`, never competitor stores
+    assert classify_source_domain("90sneakers.com") == "media_blogs"
+    assert classify_source_domain("cupomonline.com.br") == "media_blogs"
+
+    split = _split_competitors(
+        [
+            {"domain": "nike.com.br", "mentions": 7},
+            {"domain": "palmtree48.com.br", "mentions": 7},
+            {"domain": "juicysneakers.com.br", "mentions": 6},
+            {"domain": "90sneakers.com", "mentions": 5},
+            {"domain": "cupomonline.com.br", "mentions": 3},
+            {"domain": "artwalk.com.br", "mentions": 5},
+            {"domain": "thegamecollective.com.br", "mentions": 2},
+        ],
+        vertical="ecommerce",
+    )
+    store_doms = {s["domain"] for s in split["competitor_stores"]}
+    brand_doms = {b["domain"] for b in split["cited_brands"]}
+    editorial_doms = {e["domain"] for e in split["editorial_sources"]}
+
+    assert "90sneakers.com" not in store_doms
+    assert "cupomonline.com.br" not in store_doms
+    assert editorial_doms == {"90sneakers.com", "cupomonline.com.br"}
+    assert brand_doms == {"nike.com.br"}
+    assert store_doms == {"palmtree48.com.br", "juicysneakers.com.br", "artwalk.com.br", "thegamecollective.com.br"}
+
+
+def test_plain_action_item_schema_product_reports_exact_invalid_and_sampled_counts():
+    from app.routers.presence import _plain_action_item
+
+    team, item = _plain_action_item(
+        {
+            "fingerprint": "lk-sneakers:schema.product:sitemap_sample",
+            "owner": "DEVELOPER",
+            "evidence": {
+                "sampled_count": 3,
+                "valid_count": 1,
+                "invalid_urls": [
+                    "https://lksneakers.com.br/products/p1",
+                    "https://lksneakers.com.br/products/p2",
+                ],
+            },
+        },
+        vertical="ecommerce",
+    )
+    assert team == "client"
+    assert "2 de 3" in item["title"]
+    assert "2 de 3 páginas de produto testadas" in item["why"]
+    assert "1 estava válida" in item["why"]

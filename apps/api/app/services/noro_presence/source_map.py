@@ -110,6 +110,9 @@ _MARKETPLACE_DOMAINS = frozenset({
     "shopee.com.br",
     "farfetch.com",
     "enjoei.com.br",
+    "etsy.com",
+    "elo7.com.br",
+    "creema.jp",
     "stockx.com",
     "goat.com",
     "novelship.com",
@@ -147,12 +150,14 @@ _MEDIA_BLOG_DOMAINS = frozenset({
     "instagram.com",
     "tiktok.com",
     "linkedin.com", "pt.linkedin.com",
-    "thegamecollective.com.br",
     "thesolesupplier.co.uk",
     "nicekicks.com",
-    "8and9.com",
     "parkshopping.com.br",
     "gq.globo.com", "globo.com",
+    "ig.com.br", "gente.ig.com.br",
+    "bahianoticias.com.br",
+    "melhorcomprar.com.br",
+    "abest.com.br",
     "sneakersbr.co",
     "snkcult.com.br",
     "my-best.com", "br.my-best.com",
@@ -168,9 +173,35 @@ _MEDIA_BLOG_DOMAINS = frozenset({
     "wikipedia.org", "pt.wikipedia.org",
 })
 
+# Confirmed e-commerce stores (prevents `/blog/` URL heuristics from flipping a store into `media_blogs`)
+_KNOWN_STORE_DOMAINS = frozenset({
+    "palmtree48.com.br",
+    "juicysneakers.com.br",
+    "artwalk.com.br",
+    "maze.com.br",
+    "sneakersnew.com.br",
+    "gdlp.com.br",
+    "guadalupestore.com.br",
+    "lojavirus.com.br",
+    "youridstore.com.br",
+    "thehypestore.com.br",
+    "sunika.com.br",
+    "authenticfeet.com.br",
+    "thegamecollective.com.br",
+    "wtennis.com.br",
+    "b2online.com.br",
+    "endclothing.com",
+    "dtlr.com",
+    "8and9.com",
+    "sivasdescalzo.com",
+    "korossy.com.br",
+    "shopdoscristais.com.br",
+    "usealmabrasileira.com.br",
+})
+
 _DOMAIN_DISPLAY_NAMES: dict[str, str] = {
     "artwalk.com.br": "Artwalk",
-    "gdlp.com.br": "Guadalupe Store (gdlp.com.br)",
+    "gdlp.com.br": "Guadalupe Store",
     "guadalupestore.com.br": "Guadalupe Store",
     "maze.com.br": "Maze",
     "lojavirus.com.br": "Loja Virus",
@@ -183,15 +214,24 @@ _DOMAIN_DISPLAY_NAMES: dict[str, str] = {
     "juicysneakers.com.br": "Juicy Sneakers",
     "sneakersnew.com.br": "Sneakers New",
     "authenticfeet.com.br": "Authentic Feet",
+    "korossy.com.br": "Korossy",
+    "shopdoscristais.com.br": "Shop dos Cristais",
+    "usealmabrasileira.com.br": "Alma Brasileira",
     "droper.app": "Droper",
     "centauro.com.br": "Centauro",
     "netshoes.com.br": "Netshoes",
     "dafiti.com.br": "Dafiti",
     "novelship.com": "Novelship",
     "kickscrew.com": "KicksCrew",
-    "nike.com.br": "Nike Brasil",
-    "newbalance.com.br": "New Balance Brasil",
-    "adidas.com.br": "Adidas Brasil",
+    "nike.com.br": "Nike",
+    "nike.com": "Nike",
+    "newbalance.com.br": "New Balance",
+    "newbalance.com": "New Balance",
+    "adidas.com.br": "Adidas",
+    "adidas.com": "Adidas",
+    "onitsukatiger.com": "Onitsuka Tiger",
+    "asics.com.br": "Asics",
+    "salomon.com": "Salomon",
     "autry-usa.com": "Autry",
     "90sneakers.com": "90 Sneakers",
     "cupomonline.com.br": "Cupom Online",
@@ -274,6 +314,8 @@ def classify_source_domain(domain: str, sample_urls: Optional[list[str]] = None)
         return "brands"
     if dom in _MEDIA_BLOG_DOMAINS or any(dom.endswith("." + d) for d in _MEDIA_BLOG_DOMAINS):
         return "media_blogs"
+    if dom in _KNOWN_STORE_DOMAINS or any(dom.endswith("." + d) for d in _KNOWN_STORE_DOMAINS):
+        return "competitor_stores"
 
     # Path heuristics for unclassified domains
     paths = [urlparse(u).path.lower() for u in (sample_urls or []) if u]
