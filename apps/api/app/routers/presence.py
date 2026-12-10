@@ -17,15 +17,21 @@ from __future__ import annotations
 import logging
 import re
 from datetime import date, timedelta
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
 
 from ..agency_api.v1.auth import AuthContext, SCOPE_ADMIN_ONLY, SCOPE_INTERNAL_OPERATOR
 from ..core.security_audit import record_admin_audit
 from ..database import get_supabase
 from ..services.noro_presence.engine import resolve_domain, resolve_vertical, run_presence_audit
+from ..services.noro_presence.export import (
+    build_presence_export_datasets,
+    render_csv_bytes,
+    render_xlsx_bytes,
+)
 from ..services.noro_presence.models import (
     CHECK_CATALOG,
     build_client_methodology_note,
@@ -1002,6 +1008,67 @@ def get_presence_report_draft(pixel_id: str):
         "methodology_note": payload["methodology_note"],
         "client_view": _build_client_view(sb, payload),
     }
+
+
+@router.get(
+    "/{pixel_id}/export",
+    summary="Exporta listas acionáveis AI Presence (CSV/XLSX, somente agência, zero PII)",
+)
+def export_presence_lists(
+    pixel_id: str,
+    format: Literal["xlsx", "csv"] = Query("xlsx", description="Formato do arquivo: xlsx (3 abas) ou csv"),
+    dataset: Literal["all", "missing_gtin", "merchant_errors", "schema_invalid"] = Query(
+        "all",
+        description="Conjunto: all (apenas xlsx), missing_gtin, merchant_errors ou schema_invalid",
+    ),
+):
+    sb = get_supabase()
+    client = _resolve_client(pixel_id)
+    slug = re.sub(r"[^a-z0-9_-]+", "-", str(client.get("client_id") or client.get("pixel_id") or pixel_id).lower()).strip("-") or "cliente"
+    bundle = build_presence_export_datasets(sb, client)
+    snap_suffix = (bundle.get("snapshot_date") or date.today().isoformat()).replace("-", "")
+    datasets = bundle["datasets"]
+
+    if format == "csv":
+        if dataset == "all":
+            raise HTTPException(
+                status_code=400,
+                detail="Para CSV informe dataset=missing_gtin, merchant_errors ou schema_invalid; para todas as abas use format=xlsx.",
+            )
+        ds = datasets[dataset]
+        payload = render_csv_bytes(ds["headers"], ds["rows"])
+        filename = f"ai-presence-{slug}-{dataset}-{snap_suffix}.csv"
+        return Response(
+            content=payload,
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "X-Export-Row-Count": str(len(ds["rows"])),
+                "Cache-Control": "no-store",
+            },
+        )
+
+    selected_keys = (
+        ["missing_gtin", "merchant_errors", "schema_invalid"]
+        if dataset == "all"
+        else [dataset]
+    )
+    sheets = [
+        (datasets[k]["sheet_name"], datasets[k]["headers"], datasets[k]["rows"])
+        for k in selected_keys
+    ]
+    total_rows = sum(len(datasets[k]["rows"]) for k in selected_keys)
+    payload = render_xlsx_bytes(sheets)
+    filename = f"ai-presence-{slug}-{dataset}-{snap_suffix}.xlsx"
+    return Response(
+        content=payload,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Export-Row-Count": str(total_rows),
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.post(
