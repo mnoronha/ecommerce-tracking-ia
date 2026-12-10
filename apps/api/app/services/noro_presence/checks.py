@@ -213,25 +213,30 @@ def load_merchant_channel_stats(sb, client_id: str, snapshot_date: str) -> dict[
     if not channels:
         return {"sampled": 0, "channels": {}, "has_status_split": False}
 
-    # 2. Scan merchant_product_statuses (approval_status per product_id)
+    # 2. Scan merchant_product_statuses via keyset pagination (id > last_id) to avoid OFFSET timeouts
     prod_flags: dict[str, dict[str, bool]] = {}
-    offset = 0
-    while offset < _ISSUE_MAX_ROWS:
+    last_id: Optional[str] = None
+    scanned_statuses = 0
+    while scanned_statuses < 150_000:
         try:
-            s_rows = (
+            q = (
                 sb.table("merchant_product_statuses")
-                .select("product_id,approval_status")
+                .select("id,product_id,approval_status")
                 .eq("client_id", client_id)
                 .eq("snapshot_date", snapshot_date)
                 .order("id")
-                .range(offset, offset + _PRODUCT_BATCH_SIZE - 1)
-                .execute()
-            ).data or []
+                .limit(_PRODUCT_BATCH_SIZE)
+            )
+            if last_id:
+                q = q.gt("id", last_id)
+            s_rows = q.execute().data or []
         except Exception as exc:
             logger.warning("noro_presence: statuses scan failed: %s", exc)
             break
         if not s_rows:
             break
+        last_id = s_rows[-1]["id"]
+        scanned_statuses += len(s_rows)
         for r in s_rows:
             pid = r.get("product_id")
             if not pid:
@@ -246,7 +251,6 @@ def load_merchant_channel_stats(sb, client_id: str, snapshot_date: str) -> dict[
                 flags["app"] = True
         if len(s_rows) < _PRODUCT_BATCH_SIZE:
             break
-        offset += _PRODUCT_BATCH_SIZE
 
     has_status_split = bool(prod_flags)
     for pid, flags in prod_flags.items():
@@ -259,46 +263,46 @@ def load_merchant_channel_stats(sb, client_id: str, snapshot_date: str) -> dict[
         elif flags["app"]:
             bucket["approved_only"] += 1
 
-    # 3. Scan merchant_product_issues (severity + code per product_id)
+    # 3. Scan merchant_product_issues (errors only, keyset pagination id > last_id)
     err_prods_by_ch: dict[str, set[str]] = {}
-    warn_prods_by_ch: dict[str, set[str]] = {}
     err_codes_by_ch: dict[str, dict[str, set[str]]] = {}
-    offset = 0
-    while offset < _ISSUE_MAX_ROWS:
+    last_id = None
+    scanned_issues = 0
+    while scanned_issues < 150_000:
         try:
-            i_rows = (
+            q = (
                 sb.table("merchant_product_issues")
-                .select("product_id,severity,code")
+                .select("id,product_id,severity,code")
                 .eq("client_id", client_id)
                 .eq("snapshot_date", snapshot_date)
+                .eq("severity", "error")
                 .order("id")
-                .range(offset, offset + _PRODUCT_BATCH_SIZE - 1)
-                .execute()
-            ).data or []
+                .limit(_PRODUCT_BATCH_SIZE)
+            )
+            if last_id:
+                q = q.gt("id", last_id)
+            i_rows = q.execute().data or []
         except Exception as exc:
             logger.warning("noro_presence: issues scan failed: %s", exc)
             break
         if not i_rows:
             break
+        last_id = i_rows[-1]["id"]
+        scanned_issues += len(i_rows)
         for r in i_rows:
             pid = r.get("product_id")
             if not pid:
                 continue
             ch = product_channel.get(pid, "online")
-            sev = (r.get("severity") or "").lower()
             code = (r.get("code") or "unknown").strip()
-            if sev == "error":
-                err_prods_by_ch.setdefault(ch, set()).add(pid)
-                err_codes_by_ch.setdefault(ch, {}).setdefault(code, set()).add(pid)
-            elif sev == "warning":
-                warn_prods_by_ch.setdefault(ch, set()).add(pid)
+            err_prods_by_ch.setdefault(ch, set()).add(pid)
+            err_codes_by_ch.setdefault(ch, {}).setdefault(code, set()).add(pid)
         if len(i_rows) < _PRODUCT_BATCH_SIZE:
             break
-        offset += _PRODUCT_BATCH_SIZE
 
     for ch, bucket in channels.items():
         bucket["products_with_errors"] = len(err_prods_by_ch.get(ch, set()))
-        bucket["products_with_warnings"] = len(warn_prods_by_ch.get(ch, set()))
+        bucket["products_with_warnings"] = 0
         code_counts = {
             code: len(pids)
             for code, pids in sorted(
@@ -719,19 +723,21 @@ def check_feed_disapprovals(
             loc_err = int(local["products_with_errors"])
             loc_pend = int(local["pending_only"])
             loc_app = int(local["approved_only"])
-            loc_err_rate = round(loc_err / loc_total, 4)
+            loc_blocked = max(loc_err, loc_dis + loc_pend)
+            loc_err_rate = round(loc_blocked / loc_total, 4)
             evidence["local"] = {
                 "total_products": loc_total,
                 "approved_only": loc_app,
                 "pending_only": loc_pend,
                 "disapproved_products": loc_dis,
                 "products_with_errors": loc_err,
+                "products_blocked_or_pending": loc_blocked,
                 "products_with_warnings": int(local["products_with_warnings"]),
                 "error_rate": loc_err_rate,
                 "top_error_codes": local.get("top_error_codes") or {},
                 "root_cause": "store_code / inventário local não verificado",
             }
-            if loc_err > 0 or loc_dis > 0 or loc_pend > 0:
+            if loc_blocked > 0:
                 loc_codes = ", ".join(list((local.get("top_error_codes") or {}).keys())[:3])
                 loc_sev = "HIGH" if loc_err_rate >= 0.50 else "MEDIUM"
                 findings.append(
@@ -741,7 +747,7 @@ def check_feed_disapprovals(
                         severity=loc_sev,
                         owner="ECOMMERCE_PLATFORM",
                         summary=(
-                            f"Canal local do Merchant Center com {loc_err}/{loc_total} "
+                            f"Canal local do Merchant Center com {loc_blocked}/{loc_total} "
                             f"({round(loc_err_rate * 100, 1)}%) produtos bloqueados/pendentes "
                             f"por ausência de store_code e verificação de inventário local"
                             + (f" ({loc_codes})" if loc_codes else "")
