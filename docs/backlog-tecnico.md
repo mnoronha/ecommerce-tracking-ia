@@ -17,3 +17,11 @@ Itens registrados durante auditorias e validações em produção, mantidos fora
 - **[2026-12-10 · Prioridade Baixa] `Minified React error #418` (hydration mismatch) no dashboard:**
   - Observado no console do navegador em `/clients/lk-sneakers/dashboard` e `/portal/lk-sneakers/dashboard` (`_next/static/chunks/...`).
   - Investigar formatação dependente de locale/timezone ou render condicional no SSR vs. cliente e eliminar a divergência de hidratação.
+
+---
+
+## Banco de Dados / Migrations (`apps/api/migrations`)
+
+- **[2026-12-10 · Prioridade Baixa · Agendado para ~2027-01-09] Dropar tabelas legadas `archive.geo_*` após 30 dias:**
+  - A migration `095b` moveu as 6 tabelas legadas (`geo_brands`, `geo_queries`, `geo_runs`, `geo_responses`, `geo_scores`, `geo_citation_sources`) de `public` para o schema privado `archive` (sem grants para `PUBLIC`/`anon`/`authenticated`), mantendo janela de segurança de 30 dias.
+  - Após 30 dias sem necessidade de restauração (~09/01/2027), remover definitivamente `archive.geo_*` (e o schema `archive` se estiver vazio) via migration dedicada com autorização escrita.
