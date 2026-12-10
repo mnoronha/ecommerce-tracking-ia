@@ -10,7 +10,7 @@
 
 ### Pontos principais
 
-1. **Em buscas nas IAs sem citar o nome da marca**, a LK Sneakers aparece em **cerca de 6 de cada 10 respostas** (19 de 32) e perde espaço para lojas concorrentes como **Palm Tree 48**, **Juicy Sneakers**, **90 Sneakers**, **Artwalk** e **Maze**.
+1. **Em buscas nas IAs sem citar o nome da marca**, a LK Sneakers aparece em **cerca de 6 de cada 10 respostas** (19 de 32) e perde espaço para lojas concorrentes como **Palm Tree 48**, **Juicy Sneakers**, **Artwalk** e **Maze**.
 2. **Em comparações entre lojas**, a LK aparece em apenas **1 de cada 4 respostas** (2 de 8).
 3. **No Gemini**, a LK aparece em apenas **1 de 8 respostas** sem citar a marca.
 4. **Quando o cliente cita a LK pelo nome**, as IAs a reconhecem em **8 de 8 respostas**.
@@ -42,10 +42,11 @@
 | --- | --- | --- | --- | --- |
 | **Palm Tree 48** | 7 | | **Nike** | 7 |
 | **Juicy Sneakers** | 6 | | **New Balance** | 4 |
-| **90 Sneakers** | 5 | | | |
 | **Artwalk** | 5 | | | |
 | **Maze** | 5 | | | |
 | **Sneakers New** | 4 | | | |
+
+*Sites editoriais e guias também citados (não são lojas concorrentes): **90 Sneakers** (5 citações).*
 
 ---
 
@@ -59,8 +60,8 @@
    A falta do código de barras dificulta que o Google e as IAs identifiquem o modelo exato do tênis e o exibam nas buscas e comparações de preço.
 2. **Regularizar ou desativar o estoque de loja física no Google (código da loja) — 9.435 itens**
    Quase metade do catálogo enviado ao Google hoje fica travada por falta de vínculo da loja física; decidir entre ativar ou desligar esse envio elimina esse ruído.
-3. **Corrigir os dados de produto nas páginas do site**
-   As 3 páginas de produto testadas não informam preço e disponibilidade no formato que o Google e as IAs conseguem ler automaticamente.
+3. **Corrigir os dados de produto nas páginas do site (2 de 3 páginas testadas)**
+   2 de 3 páginas de produto testadas não informam preço e disponibilidade no formato que o Google e as IAs conseguem ler automaticamente (apenas 1 estava válida).
 4. **Melhorar a velocidade de abertura no celular (3,2 segundos)**
    A imagem principal demora mais que o ideal (até 2,5 segundos) para aparecer no celular, o que pode reduzir a conversão e a relevância nas buscas.
 

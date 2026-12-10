@@ -32,7 +32,13 @@ from ..services.noro_presence.export import (
     render_csv_bytes,
     render_xlsx_bytes,
 )
-from ..services.noro_presence.source_map import build_missed_source_map
+from ..services.noro_presence.source_map import (
+    SOURCE_CATEGORY_LABELS,
+    build_missed_source_map,
+    classify_source_domain,
+    friendly_domain_name,
+    normalize_domain,
+)
 from ..services.noro_presence.models import (
     CHECK_CATALOG,
     build_client_methodology_note,
@@ -221,6 +227,20 @@ def _build_ai_visibility(checks_by_id: dict[str, dict], vertical: str) -> dict[s
         # Clínicas não usam comparativos promocionais (regra CFM)
         by_intent.pop("comparacao", None)
 
+    enriched_top_competitors = []
+    for item in ev.get("non_brand_top_competitors") or []:
+        dom = normalize_domain(item.get("domain") or "")
+        if not dom:
+            continue
+        cat_key = classify_source_domain(dom)
+        enriched_top_competitors.append({
+            "domain": dom,
+            "display_name": friendly_domain_name(dom),
+            "mentions": int(item.get("mentions") or 0),
+            "category": cat_key,
+            "category_label": SOURCE_CATEGORY_LABELS[cat_key],
+        })
+
     return {
         "available": True,
         "status": geo.get("status"),
@@ -230,7 +250,7 @@ def _build_ai_visibility(checks_by_id: dict[str, dict], vertical: str) -> dict[s
         "non_brand_mentioned_count": ev.get("non_brand_mentioned_count"),
         "non_brand_appearance_rate": ev.get("non_brand_appearance_rate"),
         "non_brand_share_of_voice": ev.get("non_brand_share_of_voice"),
-        "non_brand_top_competitors": ev.get("non_brand_top_competitors") or [],
+        "non_brand_top_competitors": enriched_top_competitors,
         "brand_presence_info": ev.get("brand_presence_info"),
         "by_intent": by_intent,
         "by_platform": ev.get("by_platform") or {},
@@ -430,46 +450,6 @@ _PLATFORM_FRIENDLY = {
     "perplexity": "Perplexity",
 }
 
-_KNOWN_BRAND_DOMAINS = {
-    "nike.com.br", "nike.com",
-    "newbalance.com.br", "newbalance.com",
-    "adidas.com.br", "adidas.com", "adidas.com.ar",
-    "onitsukatiger.com",
-    "asics.com.br", "asics.com",
-    "salomon.com", "salomon.com.br",
-    "puma.com", "puma.com.br",
-    "vans.com.br", "vans.com",
-    "converse.com.br", "converse.com",
-    "mizuno.com.br", "mizuno.com",
-    "reebok.com.br", "reebok.com",
-    "hoka.com", "on-running.com", "underarmour.com.br",
-}
-
-_DOMAIN_DISPLAY_NAMES = {
-    "palmtree48.com.br": "Palm Tree 48",
-    "juicysneakers.com.br": "Juicy Sneakers",
-    "90sneakers.com": "90 Sneakers",
-    "artwalk.com.br": "Artwalk",
-    "maze.com.br": "Maze",
-    "sneakersnew.com.br": "Sneakers New",
-    "gdlp.com.br": "Guadalupe Store",
-    "droper.app": "Droper",
-    "lojavirus.com.br": "Loja Virus",
-    "youridstore.com.br": "Your ID",
-    "thehypestore.com.br": "The Hype Store",
-    "sunika.com.br": "Sunika",
-    "authenticfeet.com.br": "Authentic Feet",
-    "nike.com.br": "Nike",
-    "newbalance.com.br": "New Balance",
-    "adidas.com.br": "Adidas",
-    "onitsukatiger.com": "Onitsuka Tiger",
-    "asics.com.br": "Asics",
-    "salomon.com": "Salomon",
-    "korossy.com.br": "Korossy",
-    "shopdoscristais.com.br": "Shop dos Cristais",
-    "usealmabrasileira.com.br": "Alma Brasileira",
-}
-
 _REFUSAL_MARKERS = (
     "verificações de segurança",
     "estão me impedindo de responder",
@@ -487,11 +467,7 @@ _CITE_BRACKET_RE = re.compile(r"\[\s*\d+\s*\]")
 
 
 def _friendly_domain_name(domain: str) -> str:
-    dom = (domain or "").strip().lower().removeprefix("www.")
-    if dom in _DOMAIN_DISPLAY_NAMES:
-        return _DOMAIN_DISPLAY_NAMES[dom]
-    base = dom.split(".")[0]
-    return base.replace("-", " ").replace("_", " ").title() if base else dom
+    return friendly_domain_name(domain)
 
 
 def _fmt_br_date(iso: Optional[str]) -> str:
@@ -536,24 +512,37 @@ def _clean_response_excerpt(text: str, max_len: int = 320) -> str:
 
 
 def _split_competitors(top_competitors: list[dict], vertical: str) -> dict[str, Any]:
+    """Split non-brand cited domains using the SAME classifier as the Source Map (`source_map.classify_source_domain`).
+
+    - `competitor_stores` & `marketplaces` -> `competitor_stores`
+    - `brands` -> `cited_brands` (non-clinic)
+    - `media_blogs` & `forums` -> `editorial_sources` (never mislabelled as competitor stores)
+    """
     stores: list[dict[str, Any]] = []
     brands: list[dict[str, Any]] = []
+    editorial: list[dict[str, Any]] = []
     for item in top_competitors or []:
-        dom = (item.get("domain") or "").strip().lower().removeprefix("www.")
+        dom = normalize_domain(item.get("domain") or "")
         if not dom:
             continue
+        cat_key = classify_source_domain(dom)
         entry = {
-            "name": _friendly_domain_name(dom),
+            "name": friendly_domain_name(dom),
             "domain": dom,
             "mentions": int(item.get("mentions") or 0),
+            "category": cat_key,
+            "category_label": SOURCE_CATEGORY_LABELS[cat_key],
         }
-        if vertical != "clinica" and dom in _KNOWN_BRAND_DOMAINS:
+        if cat_key in ("media_blogs", "forums"):
+            editorial.append(entry)
+        elif vertical != "clinica" and cat_key == "brands":
             brands.append(entry)
         else:
             stores.append(entry)
     return {
         "competitor_stores": stores[:6],
         "cited_brands": brands[:6],
+        "editorial_sources": editorial[:6],
     }
 
 
@@ -676,20 +665,34 @@ def _plain_action_item(finding: dict, vertical: str) -> tuple[str, dict[str, Any
         return "skip", {}
 
     if ":schema.product:" in fp:
-        sampled = ev.get("sampled_count") or 3
+        sampled = int(ev.get("sampled_count") or 0)
         valid_cnt = ev.get("valid_count")
-        if valid_cnt == 0:
+        invalid_urls = ev.get("invalid_urls") if isinstance(ev.get("invalid_urls"), list) else []
+        if invalid_urls:
+            invalid_cnt = len(invalid_urls)
+        elif sampled and valid_cnt is not None:
+            invalid_cnt = max(0, sampled - int(valid_cnt))
+        else:
+            invalid_cnt = sampled
+        if not sampled:
+            sampled = max(invalid_cnt, 3)
+
+        if invalid_cnt >= sampled:
+            title_txt = f"Corrigir os dados de produto nas páginas do site ({sampled} de {sampled} testadas)"
             why_txt = (
                 f"As {sampled} páginas de produto testadas não informam preço e disponibilidade no formato "
                 f"que o Google e as IAs conseguem ler automaticamente."
             )
         else:
+            valid_ok = max(0, sampled - invalid_cnt)
+            title_txt = f"Corrigir os dados de produto nas páginas do site ({invalid_cnt} de {sampled} testadas)"
             why_txt = (
-                f"Parte das {sampled} páginas de produto testadas não informa preço e disponibilidade no formato "
-                f"que o Google e as IAs conseguem ler automaticamente."
+                f"{invalid_cnt} de {sampled} páginas de produto testadas não informam preço e disponibilidade "
+                f"no formato que o Google e as IAs conseguem ler automaticamente "
+                f"({valid_ok} {'estava válida' if valid_ok == 1 else 'estavam válidas'})."
             )
         return "client", {
-            "title": "Corrigir os dados de produto nas páginas do site",
+            "title": title_txt,
             "why": why_txt,
             "regulatory_review": False,
         }

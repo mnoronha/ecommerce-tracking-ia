@@ -24,7 +24,7 @@
 | --- | --- | --- | --- |
 | **AI Visibility** | **50,0 / 100** | Atenção (`WARN`) | Forte em descoberta de categoria (`70,8%`), fraca em comparação (`25,0%`) e no Gemini (`12,5%`) |
 | **Google Commerce** | **18,8 / 100** | Crítico | Online tem `99,74%` aprovado, mas `35,3%` sem GTIN e `0%` com `custom_label_0..2`; canal Local 100% travado por `store_code` |
-| **SEO Técnico & GEO** | **50,0 / 100** | Atenção | `robots.txt` libera 6/6 bots (`PASS`), porém `schema.product` falhou em `0/3` PDPs e LCP mobile está em `3,2 s` |
+| **SEO Técnico & GEO** | **50,0 / 100** | Atenção | `robots.txt` libera 6/6 bots (`PASS`), porém `schema.product` apresentou `2/3` PDPs inválidas (`1/3` válida) e LCP mobile está em `3,2 s` |
 | **Local & Reputação** | **Dados insuficientes** | `UNKNOWN` | Sem integração autorizada de avaliações (`rep.reviews`) |
 | **Rastreamento** | **Rastreamento funcionando** | `PASS` | GA4 rastreando tráfego/receita de IAs e Search Console conectado |
 
@@ -50,7 +50,7 @@
 | --- | --- | --- | --- | --- |
 | 1 | **HIGH** | **Canal Online — 35,3% sem GTIN** (`3.417` de `9.685` SKUs online; `26,6%` do total geral sem GTIN) | Plataforma E-commerce | Preencher GTIN/EAN dos tênis no cadastro Shopify/Simprosys ou via feed complementar para elevar elegibilidade em Shopping, PMax, comparativo de preço e IAs. |
 | 2 | **HIGH** | **Canal Online — 0% com `custom_label_0..2`** (`0` de `9.685` SKUs) | NoroLabs Mídia | Criar regras no feed complementar para rotular curva ABC / mais vendidos, faixa de preço e giro, destravando segmentação de lances na PMax. |
-| 3 | **HIGH** | **Schema `Product + Offer` ausente/inválido (`0/3` PDPs)** (`/nike-dunk-low-medium-curry`, `/air-jordan-1-low-taxi`, `/nike-sb-dunk-low-pro-chicago`) | Desenvolvimento | Corrigir o template JSON-LD das páginas de produto no tema Shopify para emitir `@type: Product` com `offers`, `price`, `priceCurrency`, `availability` e `sku`/`gtin`. |
+| 3 | **MEDIUM** | **Schema `Product + Offer` ausente/inválido (`2/3` PDPs inválidas, `1/3` válida)** — inválidas: `/products/kasina-x-nike-air-max-1-won-ang-grey` e `/products/nike-sb-dunk-low-court-purple` *(válida: `/products/air-jordan-1-high-chicago-lost-and-found`)* | Desenvolvimento | Corrigir o template JSON-LD das páginas de produto no tema Shopify para emitir `@type: Product` com `offers`, `price`, `priceCurrency`, `availability` e `sku`/`gtin`. |
 | 4 | **HIGH** | **Canal Local 100% bloqueado/pendente (`9.435/9.435` SKUs)** por `local_requires_review` (ausência de `store_code`) | Plataforma E-commerce | Decidir se haverá operação de Local Inventory Ads: se sim, vincular `store_code` ao Google Business Profile e concluir verificação; se não, desativar o envio do canal local no Simprosys para limpar o ruído de `9.435` erros. |
 | 5 | **MEDIUM** | **LCP Mobile em 3,2 s** (`3.151 ms`, meta CWV ≤ `2,5 s`; performance geral `93/100`, Desktop `100/100` e `0,5 s`) | Desenvolvimento | Otimizar imagem hero acima da dobra no mobile (`preload`, WebP/AVIF, reduzir bloqueio de renderização) para ficar abaixo de `2,5 s`. |
 | 6 | **MEDIUM** | **Presença em IAs sem marca em 59,4%** (`categoria 70,8%`, mas `comparacao 25,0%` e Gemini `12,5%`) | NoroLabs SEO/GEO | Criar páginas citáveis comparativas (guias de autenticidade, tabelas de numeração/modelos, FAQ direto) e reforçar menções em fontes terceiras de streetwear. |
@@ -93,16 +93,20 @@ O catálogo total da LK no Merchant Center soma **19.120 SKUs** (9.685 no canal 
 | **Google AI Mode** (Standard) | **50,0%** | 4 / 8 | 10,0% | 60,0% (6/10) |
 | **Gemini** (Standard) | **12,5%** | 1 / 8 | 14,3% | 30,0% (3/10) |
 
-### 5.3. Concorrentes Mais Citados nas Consultas Sem Marca
+### 5.3. Domínios Mais Citados nas Consultas Sem Marca (Classificação Unificada)
 
-1. `nike.com.br` (7 menções)
-2. `palmtree48.com.br` (7 menções)
-3. `juicysneakers.com.br` (6 menções)
-4. `90sneakers.com` (5 menções)
-5. `artwalk.com.br` (5 menções)
-6. `maze.com.br` (5 menções)
-7. `newbalance.com.br` (4 menções)
-8. `sneakersnew.com.br` (4 menções)
+1. `nike.com.br` — **Marcas** (7 menções)
+2. `palmtree48.com.br` — **Lojas concorrentes** (7 menções)
+3. `juicysneakers.com.br` — **Lojas concorrentes** (6 menções)
+4. `90sneakers.com` — **Mídia & Blogs** *(guia editorial, não é loja)* (5 menções)
+5. `artwalk.com.br` — **Lojas concorrentes** (5 menções)
+6. `maze.com.br` — **Lojas concorrentes** (5 menções)
+7. `newbalance.com.br` — **Marcas** (4 menções)
+8. `sneakersnew.com.br` — **Lojas concorrentes** (4 menções)
+
+### 5.4. Mapa de Fontes Citadas Onde a LK Não Apareceu (Amostra: 6/12 respostas sem marca com URL)
+
+Das **12 respostas válidas sem marca** em que a LK não apareceu (`+1` recusa de segurança no Gemini excluída), **6 respostas** trouxeram URLs citadas (`AI Mode: 4`, `Perplexity: 1`, `ChatGPT: 1`) e **6 respostas** não retornaram URLs (`Gemini`). Ao todo foram **44 domínios únicos** (`65` citações de URL), usando a mesma classificação do relatório acima (`18` Lojas concorrentes — incluindo `thegamecollective.com.br`, `15` Mídia & Blogs — incluindo `90sneakers.com` e `cupomonline.com.br`, `6` Marketplaces, `4` Marcas e `1` Fórum `reddit.com`).
 
 ---
 

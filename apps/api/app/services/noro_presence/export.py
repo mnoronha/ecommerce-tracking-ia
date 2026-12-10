@@ -214,7 +214,7 @@ def _build_merchant_error_rows(sb, client_uuid: str, snapshot_date: Optional[str
     return out
 
 
-def _build_schema_invalid_rows(sb, client_uuid: str) -> list[list[str]]:
+def _build_schema_invalid_rows(sb, client_uuid: str) -> tuple[list[list[str]], dict[str, int]]:
     audits = (
         sb.table("presence_audits")
         .select("id,finished_at")
@@ -225,7 +225,7 @@ def _build_schema_invalid_rows(sb, client_uuid: str) -> list[list[str]]:
         .execute()
     ).data or []
     if not audits:
-        return []
+        return [], {"sampled_count": 0, "valid_count": 0, "invalid_count": 0}
 
     audit = audits[0]
     audit_date = str(audit.get("finished_at") or "")[:10]
@@ -238,11 +238,18 @@ def _build_schema_invalid_rows(sb, client_uuid: str) -> list[list[str]]:
         .execute()
     ).data or []
     if not checks:
-        return []
+        return [], {"sampled_count": 0, "valid_count": 0, "invalid_count": 0}
 
     chk = checks[0]
     ev = chk.get("evidence_snapshot") or {}
-    invalid_urls = ev.get("invalid_urls") or []
+    invalid_urls = [str(u or "").strip() for u in (ev.get("invalid_urls") or []) if str(u or "").strip()]
+    invalid_cnt = len(invalid_urls)
+    sampled_count = int(ev.get("sampled_count") or invalid_cnt)
+    valid_count = int(ev.get("valid_count") if ev.get("valid_count") is not None else max(0, sampled_count - invalid_cnt))
+    inv_word = "inválida" if invalid_cnt == 1 else "inválidas"
+    val_word = "válida" if valid_count == 1 else "válidas"
+    sample_label = f"{invalid_cnt} {inv_word} de {sampled_count} testadas ({valid_count} {val_word})"
+
     url_reasons = ev.get("invalid_reasons") if isinstance(ev.get("invalid_reasons"), dict) else {}
     default_reason = (
         "Schema Product/Offer ausente ou incompleto na página testada "
@@ -250,19 +257,21 @@ def _build_schema_invalid_rows(sb, client_uuid: str) -> list[list[str]]:
     )
 
     out: list[list[str]] = []
-    for raw_url in invalid_urls:
-        url = str(raw_url or "").strip()
-        if not url:
-            continue
+    for url in invalid_urls:
         reason = str(url_reasons.get(url) or default_reason)
         out.append([
             url,
             extract_product_handle(url),
             "INVALID",
+            sample_label,
             reason,
             audit_date or str(chk.get("fetched_at") or "")[:10],
         ])
-    return out
+    return out, {
+        "sampled_count": sampled_count,
+        "valid_count": valid_count,
+        "invalid_count": invalid_cnt,
+    }
 
 
 EXPORT_HEADERS: dict[str, list[str]] = {
@@ -278,7 +287,7 @@ EXPORT_HEADERS: dict[str, list[str]] = {
         "motivo",
         "link",
     ],
-    "schema_invalid": ["url", "handle", "status", "motivo", "data_auditoria"],
+    "schema_invalid": ["url", "handle", "status", "amostra_testada", "motivo", "data_auditoria"],
 }
 
 EXPORT_SHEET_NAMES: dict[str, str] = {
@@ -295,10 +304,11 @@ def build_presence_export_datasets(sb, client: dict) -> dict[str, Any]:
 
     missing_gtin = _build_missing_gtin_rows(sb, client_uuid, snapshot_date)
     merchant_errors = _build_merchant_error_rows(sb, client_uuid, snapshot_date)
-    schema_invalid = _build_schema_invalid_rows(sb, client_uuid)
+    schema_invalid, schema_sample = _build_schema_invalid_rows(sb, client_uuid)
 
     return {
         "snapshot_date": snapshot_date,
+        "schema_sample": schema_sample,
         "datasets": {
             "missing_gtin": {
                 "sheet_name": EXPORT_SHEET_NAMES["missing_gtin"],
