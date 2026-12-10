@@ -196,3 +196,130 @@ def test_detect_brand_mention_uses_word_boundaries_and_ignores_urls():
     )
     assert mentioned2 is True
     assert "LK Sneakers" in (snippet2 or "")
+
+
+def test_claude_surface_is_disabled_by_default_and_never_called_in_weekly_or_layer1(monkeypatch):
+    # Global flag defaults to False
+    assert collector.is_surface_enabled("claude", {}) is False
+    assert collector.is_surface_enabled("chatgpt", {}) is True
+    assert collector.is_surface_enabled("perplexity", {}) is True
+
+    # Even if a client's llms_to_monitor explicitly includes "claude", default config filters it out
+    enabled, disabled = collector.resolve_enabled_surfaces(
+        ["chatgpt", "gemini", "ai_mode", "perplexity", "claude"],
+        {"llms_to_monitor": ["chatgpt", "claude"]},
+    )
+    assert "claude" not in enabled
+    assert disabled == ["claude"]
+
+    # Opt-in via per-client surface_flags (direct or JSON notes) re-enables Claude without code changes
+    assert collector.is_surface_enabled("claude", {"surface_flags": {"claude": True}}) is True
+    assert collector.is_surface_enabled("claude", {"notes": '{"surface_flags": {"claude": true}}'}) is True
+    assert collector.is_surface_enabled("claude", {"claude_enabled": True}) is True
+
+    # End-to-end collector proof: zero calls to query_layer1_live("claude", ...)
+    called_live_modes: list[str] = []
+
+    class FakeDFS:
+        estimate_layer1_cost = staticmethod(DataForSEOClient.estimate_layer1_cost)
+
+        def get_user_balance(self):
+            return Decimal("5.00")
+
+        def post_layer1_standard_batch(self, mode, keywords, **kwargs):
+            return {"status_code": 20000, "cost": 0.0012, "tasks": []}
+
+        def query_layer1_live(self, mode, prompt_text, **kwargs):
+            called_live_modes.append(mode)
+            return {"status_code": 20000, "cost": 0.006, "tasks": [{"id": "t1", "status_code": 20000, "result": []}]}
+
+    fake_sb = MagicMock()
+    fake_sb.table.return_value.update.return_value.eq.return_value.execute.return_value = SimpleNamespace(data=[])
+    monkeypatch.setattr(collector, "get_supabase", lambda: fake_sb)
+    monkeypatch.setattr(collector, "DataForSEOClient", FakeDFS)
+    monkeypatch.setattr(
+        collector,
+        "_get_config",
+        lambda cid: {
+            "client_id": cid,
+            "is_enabled": True,
+            "llms_to_monitor": ["chatgpt", "perplexity", "claude"],
+            "location_code": 2076,
+            "language_code": "pt",
+            "budget_monthly_usd": 5.0,
+            "budget_used_this_month": 0.0,
+        },
+    )
+    monkeypatch.setattr(collector, "_get_active_prompts", lambda cid: [{"id": "p1", "prompt_text": "Q1"}])
+    monkeypatch.setattr(collector, "_get_own_brand_and_domain", lambda cid: ({"brand_name": "LK Sneakers"}, "lksneakers.com.br"))
+    monkeypatch.setattr(collector, "_log_usage", lambda *a, **kw: None)
+    monkeypatch.setattr(collector, "_update_config_after_run", lambda *a, **kw: None)
+    monkeypatch.setattr(collector.svc, "create_import_record", lambda **kw: {"id": "run-1"})
+    monkeypatch.setattr(collector.svc, "complete_import", lambda **kw: None)
+    monkeypatch.setattr(collector.svc, "recalc_monthly_summary", lambda *a: None)
+
+    out = collector.collect_layer1_for_client("client-lk", platforms=["chatgpt", "perplexity", "claude"], wait_seconds=0)
+    assert "claude" not in out["modes"]
+    assert "claude" not in called_live_modes
+    assert called_live_modes == ["perplexity"]
+
+
+def test_monthly_cli_runner_skips_claude_on_round_1_unless_opted_in():
+    import importlib.util
+    from io import StringIO
+    from pathlib import Path
+    from unittest.mock import patch
+
+    script_path = Path(__file__).resolve().parents[3] / "scripts" / "presence_phase0" / "dataforseo_lk.py"
+    spec = importlib.util.spec_from_file_location("dataforseo_lk", script_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # Confirm Claude code is still preserved in MODES
+    assert "claude" in mod.MODES
+
+    class StubClient:
+        def _auth_header(self):
+            return {}
+
+    captured_reports: list[dict] = []
+
+    class FakePath:
+        def open(self, *_a, **_kw):
+            return StringIO()
+
+        def with_suffix(self, *_a, **_kw):
+            return self
+
+    def fake_save(_path, report):
+        captured_reports.append(dict(report))
+
+    with (
+        patch.object(mod, "save_report", side_effect=fake_save),
+        patch.object(mod, "read_balance", side_effect=RuntimeError("stop_before_spend")),
+    ):
+        mod.run_sample(
+            StubClient(),
+            [("q1", "marca-1")],
+            {"perplexity": "sonar", "claude": "claude-haiku-4-5"},
+            "lksneakers.com.br",
+            FakePath(),
+            Decimal("0.50"),
+            monthly_round=1,
+        )
+        default_report = captured_reports[-1]
+        assert "claude" not in default_report["modes"]
+        assert default_report["modes"] == ["chatgpt", "gemini", "ai_mode", "perplexity"]
+
+        mod.run_sample(
+            StubClient(),
+            [("q1", "marca-1")],
+            {"perplexity": "sonar", "claude": "claude-haiku-4-5"},
+            "lksneakers.com.br",
+            FakePath(),
+            Decimal("0.50"),
+            monthly_round=1,
+            include_claude=True,
+        )
+        optin_report = captured_reports[-1]
+        assert "claude" in optin_report["modes"]

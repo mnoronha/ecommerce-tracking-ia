@@ -18,6 +18,7 @@ from .checks import run_all_checks
 from .models import (
     AUDIT_VERSION,
     CHECKS_VERSION,
+    GEO_METHODOLOGY_NOTE,
     SCORING_VERSION,
     STATUS_SCORE,
     CheckResult,
@@ -285,6 +286,8 @@ def run_presence_audit(
         fetched_iso = datetime.now(timezone.utc).isoformat()
         check_run_ids: dict[str, str] = {}
         for r in results:
+            if r.check_id == "geo.appearance" and "methodology_note" not in r.evidence_snapshot:
+                r.evidence_snapshot["methodology_note"] = GEO_METHODOLOGY_NOTE
             row = (
                 sb.table("presence_checks")
                 .upsert(

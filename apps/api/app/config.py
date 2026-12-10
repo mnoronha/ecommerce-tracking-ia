@@ -141,8 +141,9 @@ class Settings(BaseSettings):
     PAGESPEED_API_KEY: str = ""  # Google PageSpeed Insights API key (opcional)
 
     # ── DataForSEO ────────────────────────────────────────────────────────
-    DATAFORSEO_LOGIN:    str = ""  # API login (email)
-    DATAFORSEO_PASSWORD: str = ""  # API password
+    DATAFORSEO_LOGIN:          str  = ""     # API login (email)
+    DATAFORSEO_PASSWORD:       str  = ""     # API password
+    DATAFORSEO_CLAUDE_ENABLED: bool = False  # Superfície Claude desligada por padrão (opt-in por flag/cliente)
 
     # ── Telegram (agency ops channel & manual optimizations group) ────────────
     # Single agency-level bot → ops channel + optional dedicated optimizations supergroup/topic.

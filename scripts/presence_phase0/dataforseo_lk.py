@@ -213,9 +213,26 @@ def save_report(path, report):
     temporary.replace(path)
 
 
-def run_sample(client, questions, models, domain, output, limit, *, monthly_round=1, wait_seconds=0, standard_only=False):
-    modes = [mode for mode in MODES if monthly_round <= MONTHLY_RUNS[mode]
-             and (not standard_only or mode in STANDARD_RATES)]
+def run_sample(
+    client,
+    questions,
+    models,
+    domain,
+    output,
+    limit,
+    *,
+    monthly_round=1,
+    wait_seconds=0,
+    standard_only=False,
+    include_claude=False,
+):
+    modes = [
+        mode
+        for mode in MODES
+        if (mode != "claude" or include_claude)
+        and monthly_round <= MONTHLY_RUNS[mode]
+        and (not standard_only or mode in STANDARD_RATES)
+    ]
     report = {"pilot": "lk-sneakers", "recorded_at": datetime.now(timezone.utc).isoformat(),
               "monthly_round": monthly_round, "question_count": len(questions), "modes": modes,
               "budget_usd": str(limit), "calls": [], "balance_checks": [], "status": "RUNNING"}
@@ -273,7 +290,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--monthly-round", type=int, choices=range(1, 6), default=1,
-                        help="Round 1 includes Claude; rounds 2–5 skip Claude.")
+                        help="Monthly cycle round (1–5). Claude is disabled by default unless --include-claude is set.")
+    parser.add_argument("--include-claude", action="store_true",
+                        help="Opt-in flag to include Claude Live surface (disabled by default).")
     parser.add_argument("--standard-only", action="store_true", help="Skip providers without configured Standard endpoints.")
     parser.add_argument("--fetch-pending", action="store_true",
                         help="Retrieve existing Standard tasks from the output file without submitting new ones.")
@@ -312,7 +331,8 @@ def main():
     models = {"claude": args.claude_model, "perplexity": args.perplexity_model}
     args.output.parent.mkdir(parents=True, exist_ok=True)
     status = run_sample(client, questions, models, args.lk_domain, args.output, args.budget_usd,
-                        monthly_round=args.monthly_round, wait_seconds=args.wait_seconds, standard_only=args.standard_only)
+                        monthly_round=args.monthly_round, wait_seconds=args.wait_seconds,
+                        standard_only=args.standard_only, include_claude=args.include_claude)
     print(status)
     if status not in {"COMPLETE", "QUEUE_PENDING"}:
         sys.exit(2)

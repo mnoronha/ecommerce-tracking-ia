@@ -162,18 +162,27 @@ O indicador `appearance` agrega a expressão “LK Sneakers” ou o domínio. Po
 
 ## Próximas coletas e projeção mensal
 
-ChatGPT e Gemini via LLM Scraper e Google AI Mode usam Standard com prioridade normal. Claude e Perplexity continuam em Live. Para um ciclo mensal, use `--monthly-round 1` na primeira rodada e `--monthly-round 2` a `5` nas demais. O runner inclui Claude só na rodada 1. A numeração é informada pelo operador em cada ciclo.
+**Decisão metodológica (10/12/2026):** a superfície **Claude** (`claude/llm_responses/live`) foi **desativada por padrão por configuração** para todos os clientes (`DATAFORSEO_CLAUDE_ENABLED=false`, opt-in por cliente em `surface_flags.claude=true`, sem remoção de código). ChatGPT e Gemini via LLM Scraper e Google AI Mode usam fila Standard com prioridade normal, e Perplexity usa Live (`sonar`). Os jobs `ai_visibility_weekly_collect`, rotinas mensais e o runner CLI (`--monthly-round 1..5`, salvo opt-in explícito `--include-claude`) não realizam chamadas ao Claude.
 
-| Superfície | Chamadas por mês com 50 perguntas | Custo unitário usado | Custo mensal |
+### Nota de metodologia do relatório (padrão vigente)
+> *"A medição de presença nas IAs (Camada 1) cobre 4 superfícies ativas — ChatGPT, Gemini, Google AI Mode (fila Standard) e Perplexity (Live). A superfície Claude foi desativada por configuração padrão por critério de custo-benefício (representava ~28% a 41% do custo mensal com menor participação de tráfego local), mantendo-se o código preservado para reativação opt-in caso necessário."*
+
+### Projeção mensal recalculada por cliente (sem Claude)
+
+| Superfície | Chamadas/mês (50q × 5 rodadas) | Custo unitário (ref. 05/12 · média 10/12) | Custo mensal/cliente |
 | --- | ---: | ---: | ---: |
 | ChatGPT · Standard | 250 | US$ 0,001200 | US$ 0,300000 |
 | Gemini · Standard | 250 | US$ 0,001200 | US$ 0,300000 |
 | Google AI Mode · Standard | 250 | US$ 0,001200 | US$ 0,300000 |
-| Claude · Live | 50 | US$ 0,0186101 | US$ 0,930505 |
-| Perplexity · Live | 250 | US$ 0,0060268 | US$ 1,506700 |
-| **Total** | **1.050** | | **US$ 3,337205** |
+| Perplexity · Live (`sonar`) | 250 | US$ 0,006027 – US$ 0,006106 | US$ 1,506700 – US$ 1,526617 |
+| Claude · Live *(desativado por padrão)* | 0 | — | US$ 0,000000 |
+| **Total recomendado (50q × 5)** | **1.000** | | **US$ 2,41 – US$ 2,43** *(antes: US$ 3,34 · -28%)* |
 
-A projeção de **US$ 3,34 por cliente/mês** combina o preço publicado por resultado Standard, com uma página por tarefa, e os custos médios Live observados no piloto para Claude e Perplexity. Tokens, uso de pesquisa e parâmetros adicionais podem mudar o total. [Preços do LLM Scraper](https://dataforseo.com/pricing/ai-optimization/llm-scraper) · [Preços do Google AI Mode](https://dataforseo.com/pricing/google-serp/google-ai-mode-serp-api)
+- **Modo enxuto de piloto (25q × 3 rodadas = 300 chamadas/mês, sem Claude):** **US$ 0,72 – US$ 0,73/cliente/mês** (**US$ 2,17 – US$ 2,18/mês** nos 3 pilotos; antes com Claude: US$ 1,24/cliente e US$ 3,72 nos 3 pilotos — economia de **41%**).
+- **Cadência semanal atual dos pilotos (10q × 4 rodadas = 160 chamadas/mês, sem Claude):** **US$ 0,39/cliente/mês** (**US$ 1,17/mês** nos 3 pilotos).
+- **Total 3 pilotos/mês no modo recomendado (50q × 5, sem Claude):** **US$ 7,22 – US$ 7,28/mês** (antes: US$ 10,01/mês).
+
+[Preços do LLM Scraper](https://dataforseo.com/pricing/ai-optimization/llm-scraper) · [Preços do Google AI Mode](https://dataforseo.com/pricing/google-serp/google-ai-mode-serp-api)
 
 O runner registra a cobrança no envio, salva o ID da tarefa e faz uma consulta de resultado. Se houver tarefas na fila, execute o runner com `--fetch-pending` usando o mesmo arquivo e domínio. Essa operação consulta apenas IDs existentes. Opcionalmente, use `--wait-seconds 2700` para aguardar a fila. Arquivos `*.local.json` e seus temporários são ignorados pelo Git.
 
