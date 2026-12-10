@@ -84,6 +84,26 @@ async function handleProxy(
 
   try {
     const res = await fetch(upstream.toString(), { ...init, redirect: 'error' })
+    const contentType = res.headers.get('content-type') || ''
+    const contentDisposition = res.headers.get('content-disposition') || ''
+    const isFileDownload =
+      res.ok &&
+      (contentDisposition.toLowerCase().includes('attachment') ||
+        contentType.includes('text/csv') ||
+        contentType.includes('spreadsheetml'))
+
+    if (isFileDownload) {
+      const buf = await res.arrayBuffer()
+      const passHeaders = new Headers({
+        'Content-Type': contentType || 'application/octet-stream',
+        'Cache-Control': 'no-store',
+      })
+      if (contentDisposition) passHeaders.set('Content-Disposition', contentDisposition)
+      const rowCount = res.headers.get('x-export-row-count')
+      if (rowCount) passHeaders.set('X-Export-Row-Count', rowCount)
+      return new NextResponse(buf, { status: res.status, headers: passHeaders })
+    }
+
     const body = await res.json().catch(() => null)
     return res.status === 204 ? new NextResponse(null, { status: 204 }) : NextResponse.json(body, { status: res.status })
   } catch {

@@ -19,7 +19,7 @@ const GET_ALLOWLIST: Record<string, ReadonlySet<string>> = {
   journey:      new Set(['by-ad']),
   pacing:       new Set(['']),
   technical:    new Set(['pipeline', 'schema/audit/latest', 'llms-txt', 'robots', 'pending', 'history', 'onboarding', 'time-logs']),
-  presence:     new Set(['latest', 'report']),
+  presence:     new Set(['latest', 'report', 'export']),
   'search-console': new Set(['overview', 'snapshots', 'opportunities', 'opportunities-db', 'ai-overviews']),
 }
 

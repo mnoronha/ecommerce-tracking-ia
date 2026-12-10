@@ -10,6 +10,8 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Download,
+  FileSpreadsheet,
   FileText,
   Filter,
   Globe,
@@ -369,6 +371,8 @@ export default function AiPresencePage() {
   const [error, setError] = useState<string | null>(null)
   const [runningAudit, setRunningAudit] = useState(false)
   const [runError, setRunError] = useState<string | null>(null)
+  const [exportingKey, setExportingKey] = useState<string | null>(null)
+  const [exportError, setExportError] = useState<string | null>(null)
 
   const [includeResolved, setIncludeResolved] = useState(false)
   const [severityFilter, setSeverityFilter] = useState<string>('ALL')
@@ -399,6 +403,41 @@ export default function AiPresencePage() {
   useEffect(() => {
     load()
   }, [load])
+
+  const handleDownloadExport = async (
+    format: 'xlsx' | 'csv',
+    dataset: 'all' | 'missing_gtin' | 'merchant_errors' | 'schema_invalid',
+  ) => {
+    const key = `${format}:${dataset}`
+    setExportingKey(key)
+    setExportError(null)
+    try {
+      const qs = new URLSearchParams({ format, dataset }).toString()
+      const res = await fetch(`/api/client-proxy/presence/${clientId}/export?${qs}`, {
+        cache: 'no-store',
+      })
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}))
+        throw new Error(body?.detail || body?.error || `Falha ao exportar (HTTP ${res.status})`)
+      }
+      const blob = await res.blob()
+      const disp = res.headers.get('content-disposition') || ''
+      const match = /filename="([^"]+)"/i.exec(disp)
+      const filename = match?.[1] || `ai-presence-${clientId}-${dataset}.${format}`
+      const url = window.URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = filename
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      window.URL.revokeObjectURL(url)
+    } catch (e) {
+      setExportError(e instanceof Error ? e.message : 'Erro ao gerar arquivo de exportação.')
+    } finally {
+      setExportingKey(null)
+    }
+  }
 
   const handleRunAudit = async () => {
     setRunningAudit(true)
@@ -544,6 +583,87 @@ export default function AiPresencePage() {
         <div className="bg-rose-500/10 border border-rose-500/30 rounded-xl px-4 py-3 text-xs text-rose-300 flex items-center gap-2">
           <XCircle size={15} />
           <span>{runError}</span>
+        </div>
+      )}
+
+      {/* Agency-only Actionable Exports (CSV / XLSX, zero PII) */}
+      {audit && !isClinic && (
+        <div className="bg-[#151b27] border border-[#2a2f3e] rounded-xl p-4 space-y-3">
+          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2">
+                <FileSpreadsheet size={15} className="text-emerald-400" />
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-200">
+                  Exportações Acionáveis (Somente Agência · Sem PII)
+                </h2>
+              </div>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Listas prontas para a equipe do cliente: produtos online sem GTIN, erros/reprovações no Merchant Center e páginas sem Schema Product/Offer válido.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={exportingKey !== null}
+              onClick={() => handleDownloadExport('xlsx', 'all')}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-medium transition-colors shrink-0"
+            >
+              {exportingKey === 'xlsx:all' ? (
+                <Loader2 size={14} className="animate-spin" />
+              ) : (
+                <Download size={14} />
+              )}
+              Pacote Completo (.xlsx · 3 abas)
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={exportingKey !== null}
+              onClick={() => handleDownloadExport('csv', 'missing_gtin')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1a2232] hover:bg-[#232c40] border border-[#2a3347] disabled:opacity-60 text-slate-200 text-xs font-medium transition-colors"
+            >
+              {exportingKey === 'csv:missing_gtin' ? (
+                <Loader2 size={13} className="animate-spin" />
+              ) : (
+                <Download size={13} className="text-amber-400" />
+              )}
+              Sem GTIN Online (.csv)
+            </button>
+            <button
+              type="button"
+              disabled={exportingKey !== null}
+              onClick={() => handleDownloadExport('csv', 'merchant_errors')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1a2232] hover:bg-[#232c40] border border-[#2a3347] disabled:opacity-60 text-slate-200 text-xs font-medium transition-colors"
+            >
+              {exportingKey === 'csv:merchant_errors' ? (
+                <Loader2 size={13} className="animate-spin" />
+              ) : (
+                <Download size={13} className="text-rose-400" />
+              )}
+              Erros Merchant Online (.csv)
+            </button>
+            <button
+              type="button"
+              disabled={exportingKey !== null}
+              onClick={() => handleDownloadExport('csv', 'schema_invalid')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1a2232] hover:bg-[#232c40] border border-[#2a3347] disabled:opacity-60 text-slate-200 text-xs font-medium transition-colors"
+            >
+              {exportingKey === 'csv:schema_invalid' ? (
+                <Loader2 size={13} className="animate-spin" />
+              ) : (
+                <Download size={13} className="text-sky-400" />
+              )}
+              Schema Product Inválido (.csv)
+            </button>
+          </div>
+
+          {exportError && (
+            <div className="text-xs text-rose-300 flex items-center gap-1.5">
+              <XCircle size={13} />
+              <span>{exportError}</span>
+            </div>
+          )}
         </div>
       )}
 
