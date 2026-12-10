@@ -540,9 +540,10 @@ def check_geo_appearance(sb, client: dict, vertical: str, today: date) -> CheckR
     nb_mentioned = non_brand_summary["mentioned"]
     nb_rate = float(non_brand_summary["appearance_rate"] or 0.0)
 
-    if nb_rate >= 0.50:
+    # Calibrated non-brand thresholds: PASS >= 70%, WARN 30%–70%, FAIL < 30%
+    if nb_rate >= 0.70:
         status = "PASS"
-    elif nb_rate > 0.0:
+    elif nb_rate >= 0.30:
         status = "WARN"
     else:
         status = "FAIL"
@@ -551,6 +552,7 @@ def check_geo_appearance(sb, client: dict, vertical: str, today: date) -> CheckR
     evidence = {
         "window_days": 30,
         "scoring_scope": "non_brand_only (categoria + comparacao)",
+        "thresholds": {"pass_min": 0.70, "warn_min": 0.30},
         "valid_responses_total": overall_summary["total"],
         "non_brand_valid_responses": nb_total,
         "non_brand_mentioned_count": nb_mentioned,
@@ -572,7 +574,7 @@ def check_geo_appearance(sb, client: dict, vertical: str, today: date) -> CheckR
             else None
         )
         top_comp_str = ", ".join(c["domain"] for c in non_brand_summary["top_competitors"][:3])
-        severity = "HIGH" if nb_rate < 0.25 else "MEDIUM"
+        severity = "HIGH" if status == "FAIL" else "MEDIUM"
 
         if vertical == "clinica":
             summary = (
