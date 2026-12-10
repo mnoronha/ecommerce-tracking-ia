@@ -462,3 +462,43 @@ def test_geo_appearance_scores_only_non_brand_and_records_intent_and_sov():
     assert "reclameaqui.com.br" not in top_domains
     assert len(res.findings) == 1
     assert res.findings[0].severity == "HIGH"
+
+
+def test_geo_appearance_thresholds_70_pass_30_warn_below_30_fail():
+    def _run_rate(mentioned_nb: int, total_nb: int) -> CheckResult:
+        prompts = [{"id": f"p-{i}", "prompt_text": f"categoria {i}", "category": "categoria", "intent": "commercial"} for i in range(total_nb)]
+        metrics = [
+            {"prompt_id": f"p-{i}", "platform": "chatgpt", "own_brand_mentioned": (i < mentioned_nb), "cited_sources": [], "date": "2026-12-10"}
+            for i in range(total_nb)
+        ]
+
+        class _SB:
+            def table(self, name):
+                q = MagicMock()
+                q.select.return_value = q
+                q.eq.return_value = q
+                q.gte.return_value = q
+                data = metrics if name == "ai_visibility_metrics" else (prompts if name == "ai_visibility_prompts" else [])
+                q.execute.return_value = SimpleNamespace(data=data)
+                return q
+
+        return check_geo_appearance(_SB(), {"id": "c1"}, "ecommerce", date(2026, 12, 10))
+
+    r_pass = _run_rate(7, 10)  # 70% -> PASS, score_ai = 100
+    assert r_pass.status == "PASS"
+    assert compute_scores([r_pass])["score_ai"] == 100.0
+    assert r_pass.findings == []
+
+    r_warn = _run_rate(6, 10)  # 60% -> WARN, score_ai = 50
+    assert r_warn.status == "WARN"
+    assert compute_scores([r_warn])["score_ai"] == 50.0
+    assert r_warn.findings[0].severity == "MEDIUM"
+
+    r_warn_edge = _run_rate(3, 10)  # 30% -> WARN, score_ai = 50
+    assert r_warn_edge.status == "WARN"
+    assert compute_scores([r_warn_edge])["score_ai"] == 50.0
+
+    r_fail = _run_rate(2, 10)  # 20% (<30%) -> FAIL, score_ai = 0
+    assert r_fail.status == "FAIL"
+    assert compute_scores([r_fail])["score_ai"] == 0.0
+    assert r_fail.findings[0].severity == "HIGH"
