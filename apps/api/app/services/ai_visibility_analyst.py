@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 # ── Monthly reminder ───────────────────────────────────────────────────────────
 
-def send_monthly_import_reminder() -> None:
+def send_monthly_import_reminder() -> dict:
     """
     Runs on the 1st of each month. Notifies the agency to do the monthly
     Ubersuggest AI Visibility CSV import for all active clients.
@@ -39,7 +39,7 @@ def send_monthly_import_reminder() -> None:
         ).data or []
 
         if not clients:
-            return
+            return {"clients": 0, "rows": 0, "errors": []}
 
         names = ", ".join(c["name"] for c in clients[:5])
         if len(clients) > 5:
@@ -54,8 +54,10 @@ def send_monthly_import_reminder() -> None:
             ),
         )
         logger.info("Monthly AI Visibility reminder sent for %d clients", len(clients))
+        return {"clients": len(clients), "rows": 1, "errors": []}
     except Exception as exc:
         logger.warning("Monthly AI Visibility reminder failed: %s", exc)
+        return {"clients": 0, "rows": 0, "error": f"{type(exc).__name__}: {exc}"}
 
 
 # ── Data collectors ────────────────────────────────────────────────────────────

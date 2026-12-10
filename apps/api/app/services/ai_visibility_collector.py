@@ -340,7 +340,7 @@ def collect_for_client(client_id: str, *, force: bool = False) -> dict:
     }
 
 
-def run_weekly_for_all_clients() -> None:
+def run_weekly_for_all_clients() -> dict:
     """APScheduler entry point: weekly collection for all enabled clients."""
     try:
         configs = (
@@ -353,32 +353,44 @@ def run_weekly_for_all_clients() -> None:
 
         if not configs:
             logger.info("dataforseo: no enabled clients, skipping weekly run")
-            return
+            return {"clients": 0, "rows": 0, "errors": []}
 
         logger.info("dataforseo: weekly collection starting for %d client(s)", len(configs))
+        total_rows = 0
+        errors: list[str] = []
         for cfg in configs:
             try:
                 result = collect_for_client(cfg["client_id"])
                 if result.get("error"):
+                    errors.append(f"{cfg['client_id']}: {result['error']}")
                     logger.warning(
                         "dataforseo: client %s — %s",
                         cfg["client_id"], result["error"],
                     )
+                else:
+                    total_rows += int(result.get("processed") or 0)
             except Exception as exc:
+                errors.append(f"{cfg['client_id']}: {type(exc).__name__}")
                 logger.error("dataforseo: unhandled error for client %s: %s", cfg["client_id"], exc)
+
+        return {"clients": len(configs), "rows": total_rows, "errors": errors}
 
     except Exception as exc:
         logger.error("dataforseo: run_weekly_for_all_clients failed: %s", exc)
+        return {"clients": 0, "rows": 0, "error": f"{type(exc).__name__}: {exc}"}
 
 
-def reset_monthly_budgets() -> None:
+def reset_monthly_budgets() -> dict:
     """APScheduler entry point: reset budget_used_this_month on the 1st of each month."""
     try:
-        get_supabase().table("dataforseo_configs").update({
+        res = get_supabase().table("dataforseo_configs").update({
             "budget_used_this_month": 0,
             "budget_reset_at":        datetime.now(timezone.utc).isoformat(),
             "updated_at":             datetime.now(timezone.utc).isoformat(),
         }).execute()
-        logger.info("dataforseo: monthly budgets reset for all clients")
+        rows = len(res.data or [])
+        logger.info("dataforseo: monthly budgets reset for all clients (rows=%d)", rows)
+        return {"clients": rows, "rows": rows, "errors": []}
     except Exception as exc:
         logger.error("dataforseo: budget reset failed: %s", exc)
+        return {"clients": 0, "rows": 0, "error": f"{type(exc).__name__}: {exc}"}

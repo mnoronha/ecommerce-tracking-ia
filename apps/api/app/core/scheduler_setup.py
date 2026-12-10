@@ -87,6 +87,31 @@ def _ga4_dispatch_pending() -> None:
     run_pending()
 
 
+def _run_search_console_daily_sync() -> dict:
+    from .job_run_tracker import run_tracked_job
+    return run_tracked_job("search_console_daily_sync", search_console_sync.run_daily_sync_all_clients)
+
+
+def _run_merchant_center_daily_sync() -> dict:
+    from .job_run_tracker import run_tracked_job
+    return run_tracked_job("merchant_center_daily_sync", merchant_center.run_daily_sync_all_clients)
+
+
+def _run_ai_visibility_weekly_collect() -> dict:
+    from .job_run_tracker import run_tracked_job
+    return run_tracked_job("ai_visibility_weekly_collect", ai_visibility_collector.run_weekly_for_all_clients)
+
+
+def _run_ai_visibility_budget_reset() -> dict:
+    from .job_run_tracker import run_tracked_job
+    return run_tracked_job("ai_visibility_budget_reset", ai_visibility_collector.reset_monthly_budgets)
+
+
+def _run_ai_visibility_monthly_reminder() -> dict:
+    from .job_run_tracker import run_tracked_job
+    return run_tracked_job("ai_visibility_monthly_reminder", ai_visibility_analyst.send_monthly_import_reminder)
+
+
 def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundScheduler, dict]:
     """
     Build and configure the APScheduler instance with all Noro Platform jobs.
@@ -146,7 +171,7 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
     scheduler.add_job(creative_intelligence.run_weekly_for_all_clients, "cron", day_of_week="tue", hour=11, minute=0, id="creative_intelligence")
     scheduler.add_job(alert_engine.run_alert_engine, "interval", minutes=30, id="alert_engine")
     scheduler.add_job(spend_sync.run_daily_spend_sync, "cron", hour=6, minute=0, id="spend_sync_daily")
-    scheduler.add_job(search_console_sync.run_daily_sync_all_clients, "cron", hour=5, minute=30, id="search_console_daily_sync")
+    scheduler.add_job(_run_search_console_daily_sync, "cron", hour=5, minute=30, id="search_console_daily_sync")
     scheduler.add_job(metrics_cache.run_daily_metrics_cache, "cron", hour=6, minute=30, id="metrics_cache_daily")
     scheduler.add_job(ai_analyst.run_daily_insights_all_clients, "cron", hour=7, minute=30, id="daily_ai_insights")
     scheduler.add_job(health_monitor.run_daily_health_check_safe, "cron", hour=12, minute=30, id="daily_health_monitor")
@@ -215,12 +240,12 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
     scheduler.add_job(_evaluate_system_alerts, "interval", minutes=30, id="core_alert_system_check")
     scheduler.add_job(run_balance_check_all_prepaid, "interval", hours=1, id="balance_check_prepaid")
     scheduler.add_job(shopify_sync.run_hourly_for_all_clients, "interval", hours=1, id="shopify_api_sync")
-    scheduler.add_job(merchant_center.run_daily_sync_all_clients, "cron", hour=5, minute=0, id="merchant_center_daily_sync")
+    scheduler.add_job(_run_merchant_center_daily_sync, "cron", hour=5, minute=0, id="merchant_center_daily_sync")
     scheduler.add_job(content_approval.run_auto_approve_check, "interval", hours=2, id="content_auto_approve")
     scheduler.add_job(content_approval.send_deadline_reminders, "cron", hour=10, minute=0, id="content_deadline_reminders")
-    scheduler.add_job(ai_visibility_analyst.send_monthly_import_reminder, "cron", day=1, hour=11, minute=0, id="ai_visibility_monthly_reminder")
-    scheduler.add_job(ai_visibility_collector.run_weekly_for_all_clients, "cron", day_of_week="mon", hour=3, minute=0, id="ai_visibility_weekly_collect")
-    scheduler.add_job(ai_visibility_collector.reset_monthly_budgets, "cron", day=1, hour=0, minute=0, id="ai_visibility_budget_reset")
+    scheduler.add_job(_run_ai_visibility_monthly_reminder, "cron", day=1, hour=11, minute=0, id="ai_visibility_monthly_reminder")
+    scheduler.add_job(_run_ai_visibility_weekly_collect, "cron", day_of_week="mon", hour=3, minute=0, id="ai_visibility_weekly_collect")
+    scheduler.add_job(_run_ai_visibility_budget_reset, "cron", day=1, hour=0, minute=0, id="ai_visibility_budget_reset")
 
     # R04: hourly outcome evaluation (idempotent via core_job_runs + unique active outcome index)
     # so windows closing after 10:30 UTC are processed within 1h instead of waiting ~24h.

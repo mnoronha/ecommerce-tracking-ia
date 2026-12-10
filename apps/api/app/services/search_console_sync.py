@@ -427,7 +427,7 @@ def sync_client(client_id: str, pixel_id: str, site_url: str, refresh_token: str
 
 # ── Cron entry point ──────────────────────────────────────────────────────────
 
-def run_daily_sync_all_clients() -> None:
+def run_daily_sync_all_clients() -> dict:
     """
     Daily cron: sync last 3 days for all clients with SC configured.
     SC data has 2-3 day delay, so we always collect d-3 to d-1.
@@ -443,18 +443,22 @@ def run_daily_sync_all_clients() -> None:
         ).data or []
     except Exception as exc:
         logger.error("sc_sync cron: clients query failed: %s", exc)
-        return
+        return {"clients": 0, "rows": 0, "error": f"clients query failed: {type(exc).__name__}"}
 
     today  = datetime.now(timezone.utc).date()
     end    = today - timedelta(days=2)
     start  = end - timedelta(days=2)
 
+    total_rows = 0
+    errors: list[str] = []
+    synced_clients = 0
     for c in clients:
         crypto.decrypt_client_secrets(c)
         refresh_token = c.get("google_ads_refresh_token")
         site_url      = c.get("search_console_site_url")
         if not refresh_token or not site_url:
             continue
+        synced_clients += 1
         try:
             result = sync_client(
                 client_id=c["id"],
@@ -465,8 +469,16 @@ def run_daily_sync_all_clients() -> None:
                 end=end,
             )
             logger.info("sc_sync cron: %s", result)
+            if isinstance(result, dict):
+                if result.get("error"):
+                    errors.append(f"{c.get('pixel_id')}: {result.get('error')}")
+                else:
+                    total_rows += int(result.get("rows_saved") or 0)
         except Exception as exc:
+            errors.append(f"{c.get('pixel_id')}: {type(exc).__name__}")
             logger.error("sc_sync cron: failed for %s: %s", c.get("pixel_id"), exc)
+
+    return {"clients": synced_clients, "rows": total_rows, "errors": errors}
 
 
 # ── Historical backfill ───────────────────────────────────────────────────────
