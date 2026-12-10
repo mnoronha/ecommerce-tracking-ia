@@ -745,7 +745,7 @@ export default function AiPresencePage() {
                       {fmtInt(p2r.ai_sessions)}
                     </p>
                     <p className="text-xs text-slate-400 mt-1">
-                      {fmtInt(p2r.ai_conversions)} conversões atribuídas no GA4
+                      Exclusivo origens de IA · {fmtInt(p2r.ai_conversions)} conversões (atribuição de sessão GA4)
                     </p>
                   </>
                 ) : (
@@ -760,7 +760,7 @@ export default function AiPresencePage() {
 
               <div className="bg-[#0f1117] border border-[#23293a] rounded-lg p-4">
                 <p className="text-[11px] uppercase tracking-wider text-slate-500">
-                  4. Receita atribuída a IA (GA4)
+                  4. Receita · Atribuição de Sessão IA (GA4)
                 </p>
                 {p2r?.ai_traffic_available ? (
                   <>
@@ -768,7 +768,7 @@ export default function AiPresencePage() {
                       {fmtBRL(p2r.ai_revenue)}
                     </p>
                     <p className="text-xs text-slate-400 mt-1">
-                      Janela de {p2r.window_days} dias · leitura direta GA4
+                      {p2r.window_days}d · atribuição de sessão no GA4 (não é receita causada pelas IAs)
                     </p>
                   </>
                 ) : (

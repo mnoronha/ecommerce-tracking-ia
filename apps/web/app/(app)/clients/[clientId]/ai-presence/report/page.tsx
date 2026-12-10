@@ -293,20 +293,30 @@ export default function AiPresenceReportDraftPage() {
                 </p>
               </div>
               <div className="bg-[#0f1117] border border-[#23293a] rounded-lg p-3">
-                <p className="text-slate-500">Sessões IA (GA4)</p>
+                <p className="text-slate-500">Sessões IA (GA4 · só IAs)</p>
                 <p className="text-base font-bold text-white mt-1">
                   {report.presence_to_revenue.ai_traffic_available
                     ? fmtInt(report.presence_to_revenue.ai_sessions)
                     : 'Sem dado'}
                 </p>
+                {report.presence_to_revenue.ai_traffic_available && (
+                  <p className="text-[10px] text-slate-500 mt-0.5">
+                    {fmtInt(report.presence_to_revenue.ai_conversions)} conv. · atribuição de sessão
+                  </p>
+                )}
               </div>
               <div className="bg-[#0f1117] border border-[#23293a] rounded-lg p-3">
-                <p className="text-slate-500">Receita IA (GA4)</p>
+                <p className="text-slate-500">Receita · Atrib. Sessão IA</p>
                 <p className="text-base font-bold text-emerald-400 mt-1">
                   {report.presence_to_revenue.ai_traffic_available
                     ? fmtBRL(report.presence_to_revenue.ai_revenue)
                     : 'Sem dado'}
                 </p>
+                {report.presence_to_revenue.ai_traffic_available && (
+                  <p className="text-[10px] text-slate-500 mt-0.5">
+                    GA4 ({report.presence_to_revenue.window_days}d) · não é causalidade
+                  </p>
+                )}
               </div>
             </div>
           </section>
