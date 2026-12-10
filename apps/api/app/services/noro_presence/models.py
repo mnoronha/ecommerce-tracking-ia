@@ -13,6 +13,8 @@ METHODOLOGY_VERSION = "1"
 GEO_METHODOLOGY_NOTE = (
     "Coleta de visibilidade em IA (Camada 1) realizada em 4 superfícies ativas: "
     "ChatGPT (Standard), Gemini (Standard), Google AI Mode (Standard) e Perplexity (Live). "
+    "Localização efetiva por superfície: Gemini e Google AI Mode em São Paulo cidade (location_code 1001773); "
+    "ChatGPT e Perplexity em nível Brasil (location_code 2076), com 'Jardins, São Paulo' no texto das perguntas locais. "
     "A superfície Claude permanece desativada por padrão por configuração (custo-benefício), "
     "com código preservado para eventual reativação opt-in por cliente."
 )

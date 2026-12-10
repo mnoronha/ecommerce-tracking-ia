@@ -51,12 +51,12 @@ async function handleProxy(
   }
 
   // Internal modules and GA4's agency tabs require an agency session.
-  const agencyOnly = ['technical', 'search-console', 'content'].includes(domain)
+  const agencyOnly = ['technical', 'search-console', 'content', 'presence'].includes(domain)
     || (domain === 'ga4' && ['ai-traffic', 'audience'].includes(rest[0]))
   const check =
     method === 'GET' && !agencyOnly
       ? await requireClientReadBffAuth({ clientRef: clientId })
-      : await requireAgencyBffAuth({ clientRef: clientId, exactPixelId: agencyOnly })
+      : await requireAgencyBffAuth({ clientRef: clientId, exactPixelId: agencyOnly && domain !== 'presence' })
   if (!check.ok) return check.response
 
   const key = process.env.AGENCY_API_PLATFORM_KEY || ''
