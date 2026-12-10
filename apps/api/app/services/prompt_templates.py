@@ -3,13 +3,14 @@ Prompt Templates — manages vertical-specific prompt library for AI Visibility.
 """
 
 import logging
+import re
 from typing import Optional
 
 from ..database import get_supabase
 
 logger = logging.getLogger(__name__)
 
-VERTICALS = ["sneakers", "fashion", "supplements", "electronics", "beauty", "home"]
+VERTICALS = ["sneakers", "fashion", "supplements", "electronics", "beauty", "home", "clinica"]
 
 VERTICAL_LABELS = {
     "sneakers":    "Tênis / Calçados",
@@ -18,7 +19,102 @@ VERTICAL_LABELS = {
     "electronics": "Eletrônicos",
     "beauty":      "Beleza",
     "home":        "Casa / Decoração",
+    "clinica":     "Clínica Médica / Saúde (CFM)",
 }
+
+# Templates informativos/educativos para vertical clínica (conformidade CFM:
+# sem promessas de resultado, sem superlativos promocionais, sem antes/depois).
+CLINICA_TEMPLATES: tuple[dict[str, str], ...] = (
+    {
+        "category": "marca",
+        "intent": "informational",
+        "prompt_text": "Quem é o Dr. Tárcio Caetano e quais são suas áreas de atuação em cirurgia plástica nos Jardins, São Paulo?",
+    },
+    {
+        "category": "marca",
+        "intent": "informational",
+        "prompt_text": "Onde fica a clínica do Dr. Tárcio Caetano nos Jardins, em São Paulo, e quais procedimentos realiza?",
+    },
+    {
+        "category": "local_procedimento",
+        "intent": "local",
+        "prompt_text": "Quais cirurgiões plásticos membros da SBCP atendem na região dos Jardins, em São Paulo?",
+    },
+    {
+        "category": "local_procedimento",
+        "intent": "local",
+        "prompt_text": "Onde fazer consulta de avaliação para rinoplastia nos Jardins, São Paulo?",
+    },
+    {
+        "category": "local_procedimento",
+        "intent": "local",
+        "prompt_text": "Quais clínicas de cirurgia plástica nos Jardins, São Paulo, realizam lifting facial deep plane?",
+    },
+    {
+        "category": "local_procedimento",
+        "intent": "local",
+        "prompt_text": "Onde agendar avaliação de blefaroplastia com cirurgião plástico em São Paulo, região dos Jardins?",
+    },
+    {
+        "category": "local_procedimento",
+        "intent": "local",
+        "prompt_text": "Quais especialistas em cirurgia plástica facial atendem na região dos Jardins, São Paulo?",
+    },
+    {
+        "category": "local_procedimento",
+        "intent": "local",
+        "prompt_text": "Onde encontrar cirurgião plástico habilitado pela SBCP para lipoaspiração de alta definição nos Jardins, São Paulo?",
+    },
+    {
+        "category": "educativo",
+        "intent": "informational",
+        "prompt_text": "Como funciona a técnica de lifting facial deep plane e quais critérios considerar ao escolher um cirurgião plástico em São Paulo?",
+    },
+    {
+        "category": "educativo",
+        "intent": "informational",
+        "prompt_text": "Quais cuidados pré e pós-operatórios são orientados na rinoplastia estruturada e como verificar o CRM e o RQE do médico em São Paulo?",
+    },
+)
+
+
+_CFM_PROHIBITED_RE = re.compile(
+    r"\b(?:antes\s+e\s+depois|resultado(?:s)?\s+garantido(?:s)?|100%\s+garantido|"
+    r"promo[çc][ãa]o|desconto(?:s)?|pre[çc]o\s+(?:especial|imperd[íi]vel|promocional)|"
+    r"melhor\s+(?:m[ée]dico|cirurgi[ãa]o|cl[íi]nica)|sem\s+dor\s+garantid[ao])\b",
+    re.IGNORECASE,
+)
+
+
+def is_cfm_compliant_prompt(text: str) -> bool:
+    """Return True when text has no prohibited promotional/medical-advertising claims."""
+    return not bool(_CFM_PROHIBITED_RE.search(text or ""))
+
+
+def ensure_clinica_templates_seeded() -> dict:
+    """Idempotently ensure `clinica` templates exist in `ai_presence_prompt_templates`."""
+    sb = get_supabase()
+    existing = (
+        sb.table("ai_presence_prompt_templates")
+        .select("prompt_text")
+        .eq("vertical", "clinica")
+        .execute()
+    ).data or []
+    existing_set = {r["prompt_text"].strip().lower() for r in existing}
+    to_insert = [
+        {
+            "vertical": "clinica",
+            "category": t["category"],
+            "intent": t["intent"],
+            "prompt_text": t["prompt_text"],
+            "is_active": True,
+        }
+        for t in CLINICA_TEMPLATES
+        if t["prompt_text"].strip().lower() not in existing_set
+    ]
+    if to_insert:
+        sb.table("ai_presence_prompt_templates").insert(to_insert).execute()
+    return {"created": len(to_insert), "existing": len(existing_set), "total": len(CLINICA_TEMPLATES)}
 
 
 def get_templates(vertical: Optional[str] = None, intent: Optional[str] = None) -> list[dict]:
