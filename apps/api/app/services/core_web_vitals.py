@@ -50,6 +50,7 @@ def _resolve_client_url(client: dict, site_url: Optional[str] = None) -> str:
     """
     candidates = (
         site_url,
+        client.get("woo_store_url"),
         client.get("search_console_site_url"),
         client.get("shopify_store_domain"),
         client.get("shopify_domain"),
@@ -149,7 +150,7 @@ def check_client(client_id: str, site_url: Optional[str] = None) -> dict:
     sb = get_supabase()
     client = (
         sb.table("clients")
-        .select("id,search_console_site_url,shopify_store_domain,shopify_domain")
+        .select("id,woo_store_url,search_console_site_url,shopify_store_domain,shopify_domain")
         .eq("id", client_id)
         .limit(1)
         .execute()

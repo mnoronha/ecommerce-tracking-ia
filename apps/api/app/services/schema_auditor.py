@@ -119,7 +119,16 @@ def _check_product_schema(schemas: list[dict]) -> list[str]:
 
 def _fetch_page(url: str) -> Optional[str]:
     try:
-        r = httpx.get(url, timeout=_TIMEOUT, headers={"User-Agent": _UA}, follow_redirects=True)
+        r = httpx.get(
+            url,
+            timeout=_TIMEOUT,
+            headers={
+                "User-Agent": _UA,
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language": "pt-BR,pt;q=0.9",
+            },
+            follow_redirects=True,
+        )
         if r.status_code == 200:
             return r.text
     except Exception as exc:

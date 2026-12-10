@@ -112,6 +112,12 @@ def _run_ai_visibility_monthly_reminder() -> dict:
     return run_tracked_job("ai_visibility_monthly_reminder", ai_visibility_analyst.send_monthly_import_reminder)
 
 
+def _run_presence_audit_weekly() -> dict:
+    from .job_run_tracker import run_tracked_job
+    from ..services.noro_presence import run_weekly_presence_audits
+    return run_tracked_job("presence_audit_weekly", run_weekly_presence_audits)
+
+
 def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundScheduler, dict]:
     """
     Build and configure the APScheduler instance with all Noro Platform jobs.
@@ -245,6 +251,7 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
     scheduler.add_job(content_approval.send_deadline_reminders, "cron", hour=10, minute=0, id="content_deadline_reminders")
     scheduler.add_job(_run_ai_visibility_monthly_reminder, "cron", day=1, hour=11, minute=0, id="ai_visibility_monthly_reminder")
     scheduler.add_job(_run_ai_visibility_weekly_collect, "cron", day_of_week="mon", hour=3, minute=0, id="ai_visibility_weekly_collect")
+    scheduler.add_job(_run_presence_audit_weekly, "cron", day_of_week="mon", hour=4, minute=15, id="presence_audit_weekly")
     scheduler.add_job(_run_ai_visibility_budget_reset, "cron", day=1, hour=0, minute=0, id="ai_visibility_budget_reset")
 
     # R04: hourly outcome evaluation (idempotent via core_job_runs + unique active outcome index)
