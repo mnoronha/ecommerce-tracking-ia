@@ -464,6 +464,23 @@ _ORDER_LIFECYCLE_EVENTS = frozenset({
 _CANCELLED_OR_REVERSED_STATUSES = frozenset({"voided", "refunded", "cancelled"})
 _PAID_OR_PARTIAL_STATUSES = frozenset({"paid", "partially_refunded"})
 _MIGRATION_089_COLS = ("order_source_name", "paid_at", "cancelled_at")
+_MIGRATION_096_ORDER_COLS = (
+    "subtotal_price",
+    "total_discounts",
+    "total_shipping",
+    "total_tax",
+    "current_subtotal_price",
+    "current_total_price",
+)
+
+
+def _optional_money(value: Any) -> Optional[float]:
+    if value is None or value == "":
+        return None
+    try:
+        return round(float(value), 2)
+    except (ValueError, TypeError):
+        return None
 
 
 def _normalize_source_name(raw: Any) -> Optional[str]:
@@ -877,6 +894,22 @@ def write_order(
         "browser_ip": meta.get("ip"),
         "browser_ua": meta.get("user_agent"),
     }
+    # Persist financial breakdown columns (migration 096) only when explicitly
+    # present in the event metadata/payload — never fabricate 0.0 when absent.
+    raw_p = event.raw_payload or {}
+    raw_ship = ((raw_p.get("total_shipping_price_set") or {}).get("shop_money") or {}).get("amount")
+    breakdown = {
+        "subtotal_price":         _optional_money(meta.get("subtotal_price") if "subtotal_price" in meta else raw_p.get("subtotal_price")),
+        "total_discounts":        _optional_money(meta.get("total_discounts") if "total_discounts" in meta else raw_p.get("total_discounts")),
+        "total_shipping":         _optional_money(meta.get("total_shipping") if "total_shipping" in meta else raw_ship),
+        "total_tax":              _optional_money(meta.get("total_tax") if "total_tax" in meta else raw_p.get("total_tax")),
+        "current_subtotal_price": _optional_money(meta.get("current_subtotal_price") if "current_subtotal_price" in meta else raw_p.get("current_subtotal_price")),
+        "current_total_price":    _optional_money(meta.get("current_total_price") if "current_total_price" in meta else raw_p.get("current_total_price")),
+    }
+    for col, val in breakdown.items():
+        if val is not None:
+            row[col] = val
+
     # Only initialize capi_sent=False for brand new orders. Existing orders
     # that already had capi_sent=true must NOT be reset by a later webhook.
     if not existing_capi_sent:
@@ -895,8 +928,9 @@ def write_order(
             )
         except Exception as exc_ins:
             err_l = str(exc_ins).lower()
-            if any(c in err_l for c in _MIGRATION_089_COLS) or "42703" in err_l:
-                fallback_row = {k: v for k, v in row.items() if k not in _MIGRATION_089_COLS}
+            optional_cols = _MIGRATION_089_COLS + _MIGRATION_096_ORDER_COLS
+            if any(c in err_l for c in optional_cols) or "42703" in err_l:
+                fallback_row = {k: v for k, v in row.items() if k not in optional_cols}
                 result = (
                     sb.table("orders")
                     .upsert(fallback_row, on_conflict="client_id,platform_order_id" if client_uuid else None)

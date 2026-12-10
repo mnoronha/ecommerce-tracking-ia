@@ -309,19 +309,26 @@ def _upsert_spend(client_id: str, channel: str, target_date: date, metrics: dict
 
 # ── Scheduler entry point ─────────────────────────────────────────────────────
 
-def run_daily_spend_sync() -> None:
+DEFAULT_DAILY_LOOKBACK_DAYS = 3
+
+
+def run_daily_spend_sync(lookback_days: int = DEFAULT_DAILY_LOOKBACK_DAYS) -> dict:
     """
-    Pull yesterday's spend for every client that has Google Ads or TikTok credentials.
+    Pull rolling `D-lookback_days .. D-1` ad spend (default 3 days) for every active
+    client and upsert idempotently into `ad_spend`. Rolling 3-day window automatically
+    self-heals single-day outages (e.g. DB/API maintenance windows) without extra jobs.
     Called daily at 06:00 UTC.
     """
-    yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).date()
-    sb        = get_supabase()
+    days_n = max(1, int(lookback_days))
+    today_utc = datetime.now(timezone.utc).date()
+    target_dates = [today_utc - timedelta(days=offset) for offset in range(days_n, 0, -1)]
+    sb = get_supabase()
 
     try:
         clients = (
             sb.table("clients")
             .select(
-                "id, pixel_id, "
+                "id, client_id, pixel_id, "
                 "meta_ad_account_id, meta_access_token, "
                 "google_ads_customer_id, google_ads_refresh_token, google_ads_login_customer_id, "
                 "tiktok_advertiser_id, tiktok_access_token, "
@@ -332,57 +339,187 @@ def run_daily_spend_sync() -> None:
         )
     except Exception as exc:
         logger.error("spend_sync: clients query failed: %s", exc)
-        return
+        return {"clients": 0, "rows": 0, "days": days_n, "errors": [f"clients_query: {type(exc).__name__}"]}
 
-    for c in (clients.data or []):
+    rows_written = 0
+    errors: list[str] = []
+    client_rows = clients.data or []
+
+    for c in client_rows:
         crypto.decrypt_client_secrets(c)
-        pixel = c.get("pixel_id", c["id"])
+        pixel = c.get("client_id") or c.get("pixel_id") or c["id"]
 
-        # ── Meta Ads ──────────────────────────────────────────────────────
+        for target_date in target_dates:
+            # ── Meta Ads ──────────────────────────────────────────────────
+            if c.get("meta_ad_account_id") and c.get("meta_access_token"):
+                metrics = _fetch_meta_spend(
+                    ad_account_id=c["meta_ad_account_id"],
+                    access_token=c["meta_access_token"],
+                    target_date=target_date,
+                )
+                if metrics is not None:
+                    _upsert_spend(c["id"], "meta_ads", target_date, metrics)
+                    rows_written += 1
+                    logger.info("spend_sync: meta_ads %s %s → R$%.2f", pixel, target_date, metrics["spend"])
+                else:
+                    errors.append(f"{pixel}/meta_ads/{target_date}")
+
+            # ── Google Ads ────────────────────────────────────────────────
+            if c.get("google_ads_customer_id") and c.get("google_ads_refresh_token"):
+                manager = c.get("google_ads_login_customer_id") or settings.GOOGLE_ADS_MANAGER_ID or None
+                metrics = _fetch_google_spend(
+                    customer_id=c["google_ads_customer_id"],
+                    refresh_token=c["google_ads_refresh_token"],
+                    target_date=target_date,
+                    manager_id=manager,
+                )
+                if metrics is not None:
+                    _upsert_spend(c["id"], "google_ads", target_date, metrics)
+                    rows_written += 1
+                    logger.info("spend_sync: google_ads %s %s → R$%.2f", pixel, target_date, metrics["spend"])
+                else:
+                    errors.append(f"{pixel}/google_ads/{target_date}")
+
+            # ── TikTok ────────────────────────────────────────────────────
+            if c.get("tiktok_advertiser_id") and c.get("tiktok_access_token"):
+                metrics = _fetch_tiktok_spend(
+                    advertiser_id=c["tiktok_advertiser_id"],
+                    access_token=c["tiktok_access_token"],
+                    target_date=target_date,
+                )
+                if metrics is not None:
+                    _upsert_spend(c["id"], "tiktok_ads", target_date, metrics)
+                    rows_written += 1
+                    logger.info("spend_sync: tiktok_ads %s %s → R$%.2f", pixel, target_date, metrics["spend"])
+                else:
+                    errors.append(f"{pixel}/tiktok_ads/{target_date}")
+
+            # ── Pinterest ─────────────────────────────────────────────────
+            if c.get("pinterest_ad_account_id") and c.get("pinterest_access_token"):
+                metrics = _fetch_pinterest_spend(
+                    ad_account_id=c["pinterest_ad_account_id"],
+                    access_token=c["pinterest_access_token"],
+                    target_date=target_date,
+                )
+                if metrics is not None:
+                    _upsert_spend(c["id"], "pinterest_ads", target_date, metrics)
+                    rows_written += 1
+                    logger.info("spend_sync: pinterest_ads %s %s → R$%.2f", pixel, target_date, metrics["spend"])
+                else:
+                    errors.append(f"{pixel}/pinterest_ads/{target_date}")
+
+    return {"clients": len(client_rows), "rows": rows_written, "days": days_n, "errors": errors}
+
+
+def run_overnight_spend_gap_backfill(
+    *,
+    lookback_days: int = 60,
+    max_days_per_client: int = 14,
+    batch_size: int = 7,
+    batch_pause_seconds: float = 0.5,
+) -> dict:
+    """
+    Overnight batched gap-healer (03:45 UTC / 00:45 BRT):
+    Inspects `ad_spend` over the last `lookback_days` closed days (`D-60..D-1`)
+    for each active client with Meta/Google credentials and backfills ONLY missing
+    dates (most recent gaps first, e.g. 07/12), capped at `max_days_per_client`
+    per night in `batch_size` chunks. Makes zero external API calls when there
+    are no gaps.
+    """
+    import time
+
+    sb = get_supabase()
+    today_utc = datetime.now(timezone.utc).date()
+    end_date = today_utc - timedelta(days=1)
+    start_date = today_utc - timedelta(days=max(1, int(lookback_days)))
+    expected_dates = [
+        end_date - timedelta(days=offset)
+        for offset in range(0, (end_date - start_date).days + 1)
+    ]
+
+    try:
+        client_rows = (
+            sb.table("clients")
+            .select(
+                "id, client_id, pixel_id, "
+                "meta_ad_account_id, meta_access_token, "
+                "google_ads_customer_id, google_ads_refresh_token, google_ads_login_customer_id"
+            )
+            .eq("is_active", True)
+            .execute()
+        ).data or []
+    except Exception as exc:
+        logger.error("spend_gap_backfill: clients query failed: %s", exc)
+        return {"clients": 0, "rows": 0, "gaps_found": 0, "errors": [f"clients_query: {type(exc).__name__}"]}
+
+    total_rows = 0
+    total_gaps = 0
+    errors: list[str] = []
+
+    for c in client_rows:
+        crypto.decrypt_client_secrets(c)
+        slug = c.get("client_id") or c.get("pixel_id") or c["id"]
+        channels: list[str] = []
         if c.get("meta_ad_account_id") and c.get("meta_access_token"):
-            metrics = _fetch_meta_spend(
-                ad_account_id = c["meta_ad_account_id"],
-                access_token  = c["meta_access_token"],
-                target_date   = yesterday,
-            )
-            if metrics is not None:
-                _upsert_spend(c["id"], "meta_ads", yesterday, metrics)
-                logger.info("spend_sync: meta_ads %s → R$%.2f", pixel, metrics["spend"])
-
-        # ── Google Ads ────────────────────────────────────────────────────
+            channels.append("meta_ads")
         if c.get("google_ads_customer_id") and c.get("google_ads_refresh_token"):
-            manager = c.get("google_ads_login_customer_id") or settings.GOOGLE_ADS_MANAGER_ID or None
-            metrics = _fetch_google_spend(
-                customer_id   = c["google_ads_customer_id"],
-                refresh_token = c["google_ads_refresh_token"],
-                target_date   = yesterday,
-                manager_id    = manager,
-            )
-            if metrics is not None:
-                _upsert_spend(c["id"], "google_ads", yesterday, metrics)
-                logger.info("spend_sync: google_ads %s → R$%.2f", pixel, metrics["spend"])
+            channels.append("google_ads")
+        if not channels:
+            continue
 
-        # ── TikTok ────────────────────────────────────────────────────────
-        if c.get("tiktok_advertiser_id") and c.get("tiktok_access_token"):
-            metrics = _fetch_tiktok_spend(
-                advertiser_id = c["tiktok_advertiser_id"],
-                access_token  = c["tiktok_access_token"],
-                target_date   = yesterday,
+        try:
+            existing_res = (
+                sb.table("ad_spend")
+                .select("channel, date")
+                .eq("client_id", c["id"])
+                .gte("date", start_date.isoformat())
+                .lte("date", end_date.isoformat())
+                .execute()
             )
-            if metrics is not None:
-                _upsert_spend(c["id"], "tiktok_ads", yesterday, metrics)
-                logger.info("spend_sync: tiktok_ads %s → R$%.2f", pixel, metrics["spend"])
+            present_by_ch: dict[str, set[str]] = {ch: set() for ch in channels}
+            for r in (existing_res.data or []):
+                ch = r.get("channel")
+                if ch in present_by_ch and r.get("date"):
+                    present_by_ch[ch].add(str(r["date"])[:10])
+        except Exception as exc:
+            errors.append(f"{slug}: ad_spend_lookup_{type(exc).__name__}")
+            continue
 
-        # ── Pinterest ─────────────────────────────────────────────────────
-        if c.get("pinterest_ad_account_id") and c.get("pinterest_access_token"):
-            metrics = _fetch_pinterest_spend(
-                ad_account_id = c["pinterest_ad_account_id"],
-                access_token  = c["pinterest_access_token"],
-                target_date   = yesterday,
-            )
-            if metrics is not None:
-                _upsert_spend(c["id"], "pinterest_ads", yesterday, metrics)
-                logger.info("spend_sync: pinterest_ads %s → R$%.2f", pixel, metrics["spend"])
+        manager = c.get("google_ads_login_customer_id") or settings.GOOGLE_ADS_MANAGER_ID or None
+
+        for ch in channels:
+            missing = [d for d in expected_dates if d.isoformat() not in present_by_ch[ch]]
+            if not missing:
+                continue
+            total_gaps += len(missing)
+            to_heal = missing[: max(1, int(max_days_per_client))]
+
+            for idx, d in enumerate(to_heal):
+                if ch == "meta_ads":
+                    metrics = _fetch_meta_spend(c["meta_ad_account_id"], c["meta_access_token"], d)
+                else:
+                    metrics = _fetch_google_spend(
+                        c["google_ads_customer_id"],
+                        c["google_ads_refresh_token"],
+                        d,
+                        manager,
+                    )
+                if metrics is not None:
+                    _upsert_spend(c["id"], ch, d, metrics)
+                    total_rows += 1
+                    logger.info("spend_gap_backfill: %s %s %s → R$%.2f", ch, slug, d, metrics["spend"])
+                else:
+                    errors.append(f"{slug}/{ch}/{d}")
+
+                if batch_pause_seconds > 0 and (idx + 1) % max(1, int(batch_size)) == 0 and (idx + 1) < len(to_heal):
+                    time.sleep(batch_pause_seconds)
+
+    return {
+        "clients": len(client_rows),
+        "rows": total_rows,
+        "gaps_found": total_gaps,
+        "errors": errors,
+    }
 
 
 # ── Monthly range helpers (efficient — 1 API call per platform) ───────────────

@@ -311,6 +311,16 @@ class ShopifyAdapter(BaseAdapter):
             )
         return items
 
+    @staticmethod
+    def _parse_optional_money(raw) -> Optional[float]:
+        """Parse an optional monetary string/number into rounded float; preserve None when absent."""
+        if raw is None or raw == "":
+            return None
+        try:
+            return round(float(raw), 2)
+        except (ValueError, TypeError):
+            return None
+
     def _parse_order(self, data: dict) -> Optional[OrderData]:
         if not data.get("id"):
             return None
@@ -519,6 +529,14 @@ class ShopifyAdapter(BaseAdapter):
                     )
                 ),
                 "total_outstanding": payload.get("total_outstanding"),
+                "subtotal_price":    self._parse_optional_money(payload.get("subtotal_price")),
+                "total_discounts":   self._parse_optional_money(payload.get("total_discounts")),
+                "total_shipping":    self._parse_optional_money(
+                    ((payload.get("total_shipping_price_set") or {}).get("shop_money") or {}).get("amount")
+                ),
+                "total_tax":         self._parse_optional_money(payload.get("total_tax")),
+                "current_subtotal_price": self._parse_optional_money(payload.get("current_subtotal_price")),
+                "current_total_price":    self._parse_optional_money(payload.get("current_total_price")),
                 "is_test_order":     bool(payload.get("test")),
                 "refunds":           payload.get("refunds") if isinstance(payload.get("refunds"), list) else [],
                 "refund_id":         str(payload.get("id")) if event_type == EventType.ORDER_REFUNDED else None,

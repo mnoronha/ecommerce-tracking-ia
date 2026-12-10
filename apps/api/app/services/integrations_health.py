@@ -21,7 +21,7 @@ Health states (kept uniform per CHECK constraint in migration 017):
 
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import httpx
@@ -365,14 +365,182 @@ def check_all(client: dict, persist: bool = True) -> dict:
     return results
 
 
-def run_hourly_for_all_clients() -> None:
-    """Cron entry point — probe every active client once an hour."""
+_SOURCE_SYSTEM_TO_PROBE = {
+    "meta_ads":   "meta",
+    "google_ads": "google_ads",
+    "shopify":    "shopify",
+    "ga4":        "ga4",
+}
+
+_DEFAULT_SLA_HOURS = {
+    "meta_ads":   24,
+    "google_ads": 24,
+    "ga4":        24,
+    "shopify":    24,
+}
+
+
+def _compute_health_state(
+    *,
+    source_system: str,
+    source_state: str,
+    probe_status: Optional[str],
+    probe_configured: bool,
+    last_data_at: Optional[str],
+    sla_hours: int,
+    missing_days_30d: Optional[int],
+    now_utc: datetime,
+) -> str:
+    """Deterministic Data Health state resolver (DH-01)."""
+    st = (source_state or "").strip().upper()
+    if st in ("NOT_CONTRACTED", "NOT_APPLICABLE"):
+        return "NOT_APPLICABLE"
+    if probe_status in ("expired", "invalid"):
+        return "FAILED"
+    if st in ("PERMISSION_DENIED", "ACCESS_MISSING", "ERROR"):
+        return "FAILED"
+    if not probe_configured and st in ("MISSING", ""):
+        return "UNCONFIGURED"
+
+    age_hours: Optional[float] = None
+    if last_data_at:
+        try:
+            dt = datetime.fromisoformat(str(last_data_at).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            age_hours = max(0.0, (now_utc - dt).total_seconds() / 3600.0)
+        except Exception:
+            age_hours = None
+
+    if age_hours is None:
+        if st == "NO_DATA":
+            return "PARTIAL"
+        return "DELAYED" if probe_configured else "UNCONFIGURED"
+    if age_hours > sla_hours * 2:
+        return "FAILED"
+    if age_hours > sla_hours:
+        return "DELAYED"
+    if missing_days_30d is not None and missing_days_30d > 0:
+        return "PARTIAL"
+    if st == "PARTIAL":
+        return "PARTIAL"
+    return "HEALTHY"
+
+
+def _sync_core_data_sources_health(
+    sb,
+    client: dict,
+    probe_results: dict,
+    *,
+    now_utc: Optional[datetime] = None,
+) -> int:
+    """
+    Persist Data Health metadata (`health_state`, `sla_hours`, `completeness_30d`,
+    `missing_days_30d`) on `public.core_data_sources` for a client.
+    Preserves existing `source_state` for backwards compatibility with H7/H8.
+    """
+    slug = client.get("client_id")
+    client_uuid = client.get("id")
+    if not slug or not client_uuid:
+        return 0
+
+    ref_now = now_utc or datetime.now(timezone.utc)
+    end_d = ref_now.date() - timedelta(days=1)
+    start_d = ref_now.date() - timedelta(days=30)
+
+    try:
+        ds_rows = (
+            sb.table("core_data_sources")
+            .select("id, source_key, source_system, source_state, last_data_at")
+            .eq("client_id", slug)
+            .execute()
+        ).data or []
+    except Exception as exc:
+        logger.debug("integrations_health: core_data_sources read failed for %s: %s", slug, exc)
+        return 0
+
+    if not ds_rows:
+        return 0
+
+    # 30-day completeness for ad_spend channels (meta_ads / google_ads)
+    spend_days_by_ch: dict[str, set[str]] = {"meta_ads": set(), "google_ads": set()}
+    try:
+        sp_rows = (
+            sb.table("ad_spend")
+            .select("channel, date")
+            .eq("client_id", client_uuid)
+            .gte("date", start_d.isoformat())
+            .lte("date", end_d.isoformat())
+            .execute()
+        ).data or []
+        for r in sp_rows:
+            ch = r.get("channel")
+            if ch in spend_days_by_ch and r.get("date"):
+                spend_days_by_ch[ch].add(str(r["date"])[:10])
+    except Exception as exc:
+        logger.debug("integrations_health: ad_spend 30d lookup failed for %s: %s", slug, exc)
+
+    updated = 0
+    now_iso = ref_now.isoformat()
+
+    for row in ds_rows:
+        src_sys = (row.get("source_system") or "").strip().lower()
+        probe_key = _SOURCE_SYSTEM_TO_PROBE.get(src_sys)
+        probe_info = probe_results.get(probe_key) if probe_key else None
+        probe_status = probe_info.get("status") if isinstance(probe_info, dict) else None
+        probe_configured = bool(probe_info.get("configured")) if isinstance(probe_info, dict) else False
+
+        sla_hours = _DEFAULT_SLA_HOURS.get(src_sys, 24)
+        if src_sys == "shopify" and client.get("shopify_sync_enabled"):
+            sla_hours = 2
+
+        completeness_30d: Optional[float] = None
+        missing_days_30d: Optional[int] = None
+        if src_sys in spend_days_by_ch:
+            present = len(spend_days_by_ch[src_sys])
+            if present > 0:
+                completeness_30d = round(min(1.0, present / 30.0), 4)
+                missing_days_30d = max(0, 30 - present)
+
+        health_state = _compute_health_state(
+            source_system=src_sys,
+            source_state=row.get("source_state") or "",
+            probe_status=probe_status,
+            probe_configured=probe_configured,
+            last_data_at=row.get("last_data_at"),
+            sla_hours=sla_hours,
+            missing_days_30d=missing_days_30d,
+            now_utc=ref_now,
+        )
+
+        patch = {
+            "health_state":     health_state,
+            "sla_hours":        sla_hours,
+            "completeness_30d": completeness_30d,
+            "missing_days_30d": missing_days_30d,
+            "updated_at":       now_iso,
+        }
+        try:
+            sb.table("core_data_sources").update(patch).eq("id", row["id"]).execute()
+            updated += 1
+        except Exception as exc:
+            if "42703" in str(exc) or "health_state" in str(exc).lower():
+                logger.debug("integrations_health: migration 096 columns unavailable yet: %s", exc)
+                break
+            logger.warning("integrations_health: core_data_sources update failed %s/%s: %s", slug, row.get("source_key"), exc)
+
+    return updated
+
+
+def run_hourly_for_all_clients() -> dict:
+    """Cron entry point — probe every active client once an hour and sync Data Health."""
     sb = get_supabase()
     try:
         clients = (
             sb.table("clients")
             .select(
-                "id, pixel_id, meta_access_token, meta_pixel_id, "
+                "id, client_id, pixel_id, shopify_sync_enabled, "
+                "meta_access_token, meta_pixel_id, "
                 "google_ads_customer_id, google_ads_refresh_token, google_ads_login_customer_id, "
                 "ga4_measurement_id, ga4_api_secret, "
                 "tiktok_pixel_id, tiktok_access_token, "
@@ -384,14 +552,23 @@ def run_hourly_for_all_clients() -> None:
         ).data or []
     except Exception as exc:
         logger.error("integrations_health: client load failed: %s", exc)
-        return
+        return {"clients": 0, "rows": 0, "errors": [f"client_load: {type(exc).__name__}"]}
+
+    sources_updated = 0
+    errors: list[str] = []
 
     for c in clients:
+        slug = c.get("client_id") or c.get("pixel_id") or c.get("id")
         try:
             # Credentials are encrypted at rest (enc:v1:). Decrypt before probing,
             # otherwise every probe authenticates with ciphertext and fails — which
             # silently marked every client broken each hour until a manual re-test.
-            check_all(crypto.decrypt_client_secrets(c), persist=True)
+            decrypted = crypto.decrypt_client_secrets(c)
+            probe_results = check_all(decrypted, persist=True)
+            sources_updated += _sync_core_data_sources_health(sb, decrypted, probe_results)
         except Exception as exc:
-            logger.warning("integrations_health: %s failed: %s", c.get("pixel_id"), exc)
-    logger.info("integrations_health: checked %d clients", len(clients))
+            logger.warning("integrations_health: %s failed: %s", slug, exc)
+            errors.append(f"{slug}: {type(exc).__name__}")
+
+    logger.info("integrations_health: checked %d clients (%d core_data_sources updated)", len(clients), sources_updated)
+    return {"clients": len(clients), "rows": sources_updated, "errors": errors}
