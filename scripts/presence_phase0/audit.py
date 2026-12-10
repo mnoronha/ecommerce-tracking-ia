@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "apps" / "api"))
 
 import httpx
 from app.database import get_supabase
-from app.services import ga4_reporting, merchant_center, robots_validator, schema_auditor
+from app.services import crypto, ga4_reporting, merchant_center, robots_validator, schema_auditor
 
 PILOTS = {"lk-sneakers": False, "dipua": False, "clinica-tarcio-caetano": True}
 CHECKS = (
@@ -41,7 +41,12 @@ def guard(check):
 
 
 def domain_for(client, override):
-    for candidate in (override, client.get("search_console_site_url"), client.get("shopify_domain")):
+    for candidate in (
+        override,
+        client.get("search_console_site_url"),
+        client.get("shopify_store_domain"),
+        client.get("shopify_domain"),
+    ):
         if candidate:
             host = urlsplit("//" + candidate.removeprefix("sc-domain:") if "://" not in candidate else candidate).hostname
             if host:
@@ -160,7 +165,8 @@ def feed(client, today, attributes):
 
 
 def ga4(client, today):
-    token, prop = client.get("google_ads_refresh_token"), client.get("ga4_property_id")
+    raw_token, prop = client.get("google_ads_refresh_token"), client.get("ga4_property_id")
+    token = crypto.decrypt_secret(raw_token) if raw_token else None
     if not token or not prop:
         return "UNKNOWN", "Propriedade GA4 ou conexão Google indisponível."
     result = ga4_reporting.fetch_ai_traffic(prop, token, today - timedelta(days=28), today - timedelta(days=1))
@@ -224,7 +230,7 @@ def audit(slug, clinic, today, domain_override, geo_file):
     client = {}
     try:
         client = (get_supabase().table("clients")
-                  .select("id,shopify_domain,search_console_site_url,merchant_center_id,ga4_property_id,google_ads_refresh_token")
+                  .select("id,shopify_domain,shopify_store_domain,search_console_site_url,merchant_center_id,ga4_property_id,google_ads_refresh_token")
                   .eq("client_id", slug).eq("is_active", True).limit(1).execute().data or [{}])[0]
     except Exception:
         pass
