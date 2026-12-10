@@ -25,3 +25,9 @@ Itens registrados durante auditorias e validações em produção, mantidos fora
 - **[2026-12-10 · Prioridade Baixa · Agendado para ~2027-01-09] Dropar tabelas legadas `archive.geo_*` após 30 dias:**
   - A migration `095b` moveu as 6 tabelas legadas (`geo_brands`, `geo_queries`, `geo_runs`, `geo_responses`, `geo_scores`, `geo_citation_sources`) de `public` para o schema privado `archive` (sem grants para `PUBLIC`/`anon`/`authenticated`), mantendo janela de segurança de 30 dias.
   - Após 30 dias sem necessidade de restauração (~09/01/2027), remover definitivamente `archive.geo_*` (e o schema `archive` se estiver vazio) via migration dedicada com autorização escrita.
+
+- **[2026-12-10 · Prioridade Baixa] Arquivar linhas legadas com `client_id IS NULL` em `meta_ad_attributions` e `ad_creatives`:**
+  - Identificadas no levantamento de mídia em produção (`tucvziseomxiptkcremv`):
+    - `meta_ad_attributions`: `581` linhas legadas (`14` anúncios, `2026-06-04` a `2026-07-31`, último sync em `2026-07-31`) com `client_id IS NULL`.
+    - `ad_creatives`: `993` linhas legadas (`2026-07-10` a `2026-07-31`) com `client_id IS NULL`.
+  - Ação futura (com ensaio em `ROLLBACK` e autorização escrita): confirmar ausência de referências por FK/relatórios, mover essas linhas para o schema privado `archive` (sem `DELETE` direto) e avaliar restrição `NOT NULL` em `client_id` após arquivamento.
