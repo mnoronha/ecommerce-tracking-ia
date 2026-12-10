@@ -570,7 +570,7 @@ def sync_client(client_id: str) -> dict:
     }
 
 
-def run_daily_sync_all_clients() -> None:
+def run_daily_sync_all_clients() -> dict:
     """Cron entry-point: sync de todos os clientes com Merchant Center configurado."""
     sb = get_supabase()
     clients = (
@@ -583,13 +583,23 @@ def run_daily_sync_all_clients() -> None:
     ).data or []
 
     logger.info("merchant_center: starting daily sync for %d clients", len(clients))
+    total_rows = 0
+    errors: list[str] = []
     for c in clients:
         try:
             result = sync_client(c["id"])
             logger.info("merchant_center: %s → %s", c.get("pixel_id"), result)
+            if isinstance(result, dict):
+                if result.get("error"):
+                    errors.append(f"{c.get('pixel_id')}: {result.get('error')}")
+                else:
+                    total_rows += int(result.get("products") or 0)
         except Exception as exc:
+            errors.append(f"{c.get('pixel_id')}: {type(exc).__name__}")
             logger.error("merchant_center: sync failed for %s: %s", c.get("pixel_id"), exc)
         time.sleep(5)   # espaça clientes para não bater rate limit global
+
+    return {"clients": len(clients), "rows": total_rows, "errors": errors}
 
 
 # ── Dashboard queries ─────────────────────────────────────────────────────────

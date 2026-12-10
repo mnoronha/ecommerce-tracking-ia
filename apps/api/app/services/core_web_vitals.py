@@ -5,6 +5,7 @@ Checks LCP, FID/INP, CLS, TTFB for mobile + desktop.
 
 import logging
 from typing import Optional
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -14,6 +15,7 @@ from ..database import get_supabase
 logger = logging.getLogger(__name__)
 _PSI_URL = "https://www.googleapis.com/pagespeedonline/v5/runPagespeed"
 _TIMEOUT = 30
+_UNKNOWN_HTTP_STATUSES = frozenset({401, 403, 429})
 
 
 def _score_category(score: Optional[float]) -> str:
@@ -24,6 +26,46 @@ def _score_category(score: Optional[float]) -> str:
     if score >= 0.5:
         return "needs_improvement"
     return "poor"
+
+
+def _normalize_site_url(candidate: Optional[str]) -> str:
+    raw = (candidate or "").strip()
+    if not raw:
+        return ""
+    if raw.startswith("sc-domain:"):
+        raw = raw.removeprefix("sc-domain:").strip()
+    if "://" not in raw:
+        raw = f"https://{raw}"
+    parsed = urlsplit(raw)
+    if not parsed.hostname:
+        return ""
+    scheme = parsed.scheme if parsed.scheme in ("http", "https") else "https"
+    return f"{scheme}://{parsed.hostname}".rstrip("/")
+
+
+def _resolve_client_url(client: dict, site_url: Optional[str] = None) -> str:
+    """
+    Resolve the public site URL for a client across platforms (Shopify, VNDA,
+    WordPress), preferring explicit override and public domain over *.myshopify.com.
+    """
+    candidates = (
+        site_url,
+        client.get("search_console_site_url"),
+        client.get("shopify_store_domain"),
+        client.get("shopify_domain"),
+    )
+    fallback_myshopify = ""
+    for candidate in candidates:
+        url = _normalize_site_url(candidate)
+        if not url:
+            continue
+        host = (urlsplit(url).hostname or "").lower()
+        if host.endswith(".myshopify.com"):
+            if not fallback_myshopify:
+                fallback_myshopify = url
+            continue
+        return url
+    return fallback_myshopify
 
 
 def check_page(url: str, strategy: str = "mobile") -> dict:
@@ -39,7 +81,11 @@ def check_page(url: str, strategy: str = "mobile") -> dict:
     try:
         r = httpx.get(_PSI_URL, params=params, timeout=_TIMEOUT)
         if r.status_code != 200:
-            return {"error": f"PageSpeed API returned {r.status_code}", "url": url}
+            return {
+                "error": f"PageSpeed API returned {r.status_code}",
+                "http_status": r.status_code,
+                "url": url,
+            }
         data = r.json()
     except Exception as exc:
         return {"error": str(exc)[:200], "url": url}
@@ -88,15 +134,22 @@ def check_page(url: str, strategy: str = "mobile") -> dict:
     }
 
 
-def check_client(client_id: str) -> dict:
+def check_client(client_id: str, site_url: Optional[str] = None) -> dict:
     """
     Runs PageSpeed check for the client's homepage (mobile + desktop)
     and persists to technical_seo_checks.
+
+    Invariants:
+    - HTTP 429 / 401 / 403 or unavailable PageSpeed scores NEVER map to 'ok'.
+      They return status='unknown' (check_status='UNKNOWN') without creating
+      false optimization entries.
+    - Persists db_status within technical_seo_checks_status_check ('ok'|'warning'|'error')
+      while keeping exact 'unknown' / 'UNKNOWN' inside data JSON.
     """
     sb = get_supabase()
     client = (
         sb.table("clients")
-        .select("id,shopify_domain")
+        .select("id,search_console_site_url,shopify_store_domain,shopify_domain")
         .eq("id", client_id)
         .limit(1)
         .execute()
@@ -105,8 +158,7 @@ def check_client(client_id: str) -> dict:
         raise ValueError("client not found")
     client = client[0]
 
-    domain = (client.get("shopify_domain") or "").strip().rstrip("/")
-    url    = f"https://{domain}" if domain else ""
+    url = _resolve_client_url(client, site_url=site_url)
     if not url:
         raise ValueError("cliente sem URL configurada")
 
@@ -115,33 +167,57 @@ def check_client(client_id: str) -> dict:
 
     mob_score  = mobile.get("performance")
     desk_score = desktop.get("performance")
+    valid_scores = [s for s in (mob_score, desk_score) if s is not None]
 
-    # Determine status
-    worst = min((mob_score or 1), (desk_score or 1))
-    status = _score_category(worst)
-    if status == "good":
-        seo_status = "ok"
-    elif status == "needs_improvement":
-        seo_status = "warning"
+    http_statuses = {
+        r.get("http_status")
+        for r in (mobile, desktop)
+        if r.get("http_status") is not None
+    }
+    rate_or_auth_blocked = bool(http_statuses & _UNKNOWN_HTTP_STATUSES)
+
+    worst: Optional[float] = min(valid_scores) if valid_scores else None
+    if worst is None:
+        if rate_or_auth_blocked:
+            seo_status = "unknown"
+            check_status = "UNKNOWN"
+            db_status = "warning"
+        else:
+            seo_status = "error"
+            check_status = "ERROR"
+            db_status = "error"
     else:
-        seo_status = "error"
+        cat = _score_category(worst)
+        if cat == "good":
+            seo_status = "ok"
+            check_status = "PASS"
+            db_status = "ok"
+        elif cat == "needs_improvement":
+            seo_status = "warning"
+            check_status = "WARN"
+            db_status = "warning"
+        else:
+            seo_status = "error"
+            check_status = "FAIL"
+            db_status = "error"
 
     result = {
-        "url":     url,
-        "mobile":  mobile,
-        "desktop": desktop,
-        "status":  seo_status,
+        "url":          url,
+        "mobile":       mobile,
+        "desktop":      desktop,
+        "status":       seo_status,
+        "check_status": check_status,
     }
 
     sb.table("technical_seo_checks").upsert({
         "client_id":  client_id,
         "check_type": "core_web_vitals",
-        "status":     seo_status,
+        "status":     db_status,
         "data":       result,
         "checked_at": "now()",
     }, on_conflict="client_id,check_type").execute()
 
-    # Create optimization if poor performance
+    # Create optimization ONLY when a real numeric score is poor (< 0.5)
     if worst is not None and worst < 0.5:
         existing = (
             sb.table("technical_optimizations")
