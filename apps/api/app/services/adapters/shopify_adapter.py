@@ -27,6 +27,8 @@ class ShopifyAdapter(BaseAdapter):
         "orders/paid": EventType.ORDER_PAID,
         "orders/cancelled": EventType.ORDER_CANCELLED,
         "orders/fulfilled": EventType.ORDER_FULFILLED,
+        "fulfillments/create": EventType.ORDER_FULFILLED,
+        "fulfillments/update": EventType.ORDER_FULFILLED,
         "refunds/create": EventType.ORDER_REFUNDED,
         "carts/create": EventType.CART_CREATED,
         "carts/update": EventType.CART_UPDATED,
@@ -334,6 +336,32 @@ class ShopifyAdapter(BaseAdapter):
     # Normalize                                                            #
     # ------------------------------------------------------------------ #
 
+    def _parse_fulfillment(self, data: dict) -> Optional[OrderData]:
+        """
+        Fulfillment webhooks (`fulfillments/create`, `fulfillments/update`) have a
+        different payload shape than orders: `id` is the fulfillment_id, while
+        `order_id` references the original Shopify order. Never treat `id` as
+        `platform_order_id` and never populate financial totals or line items.
+        """
+        order_id = data.get("order_id")
+        if not order_id:
+            return None
+        shipment_status = (data.get("shipment_status") or "").strip().lower()
+        raw_status = (data.get("status") or "").strip().lower()
+        if shipment_status:
+            fulfillment_status = shipment_status
+        elif raw_status in ("", "success"):
+            fulfillment_status = "fulfilled"
+        else:
+            fulfillment_status = raw_status
+        return OrderData(
+            id=str(order_id),
+            number=str(order_id),
+            status=fulfillment_status,
+            total=0.0,
+            items=[],
+        )
+
     def _parse_refund(self, data: dict) -> Optional[OrderData]:
         """
         Refund webhooks have a different structure than orders. The `id` is
@@ -407,9 +435,12 @@ class ShopifyAdapter(BaseAdapter):
         qs_raw = parse_qs(urlparse(landing_site).query) if landing_site else {}
         qs = {k: v[0] for k, v in qs_raw.items() if v}
 
-        # Refunds have a different shape — use the refund parser
+        # Refunds and fulfillments have different payload shapes than orders.
+        is_fulfillment_topic = topic in ("fulfillments/create", "fulfillments/update")
         if event_type == EventType.ORDER_REFUNDED:
             order = self._parse_refund(payload)
+        elif is_fulfillment_topic:
+            order = self._parse_fulfillment(payload)
         else:
             order = self._parse_order(payload)
 
@@ -468,12 +499,25 @@ class ShopifyAdapter(BaseAdapter):
                 "paid_at":           (
                     payload.get("processed_at") or payload.get("updated_at") or payload.get("created_at")
                     if (
-                        event_type == EventType.ORDER_PAID
-                        or (payload.get("financial_status") or "").lower() in ("paid", "partially_refunded", "refunded")
+                        not is_fulfillment_topic
+                        and (
+                            event_type == EventType.ORDER_PAID
+                            or (payload.get("financial_status") or "").lower() in ("paid", "partially_refunded", "refunded")
+                        )
                     )
                     else None
                 ),
                 "cancelled_at":      payload.get("cancelled_at"),
+                "fulfillment_id":    str(payload.get("id")) if is_fulfillment_topic and payload.get("id") else None,
+                "fulfillment_status": (
+                    order.status
+                    if is_fulfillment_topic and order
+                    else (
+                        payload.get("fulfillment_status") or "fulfilled"
+                        if event_type == EventType.ORDER_FULFILLED
+                        else payload.get("fulfillment_status")
+                    )
+                ),
                 "total_outstanding": payload.get("total_outstanding"),
                 "is_test_order":     bool(payload.get("test")),
                 "refunds":           payload.get("refunds") if isinstance(payload.get("refunds"), list) else [],

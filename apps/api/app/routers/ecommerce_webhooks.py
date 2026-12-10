@@ -993,13 +993,23 @@ def _handle_event(platform: str, client_id: str, event, headers: dict, backgroun
         "order.updated",
         "order.paid",
         "order.cancelled",
-        "order.fulfilled",
     }
-    order_uuid = (
-        writer.write_order(client_uuid, visitor_uuid, event)
-        if event.event_type.value in _ORDER_WRITE_TYPES
-        else None
-    )
+    if event.event_type.value in _ORDER_WRITE_TYPES:
+        order_uuid = writer.write_order(client_uuid, visitor_uuid, event)
+    elif event.event_type.value == "order.fulfilled" and client_uuid and event.order and event.order.id:
+        # Update fulfillment_status ONLY on an existing order — never insert a
+        # new/phantom order row from fulfillments/create or orders/fulfilled.
+        fulfillment_status = (
+            meta.get("fulfillment_status")
+            or (event.raw_payload or {}).get("fulfillment_status")
+            or event.order.status
+            or "fulfilled"
+        )
+        order_uuid = writer.update_order_fulfillment(
+            client_uuid, event.order.id, fulfillment_status
+        )
+    else:
+        order_uuid = None
     writer.write_webhook_delivery(client_uuid, event, headers, order_uuid, visitor_uuid)
 
     # Noro Tracking v4.3 — link the order to browsing evidence (shadow mode:
@@ -1022,11 +1032,6 @@ def _handle_event(platform: str, client_id: str, event, headers: dict, backgroun
             background_tasks.add_task(writer.reset_retargeting_score, visitor_uuid)
         # Compute unified attribution across all models (last_click, first_click, linear, time_decay, position_based)
         background_tasks.add_task(_attribute_async, order_uuid, visitor_uuid)
-
-    # Update fulfillment_status when order is fulfilled
-    if event.event_type.value == "order.fulfilled" and client_uuid and event.order:
-        fulfillment_status = (event.raw_payload or {}).get("fulfillment_status") or "fulfilled"
-        writer.update_order_fulfillment(client_uuid, event.order.id, fulfillment_status)
 
     # Order cancelled — update financial_status AND cancelled_at so Business Truth
     # and CAPI retry job exclude cancelled orders permanently.

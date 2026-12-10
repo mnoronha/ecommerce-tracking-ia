@@ -457,7 +457,6 @@ _ORDER_LIFECYCLE_EVENTS = frozenset({
     EventType.ORDER_UPDATED,
     EventType.ORDER_PAID,
     EventType.ORDER_CANCELLED,
-    EventType.ORDER_FULFILLED,
 })
 
 # Statuses that represent terminal cancellations/full reversals — a stale
@@ -811,6 +810,18 @@ def write_order(
         effective_status = existing_status_norm
     else:
         effective_status = incoming_status
+
+    # Defensive guard: never insert a brand-new phantom zero-value order with no
+    # financial_status (historical root cause of fulfillments/create ghost rows).
+    if existing_status is None and effective_status is None and float(order.total or 0) == 0:
+        logger.warning(
+            "write_order: refusing to insert phantom order without financial_status and total=0 "
+            "(client=%s platform_order_id=%s event=%s)",
+            client_uuid,
+            order.id,
+            event.event_type.value,
+        )
+        return None
 
     incoming_source_name = _normalize_source_name(
         meta.get("source_name") or (event.raw_payload or {}).get("source_name")
@@ -1253,17 +1264,42 @@ def update_order_fulfillment(
     client_uuid: str,
     platform_order_id: str,
     fulfillment_status: str,
-) -> None:
-    """Update fulfillment_status on an existing order after orders/fulfilled webhook."""
+) -> Optional[str]:
+    """Update fulfillment_status on an existing order after fulfillments/create or orders/fulfilled.
+
+    Pure UPDATE only — NEVER inserts/upserts a new order row when the order is absent.
+    Returns the updated order UUID if the order exists, else None.
+    """
     if not client_uuid or not platform_order_id:
-        return
+        return None
     try:
-        get_supabase().table("orders").update(
-            {"fulfillment_status": fulfillment_status}
-        ).eq("client_id", client_uuid).eq("platform_order_id", platform_order_id).execute()
-        logger.debug("fulfillment_status=%s for order %s", fulfillment_status, platform_order_id)
+        res = (
+            get_supabase()
+            .table("orders")
+            .update({"fulfillment_status": fulfillment_status})
+            .eq("client_id", client_uuid)
+            .eq("platform_order_id", str(platform_order_id))
+            .execute()
+        )
+        rows = res.data if res and isinstance(res.data, list) else []
+        if rows:
+            order_uuid = rows[0].get("id")
+            logger.debug(
+                "fulfillment_status=%s for order %s (uuid=%s)",
+                fulfillment_status,
+                platform_order_id,
+                order_uuid,
+            )
+            return order_uuid
+        logger.debug(
+            "update_order_fulfillment: order %s not found for client %s — skipping without creating row",
+            platform_order_id,
+            client_uuid,
+        )
+        return None
     except Exception as exc:
         logger.warning("update_order_fulfillment failed: %s", exc)
+        return None
 
 
 def update_order_financial_status(
