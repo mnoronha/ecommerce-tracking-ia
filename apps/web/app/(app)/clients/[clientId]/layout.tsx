@@ -7,7 +7,7 @@ import { CriticalAlertsBar } from '@/components/alerts/critical-alerts-bar'
 import { QuickOptimizationButton } from '@/components/optimizations/quick-optimization-modal'
 import {
   LayoutDashboard, TrendingUp, FileText, Target, History, Calendar, Settings,
-  ArrowLeft, BarChart2, Share2, Search, Lightbulb, BookOpen, Zap,
+  ArrowLeft, BarChart2, Share2, Search, Lightbulb, BookOpen, Zap, Sparkles,
 } from 'lucide-react'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -30,6 +30,7 @@ export default function ClientLayout({ children }: { children: React.ReactNode }
     { href: `${base}/performance`,       label: 'Performance',   icon: TrendingUp, match: ['performance'] },
     { href: `${base}/meta-ads`,          label: 'Meta Ads',     icon: Share2,     match: ['meta-ads'] },
     { href: `${base}/google-ads`,        label: 'Google Ads',   icon: Search,     match: ['google-ads', 'merchant-center', 'ga4', 'search-console'] },
+    { href: `${base}/ai-presence`,       label: 'AI Presence',  icon: Sparkles,   match: ['ai-presence', 'ai-visibility', 'technical'] },
     { href: `${base}/creatives`,         label: 'Criativos',    icon: BarChart2,  match: ['creatives'] },
     { href: `${base}/canonical-reports`, label: 'Relatórios',   icon: FileText,   match: ['canonical-reports'] },
     { href: `${base}/actions`,           label: 'Ações',        icon: Target,     match: ['actions'] },

@@ -1,0 +1,498 @@
+'use client'
+
+import { useCallback, useEffect, useState } from 'react'
+import Link from 'next/link'
+import { useParams } from 'next/navigation'
+import {
+  AlertTriangle,
+  ArrowLeft,
+  FileWarning,
+  Info,
+  Loader2,
+  Printer,
+  ShieldAlert,
+  XCircle,
+} from 'lucide-react'
+
+interface ReportPayload {
+  report_status: string
+  approved_for_delivery: boolean
+  draft_banner: string
+  cfm_notice: string | null
+  provisional_notice: string | null
+  client: {
+    id: string
+    name: string | null
+    vertical: string
+    domain: string | null
+  }
+  audit: {
+    id: string
+    score_total: number | null
+    audit_coverage: number | null
+    confidence: string | null
+    score_is_provisional: boolean
+    baseline_period_start: string | null
+    baseline_period_end: string | null
+    finished_at: string | null
+  } | null
+  areas: Array<{
+    key: string
+    label: string
+    score: number | null
+    state: string
+    status_label: string
+  }>
+  ai_visibility: {
+    available: boolean
+    non_brand_appearance_rate?: number | null
+    non_brand_share_of_voice?: number | null
+    non_brand_mentioned_count?: number | null
+    non_brand_valid_responses?: number | null
+    non_brand_top_competitors?: Array<{ domain: string; mentions: number }>
+    brand_presence_info?: { total?: number; mentioned?: number; appearance_rate?: number | null } | null
+    by_intent?: Record<string, { total?: number; mentioned?: number; appearance_rate?: number | null; share_of_voice?: number | null }>
+    by_platform?: Record<string, { non_brand_appearance_rate?: number | null; non_brand_mentioned?: number; non_brand_total?: number; non_brand_share_of_voice?: number | null }>
+    cfm_regulated: boolean
+    allow_promotional_comparison: boolean
+  }
+  feed_by_channel: {
+    available: boolean
+    reason?: string
+    snapshot_date?: string | null
+    online: {
+      total_products: number | null
+      approved_only: number | null
+      disapproved_products: number | null
+      products_with_errors: number | null
+      missing_gtin: number | null
+      missing_gtin_pct: number | null
+      share_of_total_missing_gtin: number | null
+      custom_labels_pct: number | null
+    } | null
+    local: {
+      total_products: number | null
+      products_blocked_or_pending: number | null
+      error_rate: number | null
+      root_cause: string
+      missing_gtin: number | null
+      missing_gtin_pct: number | null
+      share_of_total_missing_gtin: number | null
+      custom_labels_pct: number | null
+    } | null
+  } | null
+  presence_to_revenue: {
+    ai_traffic_available: boolean
+    ai_traffic_reason: string | null
+    window_days: number
+    ai_sessions: number | null
+    ai_conversions: number | null
+    ai_revenue: number | null
+    gsc_available: boolean
+    gsc_reason: string | null
+    gsc_impressions: number | null
+    gsc_clicks: number | null
+  } | null
+  quick_wins: Array<{
+    id: string
+    severity: string
+    owner: string | null
+    summary: string
+    recommendation: string | null
+    regulatory_review: boolean
+  }>
+  unknown_gaps: Array<{
+    check_id: string
+    area: string
+    reason: string
+  }>
+  methodology_note: string
+}
+
+const PLATFORM_LABELS: Record<string, string> = {
+  chatgpt: 'ChatGPT',
+  gemini: 'Gemini',
+  ai_mode: 'Google AI Mode',
+  perplexity: 'Perplexity',
+}
+
+function fmtPct(v: number | null | undefined, digits = 1): string {
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return 'Sem dado'
+  return `${(Number(v) * 100).toFixed(digits).replace('.', ',')}%`
+}
+
+function fmtScore(v: number | null | undefined): string {
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return '—'
+  return Number(v).toFixed(1).replace('.', ',')
+}
+
+function fmtInt(v: number | null | undefined): string {
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return 'Sem dado'
+  return Number(v).toLocaleString('pt-BR')
+}
+
+function fmtBRL(v: number | null | undefined): string {
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return 'Sem dado'
+  return Number(v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
+}
+
+export default function AiPresenceReportDraftPage() {
+  const params = useParams()
+  const clientId = params.clientId as string
+
+  const [report, setReport] = useState<ReportPayload | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const res = await fetch(`/api/client-proxy/presence/${clientId}/report`, { cache: 'no-store' })
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}))
+        throw new Error(body?.detail || `Erro HTTP ${res.status}`)
+      }
+      setReport(await res.json())
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Falha ao carregar rascunho de relatório.')
+    } finally {
+      setLoading(false)
+    }
+  }, [clientId])
+
+  useEffect(() => {
+    load()
+  }, [load])
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center py-28">
+        <Loader2 size={28} className="animate-spin text-indigo-400" />
+      </div>
+    )
+  }
+
+  if (error || !report) {
+    return (
+      <div className="max-w-3xl mx-auto p-8">
+        <div className="bg-rose-500/10 border border-rose-500/30 rounded-xl p-6 text-sm text-rose-300 flex items-center gap-2">
+          <XCircle size={18} />
+          <span>{error || 'Relatório indisponível.'}</span>
+        </div>
+      </div>
+    )
+  }
+
+  const isClinic = report.client.vertical === 'clinica'
+
+  return (
+    <div className="max-w-4xl mx-auto px-6 py-6 space-y-6">
+      {/* Top action bar (hidden when printing) */}
+      <div className="flex items-center justify-between print:hidden">
+        <Link
+          href={`/clients/${clientId}/ai-presence`}
+          className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-white"
+        >
+          <ArrowLeft size={14} />
+          Voltar ao diagnóstico AI Presence
+        </Link>
+        <button
+          type="button"
+          onClick={() => window.print()}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium"
+        >
+          <Printer size={14} />
+          Imprimir / Salvar PDF (Rascunho)
+        </button>
+      </div>
+
+      {/* Mandatory Draft Banner */}
+      <div className="bg-amber-500/15 border-2 border-amber-500/50 rounded-xl p-4 flex items-center gap-3">
+        <FileWarning size={20} className="text-amber-400 shrink-0" />
+        <div className="text-xs">
+          <p className="font-bold text-amber-300 tracking-wide">
+            {report.draft_banner}
+          </p>
+          <p className="text-amber-100/80 mt-0.5">
+            Status: <code>{report.report_status}</code> · Aprovado para envio externo:{' '}
+            <strong>{report.approved_for_delivery ? 'Sim' : 'Não (aguarda revisão humana)'}</strong>
+          </p>
+        </div>
+      </div>
+
+      {/* Report Document Container */}
+      <article className="bg-[#151b27] border border-[#2a2f3e] rounded-2xl p-7 space-y-6">
+        <header className="border-b border-[#2a2f3e] pb-5 flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+          <div>
+            <p className="text-[11px] uppercase tracking-widest text-indigo-400 font-semibold">
+              NoroLabs · Diagnóstico Executivo AI Presence
+            </p>
+            <h1 className="text-2xl font-bold text-white mt-1">
+              {report.client.name || clientId}
+            </h1>
+            <p className="text-xs text-slate-400 mt-1">
+              Domínio: {report.client.domain || '—'} · Vertical:{' '}
+              {isClinic ? 'Clínica (CFM)' : 'E-commerce'}
+              {report.audit?.baseline_period_start
+                ? ` · Linha de base: ${report.audit.baseline_period_start} a ${report.audit.baseline_period_end}`
+                : ''}
+            </p>
+          </div>
+          {report.audit && (
+            <div className="text-right">
+              <p className="text-[11px] uppercase text-slate-400">
+                Presence Score{report.audit.score_is_provisional ? ' (Provisório)' : ''}
+              </p>
+              <p className="text-3xl font-bold text-white">
+                {fmtScore(report.audit.score_total)}
+                <span className="text-sm text-slate-500"> / 100</span>
+              </p>
+              <p className="text-[11px] text-slate-400">
+                Cobertura {fmtPct(report.audit.audit_coverage, 0)} · Confiança {report.audit.confidence}
+              </p>
+            </div>
+          )}
+        </header>
+
+        {report.provisional_notice && (
+          <div className="bg-amber-500/10 border border-amber-500/35 rounded-lg p-3.5 text-xs text-amber-200 flex items-start gap-2.5">
+            <AlertTriangle size={16} className="text-amber-400 shrink-0 mt-0.5" />
+            <span>{report.provisional_notice}</span>
+          </div>
+        )}
+
+        {report.cfm_notice && (
+          <div className="bg-sky-500/10 border border-sky-500/30 rounded-lg p-3.5 text-xs text-sky-200 flex items-start gap-2.5">
+            <ShieldAlert size={16} className="text-sky-400 shrink-0 mt-0.5" />
+            <span>{report.cfm_notice}</span>
+          </div>
+        )}
+
+        {/* Presence -> Revenue */}
+        {report.presence_to_revenue && (
+          <section className="space-y-2.5">
+            <h2 className="text-sm font-semibold text-white">
+              1. Presença → Receita ({report.presence_to_revenue.window_days} dias)
+            </h2>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div className="bg-[#0f1117] border border-[#23293a] rounded-lg p-3">
+                <p className="text-slate-500">IAs (sem marca)</p>
+                <p className="text-base font-bold text-white mt-1">
+                  {report.ai_visibility.available
+                    ? fmtPct(report.ai_visibility.non_brand_appearance_rate)
+                    : 'Sem dado'}
+                </p>
+              </div>
+              <div className="bg-[#0f1117] border border-[#23293a] rounded-lg p-3">
+                <p className="text-slate-500">GSC Impressões</p>
+                <p className="text-base font-bold text-white mt-1">
+                  {report.presence_to_revenue.gsc_available
+                    ? fmtInt(report.presence_to_revenue.gsc_impressions)
+                    : 'Sem dado'}
+                </p>
+              </div>
+              <div className="bg-[#0f1117] border border-[#23293a] rounded-lg p-3">
+                <p className="text-slate-500">Sessões IA (GA4 · só IAs)</p>
+                <p className="text-base font-bold text-white mt-1">
+                  {report.presence_to_revenue.ai_traffic_available
+                    ? fmtInt(report.presence_to_revenue.ai_sessions)
+                    : 'Sem dado'}
+                </p>
+                {report.presence_to_revenue.ai_traffic_available && (
+                  <p className="text-[10px] text-slate-500 mt-0.5">
+                    {fmtInt(report.presence_to_revenue.ai_conversions)} conv. · atribuição de sessão
+                  </p>
+                )}
+              </div>
+              <div className="bg-[#0f1117] border border-[#23293a] rounded-lg p-3">
+                <p className="text-slate-500">Receita · Atrib. Sessão IA</p>
+                <p className="text-base font-bold text-emerald-400 mt-1">
+                  {report.presence_to_revenue.ai_traffic_available
+                    ? fmtBRL(report.presence_to_revenue.ai_revenue)
+                    : 'Sem dado'}
+                </p>
+                {report.presence_to_revenue.ai_traffic_available && (
+                  <p className="text-[10px] text-slate-500 mt-0.5">
+                    GA4 ({report.presence_to_revenue.window_days}d) · não é causalidade
+                  </p>
+                )}
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* Quick wins */}
+        <section className="space-y-2.5">
+          <h2 className="text-sm font-semibold text-white">
+            2. Prioridades e Quick Wins Identificados
+          </h2>
+          {report.quick_wins.length === 0 ? (
+            <p className="text-xs text-slate-400">Nenhum item prioritário aberto.</p>
+          ) : (
+            <ol className="space-y-2.5">
+              {report.quick_wins.map((qw, idx) => (
+                <li
+                  key={qw.id}
+                  className="bg-[#0f1117] border border-[#23293a] rounded-lg p-3.5 text-xs space-y-1"
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-indigo-400">#{idx + 1}</span>
+                    <span className="px-1.5 py-0.5 rounded bg-orange-500/15 text-orange-300 font-semibold text-[10px]">
+                      {qw.severity}
+                    </span>
+                    {qw.regulatory_review && (
+                      <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 font-semibold text-[10px]">
+                        Revisão CFM
+                      </span>
+                    )}
+                    <span className="text-slate-500">{qw.owner}</span>
+                  </div>
+                  <p className="text-sm font-medium text-white">{qw.summary}</p>
+                  {qw.recommendation && (
+                    <p className="text-slate-300 leading-relaxed">{qw.recommendation}</p>
+                  )}
+                </li>
+              ))}
+            </ol>
+          )}
+        </section>
+
+        {/* AI Visibility */}
+        <section className="space-y-2.5">
+          <h2 className="text-sm font-semibold text-white">
+            3. Visibilidade nas IAs (por Intenção e Superfície)
+          </h2>
+          {!report.ai_visibility.available ? (
+            <p className="text-xs text-slate-400">Sem coleta de visibilidade nas IAs.</p>
+          ) : (
+            <div className="space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="bg-[#0f1117] border border-[#23293a] rounded-lg p-3">
+                  <p className="text-slate-400">Categoria (entra na nota)</p>
+                  <p className="text-lg font-bold text-white mt-0.5">
+                    {fmtPct(report.ai_visibility.by_intent?.categoria?.appearance_rate)}
+                  </p>
+                  <p className="text-slate-500">
+                    SoV {fmtPct(report.ai_visibility.by_intent?.categoria?.share_of_voice)}
+                  </p>
+                </div>
+                {report.ai_visibility.allow_promotional_comparison ? (
+                  <div className="bg-[#0f1117] border border-[#23293a] rounded-lg p-3">
+                    <p className="text-slate-400">Comparação (entra na nota)</p>
+                    <p className="text-lg font-bold text-white mt-0.5">
+                      {fmtPct(report.ai_visibility.by_intent?.comparacao?.appearance_rate)}
+                    </p>
+                    <p className="text-slate-500">
+                      SoV {fmtPct(report.ai_visibility.by_intent?.comparacao?.share_of_voice)}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="bg-[#0f1117] border border-sky-500/20 rounded-lg p-3">
+                    <p className="text-sky-300">Comparação (CFM)</p>
+                    <p className="text-slate-400 mt-1">Omitido para clínica (sem comparativo promocional).</p>
+                  </div>
+                )}
+                <div className="bg-[#0f1117] border border-[#23293a] rounded-lg p-3">
+                  <p className="text-slate-400">Marca (informativo · fora da nota)</p>
+                  <p className="text-lg font-bold text-slate-200 mt-0.5">
+                    {fmtPct(report.ai_visibility.brand_presence_info?.appearance_rate)}
+                  </p>
+                  <p className="text-slate-500">
+                    {report.ai_visibility.brand_presence_info?.mentioned ?? 0}/
+                    {report.ai_visibility.brand_presence_info?.total ?? 0} respostas
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {Object.entries(report.ai_visibility.by_platform ?? {}).map(([plat, m]) => (
+                  <div key={plat} className="bg-[#0f1117] border border-[#23293a] rounded-lg p-2.5">
+                    <p className="text-slate-400">{PLATFORM_LABELS[plat] || plat}</p>
+                    <p className="text-sm font-bold text-white mt-0.5">
+                      {fmtPct(m.non_brand_appearance_rate)}
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      {m.non_brand_mentioned ?? 0}/{m.non_brand_total ?? 0} · SoV{' '}
+                      {fmtPct(m.non_brand_share_of_voice)}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Feed by channel */}
+        {!isClinic && report.feed_by_channel && (
+          <section className="space-y-2.5">
+            <h2 className="text-sm font-semibold text-white">
+              4. Saúde do Feed por Canal (Online vs. Local)
+            </h2>
+            {!report.feed_by_channel.available ? (
+              <p className="text-xs text-slate-400">
+                {report.feed_by_channel.reason || 'Merchant Center não conectado.'}
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                {report.feed_by_channel.online && (
+                  <div className="bg-[#0f1117] border border-[#23293a] rounded-lg p-3.5 space-y-1">
+                    <p className="font-semibold text-indigo-300">Canal Online (entra na nota)</p>
+                    <p className="text-slate-300">
+                      {fmtInt(report.feed_by_channel.online.approved_only)} /{' '}
+                      {fmtInt(report.feed_by_channel.online.total_products)} aprovados (
+                      {fmtInt(report.feed_by_channel.online.disapproved_products)} reprovados)
+                    </p>
+                    <p className="text-slate-400">
+                      Sem GTIN: {fmtPct(report.feed_by_channel.online.missing_gtin_pct)} (
+                      {fmtInt(report.feed_by_channel.online.missing_gtin)} SKUs) · Custom labels:{' '}
+                      {fmtPct(report.feed_by_channel.online.custom_labels_pct)}
+                    </p>
+                  </div>
+                )}
+                {report.feed_by_channel.local && (
+                  <div className="bg-[#0f1117] border border-amber-500/25 rounded-lg p-3.5 space-y-1">
+                    <p className="font-semibold text-amber-300">Canal Local (Inventário de Loja)</p>
+                    <p className="text-slate-300">
+                      {fmtInt(report.feed_by_channel.local.products_blocked_or_pending)} /{' '}
+                      {fmtInt(report.feed_by_channel.local.total_products)} bloqueados/pendentes
+                    </p>
+                    <p className="text-slate-400">
+                      Causa raiz: {report.feed_by_channel.local.root_cause} · Sem GTIN:{' '}
+                      {fmtPct(report.feed_by_channel.local.missing_gtin_pct)}
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* Access gaps */}
+        {report.unknown_gaps.length > 0 && (
+          <section className="space-y-2">
+            <h2 className="text-sm font-semibold text-white">
+              Lacunas de Acesso (Checks sem dado — UNKNOWN)
+            </h2>
+            <ul className="space-y-1 text-xs text-slate-400 list-disc pl-5">
+              {report.unknown_gaps.map((g) => (
+                <li key={g.check_id}>
+                  <code className="text-slate-300">{g.check_id}</code> ({g.area}): {g.reason}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {/* Methodology note */}
+        <footer className="border-t border-[#2a2f3e] pt-4 text-xs text-slate-400 flex items-start gap-2.5">
+          <Info size={15} className="text-indigo-400 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-semibold text-slate-300">Nota de Metodologia</p>
+            <p className="mt-0.5 leading-relaxed">{report.methodology_note}</p>
+          </div>
+        </footer>
+      </article>
+    </div>
+  )
+}
