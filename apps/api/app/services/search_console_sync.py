@@ -100,17 +100,17 @@ def _upsert_performance(client_id: str, target_date: date, records: list[dict]) 
     rows = []
     for r in records:
         rows.append({
-            "client_id":        client_id,
-            "date":             target_date.isoformat(),
-            "query":            r.get("query"),
-            "page":             r.get("page"),
-            "country":          r.get("country") or "zzz",
-            "device":           r.get("device") or "ALL",
+            "client_id":         client_id,
+            "date":              target_date.isoformat(),
+            "query":             "" if r.get("query") is None else r.get("query"),
+            "page":              "" if r.get("page") is None else r.get("page"),
+            "country":           r.get("country") or "zzz",
+            "device":            r.get("device") or "ALL",
             "search_appearance": r.get("search_appearance") or "WEB",
-            "impressions":      r.get("impressions", 0),
-            "clicks":           r.get("clicks", 0),
-            "ctr":              r.get("ctr"),
-            "position":         r.get("position"),
+            "impressions":       r.get("impressions", 0),
+            "clicks":            r.get("clicks", 0),
+            "ctr":               r.get("ctr"),
+            "position":          r.get("position"),
         })
     # Supabase upsert in chunks of 500
     chunk_size = 500
@@ -146,35 +146,42 @@ def _build_snapshot(client_id: str, target_date: date) -> None:
     if not rows:
         return
 
-    total_imp   = sum(r["impressions"] for r in rows)
-    total_clk   = sum(r["clicks"]      for r in rows)
+    # Aggregate main KPIs from query+page rows only so searchAppearance-only
+    # aggregate rows (query="", page="") never double-count impressions/clicks.
+    base_rows = [r for r in rows if r.get("query") or r.get("page")]
+    kpi_rows = base_rows if base_rows else rows
+
+    total_imp   = sum(r["impressions"] for r in kpi_rows)
+    total_clk   = sum(r["clicks"]      for r in kpi_rows)
     avg_ctr     = total_clk / total_imp if total_imp else None
-    positions   = [r["position"] for r in rows if r.get("position")]
+    positions   = [r["position"] for r in kpi_rows if r.get("position")]
     avg_pos     = sum(positions) / len(positions) if positions else None
 
     unique_queries = len({r["query"] for r in rows if r.get("query")})
     unique_pages   = len({r["page"]  for r in rows if r.get("page")})
 
-    ai_rows = [r for r in rows if r.get("search_appearance") == "AI_OVERVIEW"]
+    ai_rows = [r for r in rows if r.get("search_appearance") in ("AI_OVERVIEW", "AI_MODE")]
     ai_imp  = sum(r["impressions"] for r in ai_rows)
     ai_clk  = sum(r["clicks"]      for r in ai_rows)
     ai_urls = len({r["page"] for r in ai_rows if r.get("page")})
 
     fs_imp = sum(r["impressions"] for r in rows if r.get("search_appearance") == "FEATURED_SNIPPET")
 
-    # 7-day comparison
+    # 7-day comparison (same non-appearance filter to avoid double-counting)
     d7 = (target_date - timedelta(days=7)).isoformat()
     prev_rows = (
         sb.table("search_console_performance")
-        .select("impressions,clicks,position")
+        .select("impressions,clicks,position,query,page")
         .eq("client_id", client_id)
         .eq("date", d7)
         .execute()
     ).data or []
+    prev_base = [r for r in prev_rows if r.get("query") or r.get("page")]
+    prev_kpi = prev_base if prev_base else prev_rows
 
-    prev_imp = sum(r["impressions"] for r in prev_rows)
-    prev_clk = sum(r["clicks"]      for r in prev_rows)
-    prev_pos = [r["position"] for r in prev_rows if r.get("position")]
+    prev_imp = sum(r["impressions"] for r in prev_kpi)
+    prev_clk = sum(r["clicks"]      for r in prev_kpi)
+    prev_pos = [r["position"] for r in prev_kpi if r.get("position")]
     prev_avg_pos = sum(prev_pos) / len(prev_pos) if prev_pos else None
 
     def pct_change(curr, prev):
@@ -219,6 +226,7 @@ def _identify_opportunities(client_id: str) -> int:
         .eq("client_id", client_id)
         .gte("date", cutoff)
         .not_.is_("query", "null")
+        .neq("query", "")
         .execute()
     ).data or []
 
@@ -393,12 +401,16 @@ def sync_client(client_id: str, pixel_id: str, site_url: str, refresh_token: str
                                           ["query", "page"])
         total_rows += _upsert_performance(client_id, current, qp_rows)
 
-        # Collect searchAppearance separately (AI Overviews)
-        sa_rows = _collect_dimension_set(site_url, token, current, current,
-                                          ["page", "searchAppearance"])
-        # Mark search_appearance properly (query will be null for this set)
+        # Collect searchAppearance alone — GSC API v1 returns HTTP 400 if
+        # searchAppearance is combined with any other dimension (e.g. page/query).
+        sa_rows = _collect_dimension_set(
+            site_url, token, current, current, ["searchAppearance"]
+        )
+        # Use empty-string sentinels so UNIQUE (client_id, date, query, page, ...)
+        # upserts idempotently instead of inserting duplicate NULL rows.
         for r in sa_rows:
-            r["query"] = None
+            r["query"] = ""
+            r["page"] = ""
         total_rows += _upsert_performance(client_id, current, sa_rows)
 
         # Build snapshot from persisted data
