@@ -56,7 +56,7 @@ async function handleProxy(
   const check =
     method === 'GET' && !agencyOnly
       ? await requireClientReadBffAuth({ clientRef: clientId })
-      : await requireAgencyBffAuth({ clientRef: clientId, exactPixelId: agencyOnly })
+      : await requireAgencyBffAuth({ clientRef: clientId, exactPixelId: agencyOnly && domain !== 'presence' })
   if (!check.ok) return check.response
 
   const key = process.env.AGENCY_API_PLATFORM_KEY || ''

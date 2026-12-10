@@ -224,7 +224,7 @@ def _build_ai_visibility(checks_by_id: dict[str, dict], vertical: str) -> dict[s
         "by_intent_and_platform": ev.get("by_intent_and_platform") or {},
         "cfm_regulated": is_clinic,
         "allow_promotional_comparison": not is_clinic,
-        "methodology_note": ev.get("methodology_note") or GEO_METHODOLOGY_NOTE,
+        "methodology_note": GEO_METHODOLOGY_NOTE,
     }
 
 
@@ -347,8 +347,7 @@ def _load_latest_payload(client: dict, *, include_resolved: bool = False) -> dic
         .execute()
     ).data or []
 
-    geo_note = (checks_by_id.get("geo.appearance") or {}).get("evidence_snapshot", {}).get("methodology_note")
-    methodology_note = geo_note or GEO_METHODOLOGY_NOTE
+    methodology_note = GEO_METHODOLOGY_NOTE
 
     return {
         "client": {
