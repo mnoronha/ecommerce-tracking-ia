@@ -14,8 +14,10 @@ from app.services.noro_presence.checks import (
     check_feed_attributes,
     check_feed_custom_labels,
     check_feed_disapprovals,
+    check_geo_appearance,
     check_perf_cwv,
     check_search_console_health,
+    classify_prompt_intent,
 )
 from app.services.noro_presence.engine import reconcile_findings, resolve_domain, resolve_vertical
 from app.services.noro_presence.models import CheckResult, FindingSpec
@@ -316,3 +318,147 @@ def test_domain_and_vertical_resolution_and_scheduler_registration():
     job = sched.get_job("presence_audit_weekly")
     assert job is not None
     assert job.func.__name__ == "_run_presence_audit_weekly"
+
+
+def test_feed_checks_split_online_and_local_with_store_code_and_online_severity():
+    client = {"id": "c-lk", "merchant_center_id": "5297679409"}
+    today = date(2026, 12, 10)
+    snapshot = {
+        "snapshot_date": "2026-12-09",
+        "total_products": 19120,
+        "approved_products": 9684,
+        "pending_products": 9441,
+        "disapproved_products": 19,
+        "products_with_errors": 9460,
+        "feed_health_score": 38,
+    }
+    channel_stats = {
+        "sampled": 19120,
+        "has_status_split": True,
+        "channels": {
+            "online": {
+                "total": 9685,
+                "missing_gtin": 3417,
+                "missing_brand": 5,
+                "with_custom_label": 0,
+                "approved_only": 9660,
+                "pending_only": 6,
+                "disapproved": 19,
+                "products_with_errors": 25,
+                "products_with_warnings": 211,
+                "top_error_codes": {"attribute_violating_content_quality_policy": 14},
+            },
+            "local": {
+                "total": 9435,
+                "missing_gtin": 9435,
+                "missing_brand": 1,
+                "with_custom_label": 0,
+                "approved_only": 0,
+                "pending_only": 9435,
+                "disapproved": 0,
+                "products_with_errors": 9435,
+                "products_with_warnings": 3,
+                "top_error_codes": {"local_requires_review": 9435},
+            },
+        },
+    }
+
+    # 1. feed.disapprovals: online has 0.26% errors -> WARN/MEDIUM (NOT CRITICAL!), local cites store_code
+    r_dis = check_feed_disapprovals(client, "ecommerce", today, snapshot, channel_stats)
+    assert r_dis.status == "WARN"
+    by_ent_dis = {f.entity: f for f in r_dis.findings}
+    assert set(by_ent_dis.keys()) == {"online", "local"}
+    assert by_ent_dis["online"].severity == "MEDIUM"
+    assert by_ent_dis["local"].severity == "HIGH"
+    assert "store_code" in by_ent_dis["local"].summary.lower()
+
+    # 2. feed.attributes: online 35.3% missing GTIN -> FAIL/HIGH; local 100% -> separate finding
+    r_attr = check_feed_attributes(client, "ecommerce", today, snapshot, channel_stats)
+    assert r_attr.status == "FAIL"
+    assert r_attr.evidence_snapshot["online"]["missing_gtin"] == 3417
+    assert r_attr.evidence_snapshot["local"]["missing_gtin"] == 9435
+    assert round(r_attr.evidence_snapshot["online"]["missing_gtin_pct"], 3) == 0.353
+    assert r_attr.evidence_snapshot["local"]["missing_gtin_pct"] == 1.0
+    by_ent_attr = {f.entity: f for f in r_attr.findings}
+    assert set(by_ent_attr.keys()) == {"gtin_online", "gtin_local"}
+    assert by_ent_attr["gtin_online"].severity == "HIGH"
+    assert by_ent_attr["gtin_local"].severity == "MEDIUM"
+
+    # 3. feed.custom_labels: separate online (HIGH) and local (LOW) findings
+    r_lbl = check_feed_custom_labels(client, "ecommerce", today, snapshot, channel_stats)
+    assert r_lbl.status == "FAIL"
+    by_ent_lbl = {f.entity: f for f in r_lbl.findings}
+    assert set(by_ent_lbl.keys()) == {"online", "local"}
+    assert by_ent_lbl["online"].severity == "HIGH"
+    assert by_ent_lbl["local"].severity == "LOW"
+
+
+def test_geo_appearance_scores_only_non_brand_and_records_intent_and_sov():
+    assert classify_prompt_intent("marca", "informational", "A Dipua é confiável?", ["Dipua"]) == "marca"
+    assert classify_prompt_intent("categoria", "commercial", "Onde comprar anel com pedra natural?", ["Dipua"]) == "categoria"
+    assert classify_prompt_intent("comparacao", "commercial", "Compare marcas brasileiras", ["Dipua"]) == "comparacao"
+    assert classify_prompt_intent("local_procedimento", "local", "Rinoplastia nos Jardins SP", ["Dr. Tárcio"]) == "categoria"
+
+    prompts = [
+        {"id": "p-brand", "prompt_text": "A Dipua é confiável?", "category": "marca", "intent": "informational"},
+        {"id": "p-cat", "prompt_text": "Onde comprar anel com pedra natural?", "category": "categoria", "intent": "commercial"},
+        {"id": "p-cmp", "prompt_text": "Compare marcas brasileiras de joias", "category": "comparacao", "intent": "commercial"},
+    ]
+    # 100% mentioned on brand queries, 0% on categoria & comparacao -> check MUST be FAIL!
+    metrics = [
+        {
+            "prompt_id": "p-brand",
+            "platform": "chatgpt",
+            "own_brand_mentioned": True,
+            "cited_sources": [{"url": "https://www.dipua.com.br/"}, {"url": "https://images.openai.com/x.png"}],
+            "date": "2026-12-10",
+        },
+        {
+            "prompt_id": "p-cat",
+            "platform": "chatgpt",
+            "own_brand_mentioned": False,
+            "cited_sources": [
+                {"url": "https://korossy.com.br/aneis"},
+                {"url": "https://reclameaqui.com.br/x"},
+            ],
+            "date": "2026-12-10",
+        },
+        {
+            "prompt_id": "p-cmp",
+            "platform": "perplexity",
+            "own_brand_mentioned": False,
+            "cited_sources": [{"url": "https://korossy.com.br/"}, {"url": "https://uruzbr.com/"}],
+            "date": "2026-12-10",
+        },
+    ]
+    brands = [{"brand_name": "Dipua", "brand_aliases": ["Dipuá"], "website_url": "https://www.dipua.com.br", "is_own_brand": True}]
+
+    class FakeSB:
+        def table(self, name):
+            q = MagicMock()
+            q.select.return_value = q
+            q.eq.return_value = q
+            q.gte.return_value = q
+            if name == "ai_visibility_metrics":
+                q.execute.return_value = SimpleNamespace(data=metrics)
+            elif name == "ai_visibility_prompts":
+                q.execute.return_value = SimpleNamespace(data=prompts)
+            elif name == "ai_visibility_brands":
+                q.execute.return_value = SimpleNamespace(data=brands)
+            return q
+
+    res = check_geo_appearance(FakeSB(), {"id": "c-dipua", "woo_store_url": "https://www.dipua.com.br"}, "ecommerce", date(2026, 12, 10))
+    assert res.status == "FAIL"
+    ev = res.evidence_snapshot
+    assert ev["brand_presence_info"]["appearance_rate"] == 1.0
+    assert ev["non_brand_appearance_rate"] == 0.0
+    assert ev["non_brand_share_of_voice"] == 0.0
+    assert ev["by_intent"]["marca"]["mentioned"] == 1
+    assert ev["by_intent"]["categoria"]["mentioned"] == 0
+    assert ev["by_intent"]["comparacao"]["mentioned"] == 0
+    top_domains = [c["domain"] for c in ev["non_brand_top_competitors"]]
+    assert "korossy.com.br" in top_domains
+    assert "images.openai.com" not in top_domains
+    assert "reclameaqui.com.br" not in top_domains
+    assert len(res.findings) == 1
+    assert res.findings[0].severity == "HIGH"

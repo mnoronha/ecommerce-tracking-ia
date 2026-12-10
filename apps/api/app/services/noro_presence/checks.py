@@ -1,10 +1,22 @@
-"""Individual AI Presence checks (9 Phase 0 checks + LK quick wins + CWV + GSC health)."""
+"""Individual AI Presence checks (9 Phase 0 checks + LK quick wins + CWV + GSC health).
+
+Calibration (v1.1):
+- Feed checks (`feed.disapprovals`, `feed.attributes`, `feed.custom_labels`) separate
+  `online` vs `local` channels, score & set primary severity from `online`, emit
+  dedicated findings per channel, and cite `store_code` / unverified local inventory
+  for local channel issues.
+- `geo.appearance` classifies every prompt as `marca`, `categoria`, or `comparacao`,
+  records presence, Share of Voice, and cited competitors by intent and surface,
+  scores strictly on non-brand (`categoria` + `comparacao`) queries, and keeps
+  brand-query (`marca`) presence strictly informational.
+"""
 
 from __future__ import annotations
 
 import logging
 import os
 import re
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 from urllib.parse import urlsplit
@@ -19,8 +31,82 @@ logger = logging.getLogger(__name__)
 
 _PRODUCT_BATCH_SIZE = 1000
 _PRODUCT_MAX_ROWS = 25000
+_ISSUE_MAX_ROWS = 60000
 _CWV_LCP_GOOD_MS = 2500.0
 _CWV_LCP_POOR_MS = 4000.0
+
+# Non-competitor third-party domains (CDNs, search engines, social, press, regulators, directories)
+_NON_COMPETITOR_DOMAINS: frozenset[str] = frozenset({
+    "images.openai.com",
+    "google.com",
+    "google.com.br",
+    "youtube.com",
+    "instagram.com",
+    "facebook.com",
+    "linkedin.com",
+    "pt.linkedin.com",
+    "tiktok.com",
+    "x.com",
+    "twitter.com",
+    "reddit.com",
+    "pinterest.com",
+    "fr.pinterest.com",
+    "linktr.ee",
+    "waze.com",
+    "reclameaqui.com.br",
+    "jusbrasil.com.br",
+    "siteconfiavel.com.br",
+    "ehconfiavel.com.br",
+    "portal.cfm.org.br",
+    "cirurgiaplastica.org.br",
+    "restrito.cirurgiaplastica.org.br",
+    "sbcp-sp.org.br",
+    "sbcp-sc.org.br",
+    "cremesp.org.br",
+    "guiamedico.cremesp.org.br",
+    "cremesp.com",
+    "crm.com.br",
+    "doctoralia.com.br",
+    "boaconsulta.com",
+    "medifinder.com",
+    "ondoctor.app",
+    "fresha.com",
+    "elle.com.br",
+    "vogue.globo.com",
+    "glamour.globo.com",
+    "revistamarieclaire.globo.com",
+    "gq.globo.com",
+    "stealthelook.com.br",
+    "capricho.abril.com.br",
+    "claudia.abril.com.br",
+    "harpersbazaar.uol.com.br",
+    "agora.folha.uol.com.br",
+    "estadao.com.br",
+    "metropoles.com",
+    "em.com.br",
+    "gauchazh.clicrbs.com.br",
+    "gazetadepinheiros.com.br",
+    "manualdohomemmoderno.com.br",
+    "followthecolours.com.br",
+    "versatille.com",
+    "minhavida.com.br",
+    "tuasaude.com",
+    "bula.com.br",
+    "scirp.org",
+    "nojardins.com.br",
+    "mail.nojardins.com.br",
+    "api.mziq.com",
+    "assets-global.website-files.com",
+    "portal.fazenda.sp.gov.br",
+})
+
+_NON_COMPETITOR_SUFFIXES: tuple[str, ...] = (
+    ".gov.br",
+    ".edu.br",
+    ".openai.com",
+    ".googleusercontent.com",
+    ".dataforseo.com",
+)
 
 
 def _make_result(
@@ -56,21 +142,46 @@ def _unknown(check_id: str, reason: str, extra: Optional[dict[str, Any]] = None)
     return _make_result(check_id, "UNKNOWN", confidence="LOW", evidence=ev)
 
 
-def load_merchant_product_stats(sb, client_id: str, snapshot_date: str) -> dict[str, Any]:
-    """
-    Lightweight paginated scan over `merchant_products` for one snapshot_date
-    (selecting only structured columns — never the raw_data JSONB blob).
-    """
-    total = 0
-    missing_gtin = 0
-    missing_brand = 0
-    with_custom_label = 0
-    offset = 0
+def _normalize_host(url_or_domain: Optional[str]) -> str:
+    if not url_or_domain:
+        return ""
+    raw = str(url_or_domain).strip().removeprefix("sc-domain:").strip()
+    if not raw:
+        return ""
+    host = (urlsplit(raw if "://" in raw else f"https://{raw}").hostname or "").lower()
+    return host.removeprefix("www.")
 
+
+def _empty_channel_bucket() -> dict[str, Any]:
+    return {
+        "total": 0,
+        "missing_gtin": 0,
+        "missing_brand": 0,
+        "with_custom_label": 0,
+        "approved_only": 0,
+        "pending_only": 0,
+        "disapproved": 0,
+        "products_with_errors": 0,
+        "products_with_warnings": 0,
+        "top_error_codes": {},
+    }
+
+
+def load_merchant_channel_stats(sb, client_id: str, snapshot_date: str) -> dict[str, Any]:
+    """
+    Lightweight paginated scan over `merchant_products`, `merchant_product_statuses`,
+    and `merchant_product_issues` for one snapshot_date, split strictly by channel
+    (`online` vs `local`). Never loads `raw_data`.
+    """
+    channels: dict[str, dict[str, Any]] = {}
+    product_channel: dict[str, str] = {}
+
+    # 1. Scan merchant_products (product_id, channel, gtin, brand, custom_label_0..2)
+    offset = 0
     while offset < _PRODUCT_MAX_ROWS:
         rows = (
             sb.table("merchant_products")
-            .select("gtin,brand,custom_label_0,custom_label_1,custom_label_2")
+            .select("product_id,channel,gtin,brand,custom_label_0,custom_label_1,custom_label_2")
             .eq("client_id", client_id)
             .eq("snapshot_date", snapshot_date)
             .order("product_id")
@@ -80,35 +191,223 @@ def load_merchant_product_stats(sb, client_id: str, snapshot_date: str) -> dict[
         if not rows:
             break
         for row in rows:
-            total += 1
+            ch = (row.get("channel") or "online").strip().lower() or "online"
+            bucket = channels.setdefault(ch, _empty_channel_bucket())
+            pid = row.get("product_id")
+            if pid:
+                product_channel[pid] = ch
+            bucket["total"] += 1
             if not (row.get("gtin") or "").strip():
-                missing_gtin += 1
+                bucket["missing_gtin"] += 1
             if not (row.get("brand") or "").strip():
-                missing_brand += 1
+                bucket["missing_brand"] += 1
             if any(
                 (row.get(k) or "").strip()
                 for k in ("custom_label_0", "custom_label_1", "custom_label_2")
             ):
-                with_custom_label += 1
+                bucket["with_custom_label"] += 1
         if len(rows) < _PRODUCT_BATCH_SIZE:
             break
         offset += _PRODUCT_BATCH_SIZE
 
+    if not channels:
+        return {"sampled": 0, "channels": {}, "has_status_split": False}
+
+    # 2. Scan merchant_product_statuses (approval_status per product_id)
+    prod_flags: dict[str, dict[str, bool]] = {}
+    offset = 0
+    while offset < _ISSUE_MAX_ROWS:
+        try:
+            s_rows = (
+                sb.table("merchant_product_statuses")
+                .select("product_id,approval_status")
+                .eq("client_id", client_id)
+                .eq("snapshot_date", snapshot_date)
+                .order("id")
+                .range(offset, offset + _PRODUCT_BATCH_SIZE - 1)
+                .execute()
+            ).data or []
+        except Exception as exc:
+            logger.warning("noro_presence: statuses scan failed: %s", exc)
+            break
+        if not s_rows:
+            break
+        for r in s_rows:
+            pid = r.get("product_id")
+            if not pid:
+                continue
+            st = (r.get("approval_status") or "").lower()
+            flags = prod_flags.setdefault(pid, {"dis": False, "pend": False, "app": False})
+            if st == "disapproved":
+                flags["dis"] = True
+            elif st == "pending":
+                flags["pend"] = True
+            elif st == "approved":
+                flags["app"] = True
+        if len(s_rows) < _PRODUCT_BATCH_SIZE:
+            break
+        offset += _PRODUCT_BATCH_SIZE
+
+    has_status_split = bool(prod_flags)
+    for pid, flags in prod_flags.items():
+        ch = product_channel.get(pid, "online")
+        bucket = channels.setdefault(ch, _empty_channel_bucket())
+        if flags["dis"]:
+            bucket["disapproved"] += 1
+        elif flags["pend"]:
+            bucket["pending_only"] += 1
+        elif flags["app"]:
+            bucket["approved_only"] += 1
+
+    # 3. Scan merchant_product_issues (severity + code per product_id)
+    err_prods_by_ch: dict[str, set[str]] = {}
+    warn_prods_by_ch: dict[str, set[str]] = {}
+    err_codes_by_ch: dict[str, dict[str, set[str]]] = {}
+    offset = 0
+    while offset < _ISSUE_MAX_ROWS:
+        try:
+            i_rows = (
+                sb.table("merchant_product_issues")
+                .select("product_id,severity,code")
+                .eq("client_id", client_id)
+                .eq("snapshot_date", snapshot_date)
+                .order("id")
+                .range(offset, offset + _PRODUCT_BATCH_SIZE - 1)
+                .execute()
+            ).data or []
+        except Exception as exc:
+            logger.warning("noro_presence: issues scan failed: %s", exc)
+            break
+        if not i_rows:
+            break
+        for r in i_rows:
+            pid = r.get("product_id")
+            if not pid:
+                continue
+            ch = product_channel.get(pid, "online")
+            sev = (r.get("severity") or "").lower()
+            code = (r.get("code") or "unknown").strip()
+            if sev == "error":
+                err_prods_by_ch.setdefault(ch, set()).add(pid)
+                err_codes_by_ch.setdefault(ch, {}).setdefault(code, set()).add(pid)
+            elif sev == "warning":
+                warn_prods_by_ch.setdefault(ch, set()).add(pid)
+        if len(i_rows) < _PRODUCT_BATCH_SIZE:
+            break
+        offset += _PRODUCT_BATCH_SIZE
+
+    for ch, bucket in channels.items():
+        bucket["products_with_errors"] = len(err_prods_by_ch.get(ch, set()))
+        bucket["products_with_warnings"] = len(warn_prods_by_ch.get(ch, set()))
+        code_counts = {
+            code: len(pids)
+            for code, pids in sorted(
+                (err_codes_by_ch.get(ch) or {}).items(),
+                key=lambda kv: len(kv[1]),
+                reverse=True,
+            )[:8]
+        }
+        bucket["top_error_codes"] = code_counts
+
+    total_sampled = sum(b["total"] for b in channels.values())
     return {
-        "sampled": total,
-        "missing_gtin": missing_gtin,
-        "missing_brand": missing_brand,
-        "with_custom_label": with_custom_label,
+        "sampled": total_sampled,
+        "channels": channels,
+        "has_status_split": has_status_split,
     }
 
 
-# ── 1. geo.appearance (AI Visibility) ─────────────────────────────────────────
+# ── Intent & Competitor helpers for geo.appearance ────────────────────────────
+
+def classify_prompt_intent(
+    category: Optional[str],
+    intent: Optional[str],
+    prompt_text: str,
+    brand_names: list[str],
+) -> str:
+    """Classify a prompt into one of the 3 canonical PRD intents: `marca`, `categoria`, `comparacao`."""
+    cat = (category or "").strip().lower()
+    if cat == "marca":
+        return "marca"
+    if cat in ("comparacao", "comparação"):
+        return "comparacao"
+
+    txt = (prompt_text or "").strip()
+    for name in brand_names:
+        cleaned = (name or "").strip()
+        if len(cleaned) >= 3 and re.search(rf"(?<!\w){re.escape(cleaned)}(?!\w)", txt, re.IGNORECASE):
+            return "marca"
+
+    low = txt.lower()
+    if any(kw in low for kw in ("compare ", "comparar ", "melhores lojas", "principais marcas")):
+        return "comparacao"
+
+    return "categoria"
+
+
+def _is_competitor_host(host: str, own_hosts: set[str]) -> bool:
+    if not host or "." not in host:
+        return False
+    if host in own_hosts or host in _NON_COMPETITOR_DOMAINS:
+        return False
+    if any(host.endswith(sfx) for sfx in _NON_COMPETITOR_SUFFIXES):
+        return False
+    # Exclude own-brand alternate domains containing own brand root (e.g. dipua.us, clinicadrtarciocaetano.com.br)
+    for oh in own_hosts:
+        root = oh.split(".")[0]
+        if len(root) >= 5 and root in host:
+            return False
+    return True
+
+
+def _extract_competitors_from_row(row: dict, own_hosts: set[str]) -> list[str]:
+    """Return deduplicated competitor hosts cited in one `ai_visibility_metrics` row."""
+    cited = row.get("cited_sources") or []
+    found: set[str] = set()
+    for item in cited:
+        url = item.get("url") if isinstance(item, dict) else (item if isinstance(item, str) else None)
+        host = _normalize_host(url)
+        if _is_competitor_host(host, own_hosts):
+            found.add(host)
+    return sorted(found)
+
+
+def _summarize_geo_bucket(rows: list[dict], own_hosts: set[str]) -> dict[str, Any]:
+    total = len(rows)
+    mentioned = sum(1 for r in rows if r.get("own_brand_mentioned") is True)
+    rate = round(mentioned / total, 4) if total > 0 else None
+
+    comp_counter: Counter[str] = Counter()
+    total_comp_appearances = 0
+    for r in rows:
+        comps = _extract_competitors_from_row(r, own_hosts)
+        for c in comps:
+            comp_counter[c] += 1
+            total_comp_appearances += 1
+
+    sov_denom = mentioned + total_comp_appearances
+    share_of_voice = round(mentioned / sov_denom, 4) if sov_denom > 0 else None
+    top_competitors = [
+        {"domain": dom, "mentions": cnt}
+        for dom, cnt in comp_counter.most_common(8)
+    ]
+    return {
+        "total": total,
+        "mentioned": mentioned,
+        "appearance_rate": rate,
+        "competitor_mentions": total_comp_appearances,
+        "share_of_voice": share_of_voice,
+        "top_competitors": top_competitors,
+    }
+
+
+# ── 1. geo.appearance (AI Visibility — non-brand score + intent/SoV split) ───
 
 def check_geo_appearance(sb, client: dict, vertical: str, today: date) -> CheckResult:
     cutoff = (today - timedelta(days=30)).isoformat()
     rows = (
         sb.table("ai_visibility_metrics")
-        .select("platform,own_brand_mentioned,date")
+        .select("prompt_id,platform,own_brand_mentioned,cited_sources,date")
         .eq("client_id", client["id"])
         .gte("date", cutoff)
         .execute()
@@ -122,57 +421,179 @@ def check_geo_appearance(sb, client: dict, vertical: str, today: date) -> CheckR
             {"window_days": 30, "rows_found": 0},
         )
 
-    total = len(valid)
-    mentioned = sum(1 for r in valid if r.get("own_brand_mentioned") is True)
-    rate = round(mentioned / total, 4)
+    # Load prompts + own brand/domain metadata for intent classification & competitor filtering
+    prompts_rows = (
+        sb.table("ai_visibility_prompts")
+        .select("id,prompt_text,category,intent")
+        .eq("client_id", client["id"])
+        .execute()
+    ).data or []
+    prompt_by_id = {p["id"]: p for p in prompts_rows}
 
-    by_platform: dict[str, dict[str, int]] = {}
+    brand_rows = (
+        sb.table("ai_visibility_brands")
+        .select("brand_name,brand_aliases,website_url,is_own_brand")
+        .eq("client_id", client["id"])
+        .eq("is_own_brand", True)
+        .execute()
+    ).data or []
+
+    brand_names: list[str] = []
+    own_hosts: set[str] = set()
+    for b in brand_rows:
+        if b.get("brand_name"):
+            brand_names.append(str(b["brand_name"]))
+        for a in b.get("brand_aliases") or []:
+            if a:
+                brand_names.append(str(a))
+        h = _normalize_host(b.get("website_url"))
+        if h:
+            own_hosts.add(h)
+
+    for cand in (
+        client.get("woo_store_url"),
+        client.get("search_console_site_url"),
+        client.get("shopify_store_domain"),
+        client.get("shopify_domain"),
+    ):
+        h = _normalize_host(cand)
+        if h:
+            own_hosts.add(h)
+
+    rows_by_intent: dict[str, list[dict]] = {"marca": [], "categoria": [], "comparacao": []}
+    rows_by_platform: dict[str, list[dict]] = {}
+    rows_by_intent_platform: dict[str, dict[str, list[dict]]] = {
+        "marca": {},
+        "categoria": {},
+        "comparacao": {},
+    }
+
     for r in valid:
-        plat = r.get("platform") or "unknown"
-        bucket = by_platform.setdefault(plat, {"total": 0, "mentioned": 0})
-        bucket["total"] += 1
-        if r.get("own_brand_mentioned") is True:
-            bucket["mentioned"] += 1
+        p = prompt_by_id.get(r.get("prompt_id") or "") or {}
+        intent_bucket = classify_prompt_intent(
+            p.get("category"),
+            p.get("intent"),
+            p.get("prompt_text") or "",
+            brand_names,
+        )
+        plat = (r.get("platform") or "unknown").lower()
+        rows_by_intent[intent_bucket].append(r)
+        rows_by_platform.setdefault(plat, []).append(r)
+        rows_by_intent_platform[intent_bucket].setdefault(plat, []).append(r)
 
-    if rate >= 0.50:
+    by_intent = {
+        k: _summarize_geo_bucket(v, own_hosts)
+        for k, v in rows_by_intent.items()
+    }
+    by_intent_and_platform = {
+        intent_k: {
+            plat: _summarize_geo_bucket(p_rows, own_hosts)
+            for plat, p_rows in sorted(plat_map.items())
+        }
+        for intent_k, plat_map in rows_by_intent_platform.items()
+    }
+
+    # Non-brand queries (`categoria` + `comparacao`) drive the check status and score!
+    non_brand_rows = rows_by_intent["categoria"] + rows_by_intent["comparacao"]
+    non_brand_summary = _summarize_geo_bucket(non_brand_rows, own_hosts)
+    overall_summary = _summarize_geo_bucket(valid, own_hosts)
+
+    by_platform: dict[str, dict[str, Any]] = {}
+    for plat, p_rows in sorted(rows_by_platform.items()):
+        p_all = _summarize_geo_bucket(p_rows, own_hosts)
+        p_nb = _summarize_geo_bucket(
+            [
+                r for r in p_rows
+                if classify_prompt_intent(
+                    (prompt_by_id.get(r.get("prompt_id") or "") or {}).get("category"),
+                    (prompt_by_id.get(r.get("prompt_id") or "") or {}).get("intent"),
+                    (prompt_by_id.get(r.get("prompt_id") or "") or {}).get("prompt_text") or "",
+                    brand_names,
+                ) != "marca"
+            ],
+            own_hosts,
+        )
+        by_platform[plat] = {
+            **p_all,
+            "non_brand_total": p_nb["total"],
+            "non_brand_mentioned": p_nb["mentioned"],
+            "non_brand_appearance_rate": p_nb["appearance_rate"],
+            "non_brand_share_of_voice": p_nb["share_of_voice"],
+        }
+
+    if non_brand_summary["total"] == 0:
+        return _unknown(
+            "geo.appearance",
+            "Apenas consultas de marca encontradas; faltam consultas sem marca (categoria/comparação) para pontuar geo.appearance.",
+            {
+                "window_days": 30,
+                "brand_presence_info": by_intent["marca"],
+                "by_intent": by_intent,
+            },
+        )
+
+    nb_total = non_brand_summary["total"]
+    nb_mentioned = non_brand_summary["mentioned"]
+    nb_rate = float(non_brand_summary["appearance_rate"] or 0.0)
+
+    if nb_rate >= 0.50:
         status = "PASS"
-    elif rate > 0.0:
+    elif nb_rate > 0.0:
         status = "WARN"
     else:
         status = "FAIL"
 
-    confidence = "HIGH" if total >= 20 else ("MEDIUM" if total >= 8 else "LOW")
+    confidence = "HIGH" if nb_total >= 20 else ("MEDIUM" if nb_total >= 8 else "LOW")
     evidence = {
         "window_days": 30,
-        "valid_responses": total,
-        "mentioned_count": mentioned,
-        "appearance_rate": rate,
+        "scoring_scope": "non_brand_only (categoria + comparacao)",
+        "valid_responses_total": overall_summary["total"],
+        "non_brand_valid_responses": nb_total,
+        "non_brand_mentioned_count": nb_mentioned,
+        "non_brand_appearance_rate": nb_rate,
+        "non_brand_share_of_voice": non_brand_summary["share_of_voice"],
+        "non_brand_top_competitors": non_brand_summary["top_competitors"],
+        "brand_presence_info": by_intent["marca"],
+        "by_intent": by_intent,
         "by_platform": by_platform,
+        "by_intent_and_platform": by_intent_and_platform,
     }
 
     findings: list[FindingSpec] = []
     if status in ("FAIL", "WARN"):
-        pct = round(rate * 100.0, 1)
-        severity = "HIGH" if rate < 0.25 else "MEDIUM"
+        pct = round(nb_rate * 100.0, 1)
+        sov_pct = (
+            round(float(non_brand_summary["share_of_voice"]) * 100.0, 1)
+            if non_brand_summary["share_of_voice"] is not None
+            else None
+        )
+        top_comp_str = ", ".join(c["domain"] for c in non_brand_summary["top_competitors"][:3])
+        severity = "HIGH" if nb_rate < 0.25 else "MEDIUM"
+
         if vertical == "clinica":
             summary = (
-                f"Presença da clínica em respostas de IA em {pct}% "
-                f"({mentioned}/{total} consultas nos últimos 30 dias)."
+                f"Presença da clínica em consultas sem marca (categoria/procedimentos nos Jardins, SP) "
+                f"em {pct}% ({nb_mentioned}/{nb_total} respostas"
+                + (f"; Share of Voice {sov_pct}%" if sov_pct is not None else "")
+                + ")."
             )
             recommendation = (
-                "Estruturar conteúdo informativo e educativo sobre especialidades, "
-                "procedimentos e localização nos Jardins (São Paulo), sujeito à "
-                "revisão regulatória do CFM antes da publicação."
+                "Estruturar páginas informativas e educativas sobre especialidades, "
+                "procedimentos e localização nos Jardins (São Paulo), com revisão "
+                "regulatória do CFM obrigatória antes de qualquer publicação."
             )
         else:
             summary = (
-                f"Taxa de aparição da marca em respostas de IA em {pct}% "
-                f"({mentioned}/{total} consultas nos últimos 30 dias)."
+                f"Presença em consultas sem marca (categoria e comparação) em {pct}% "
+                f"({nb_mentioned}/{nb_total} respostas"
+                + (f"; Share of Voice {sov_pct}%" if sov_pct is not None else "")
+                + (f"; concorrentes mais citados: {top_comp_str}" if top_comp_str else "")
+                + ")."
             )
             recommendation = (
-                "Fortalecer páginas citáveis de categoria/produto, dados estruturados "
-                "e menções externas confiáveis para ampliar a presença em ChatGPT, "
-                "Gemini, AI Mode e Perplexity."
+                "Fortalecer páginas citáveis de categoria/comparação, dados estruturados "
+                "e menções em fontes terceiras confiáveis para ampliar a participação "
+                "em consultas de descoberta sem marca nas IAs."
             )
         findings.append(
             FindingSpec(
@@ -198,13 +619,14 @@ def check_geo_appearance(sb, client: dict, vertical: str, today: date) -> CheckR
     )
 
 
-# ── 2. feed.disapprovals (Google Commerce) ────────────────────────────────────
+# ── 2. feed.disapprovals (Google Commerce — split online vs local) ────────────
 
 def check_feed_disapprovals(
     client: dict,
     vertical: str,
     today: date,
     snapshot: Optional[dict],
+    channel_stats: Optional[dict[str, Any]] = None,
 ) -> CheckResult:
     if vertical != "ecommerce":
         return _na("feed.disapprovals")
@@ -221,6 +643,130 @@ def check_feed_disapprovals(
             {"snapshot_date": snap_day},
         )
 
+    channels = (channel_stats or {}).get("channels") or {}
+    has_split = bool((channel_stats or {}).get("has_status_split") and channels)
+
+    if has_split:
+        online = channels.get("online") or _empty_channel_bucket()
+        local = channels.get("local")
+        on_total = int(online["total"])
+        on_dis = int(online["disapproved"])
+        on_err = int(online["products_with_errors"])
+        on_pend = int(online["pending_only"])
+        on_app = int(online["approved_only"])
+        on_err_rate = round(on_err / on_total, 4) if on_total > 0 else 0.0
+        on_dis_rate = round(on_dis / on_total, 4) if on_total > 0 else 0.0
+
+        # Score & primary check status strictly from ONLINE channel
+        if on_dis == 0 and on_err == 0:
+            status = "PASS"
+        elif on_err_rate >= 0.10 or on_dis_rate >= 0.05:
+            status = "FAIL"
+        else:
+            status = "WARN"
+
+        evidence: dict[str, Any] = {
+            "snapshot_date": snap_day,
+            "scoring_channel": "online",
+            "feed_health_score": snapshot.get("feed_health_score"),
+            "online": {
+                "total_products": on_total,
+                "approved_only": on_app,
+                "pending_only": on_pend,
+                "disapproved_products": on_dis,
+                "products_with_errors": on_err,
+                "products_with_warnings": int(online["products_with_warnings"]),
+                "error_rate": on_err_rate,
+                "disapproved_rate": on_dis_rate,
+                "top_error_codes": online.get("top_error_codes") or {},
+            },
+            "local": None,
+        }
+
+        findings: list[FindingSpec] = []
+        if on_dis > 0 or on_err > 0:
+            if on_err_rate >= 0.25 or on_dis_rate >= 0.10:
+                on_sev = "CRITICAL"
+            elif on_err_rate >= 0.05 or on_dis_rate >= 0.02:
+                on_sev = "HIGH"
+            else:
+                on_sev = "MEDIUM"
+            top_codes = ", ".join(list((online.get("top_error_codes") or {}).keys())[:3])
+            findings.append(
+                FindingSpec(
+                    check_id="feed.disapprovals",
+                    entity="online",
+                    severity=on_sev,
+                    owner="NOROLABS_MEDIA",
+                    summary=(
+                        f"Canal online do Merchant Center com {on_dis} reprovados e "
+                        f"{on_err}/{on_total} ({round(on_err_rate * 100, 2)}%) produtos com erro "
+                        f"em {snap_day} ({on_app}/{on_total} aprovados)."
+                    ),
+                    recommendation=(
+                        "Corrigir os erros pontuais do feed online"
+                        + (f" ({top_codes})" if top_codes else "")
+                        + " no Google Merchant Center para recuperar 100% de elegibilidade em Shopping e PMax."
+                    ),
+                    evidence={"check_id": "feed.disapprovals", "channel": "online", **evidence["online"]},
+                    confidence="HIGH",
+                )
+            )
+
+        if local and int(local["total"]) > 0:
+            loc_total = int(local["total"])
+            loc_dis = int(local["disapproved"])
+            loc_err = int(local["products_with_errors"])
+            loc_pend = int(local["pending_only"])
+            loc_app = int(local["approved_only"])
+            loc_err_rate = round(loc_err / loc_total, 4)
+            evidence["local"] = {
+                "total_products": loc_total,
+                "approved_only": loc_app,
+                "pending_only": loc_pend,
+                "disapproved_products": loc_dis,
+                "products_with_errors": loc_err,
+                "products_with_warnings": int(local["products_with_warnings"]),
+                "error_rate": loc_err_rate,
+                "top_error_codes": local.get("top_error_codes") or {},
+                "root_cause": "store_code / inventário local não verificado",
+            }
+            if loc_err > 0 or loc_dis > 0 or loc_pend > 0:
+                loc_codes = ", ".join(list((local.get("top_error_codes") or {}).keys())[:3])
+                loc_sev = "HIGH" if loc_err_rate >= 0.50 else "MEDIUM"
+                findings.append(
+                    FindingSpec(
+                        check_id="feed.disapprovals",
+                        entity="local",
+                        severity=loc_sev,
+                        owner="ECOMMERCE_PLATFORM",
+                        summary=(
+                            f"Canal local do Merchant Center com {loc_err}/{loc_total} "
+                            f"({round(loc_err_rate * 100, 1)}%) produtos bloqueados/pendentes "
+                            f"por ausência de store_code e verificação de inventário local"
+                            + (f" ({loc_codes})" if loc_codes else "")
+                            + "."
+                        ),
+                        recommendation=(
+                            "Configurar o store_code vinculado ao Google Business Profile e concluir a "
+                            "verificação do inventário local (Local Inventory Ads), ou desativar o "
+                            "envio do canal local caso a operação não utilize anúncios de loja física."
+                        ),
+                        evidence={"check_id": "feed.disapprovals", "channel": "local", **evidence["local"]},
+                        confidence="HIGH",
+                    )
+                )
+
+        return _make_result(
+            "feed.disapprovals",
+            status,
+            confidence="HIGH",
+            sample_coverage=1.0 if on_total > 0 else 0.0,
+            evidence=evidence,
+            findings=findings,
+        )
+
+    # Fallback when per-product status rows aren't available
     total = snapshot.get("total_products")
     disapproved = snapshot.get("disapproved_products")
     with_errors = snapshot.get("products_with_errors")
@@ -235,65 +781,47 @@ def check_feed_disapprovals(
     dis_int = int(disapproved)
     err_int = int(with_errors)
     err_pct = round(err_int / total_int, 4) if total_int > 0 else 0.0
-
-    if dis_int == 0 and err_int == 0:
-        status = "PASS"
-    elif dis_int > 0 or err_pct >= 0.10:
-        status = "FAIL"
-    else:
-        status = "WARN"
-
+    status = "PASS" if (dis_int == 0 and err_int == 0) else ("FAIL" if (dis_int > 0 or err_pct >= 0.10) else "WARN")
     evidence = {
         "snapshot_date": snap_day,
+        "scoring_channel": "combined_fallback",
         "total_products": total_int,
-        "approved_products": snapshot.get("approved_products"),
-        "pending_products": snapshot.get("pending_products"),
         "disapproved_products": dis_int,
         "products_with_errors": err_int,
         "error_rate": err_pct,
-        "feed_health_score": snapshot.get("feed_health_score"),
     }
-
-    findings: list[FindingSpec] = []
+    findings = []
     if status in ("FAIL", "WARN"):
-        severity = "CRITICAL" if err_pct >= 0.25 else "HIGH"
         findings.append(
             FindingSpec(
                 check_id="feed.disapprovals",
-                entity="catalog",
-                severity=severity,
+                entity="online",
+                severity="CRITICAL" if err_pct >= 0.25 else "HIGH",
                 owner="NOROLABS_MEDIA",
-                summary=(
-                    f"Feed do Merchant Center com {dis_int} produtos reprovados e "
-                    f"{err_int}/{total_int} ({round(err_pct * 100, 1)}%) com erro no snapshot de {snap_day}."
-                ),
-                recommendation=(
-                    "Priorizar a correção dos códigos de erro principais no Google Merchant Center "
-                    "e reenviar o feed para liberar elegibilidade em Shopping e PMax."
-                ),
+                summary=f"Feed do Merchant Center com {dis_int} reprovados e {err_int}/{total_int} com erro em {snap_day}.",
+                recommendation="Revisar erros no Merchant Center e sincronizar status por canal.",
                 evidence={"check_id": "feed.disapprovals", **evidence},
-                confidence="HIGH",
+                confidence="MEDIUM",
             )
         )
-
     return _make_result(
         "feed.disapprovals",
         status,
-        confidence="HIGH",
+        confidence="MEDIUM",
         sample_coverage=1.0 if total_int > 0 else 0.0,
         evidence=evidence,
         findings=findings,
     )
 
 
-# ── 3. feed.attributes (Google Commerce — Quick Win: GTIN) ────────────────────
+# ── 3. feed.attributes (Google Commerce — GTIN split online vs local) ─────────
 
 def check_feed_attributes(
     client: dict,
     vertical: str,
     today: date,
     snapshot: Optional[dict],
-    product_stats: Optional[dict[str, Any]],
+    channel_stats: Optional[dict[str, Any]],
 ) -> CheckResult:
     if vertical != "ecommerce":
         return _na("feed.attributes")
@@ -309,76 +837,131 @@ def check_feed_attributes(
             f"Último snapshot do Merchant Center ({snap_day}) está fora da janela de 7 dias.",
             {"snapshot_date": snap_day},
         )
-    if not product_stats or not product_stats.get("sampled"):
+    if not channel_stats or not channel_stats.get("sampled"):
         return _unknown(
             "feed.attributes",
             f"Sem produtos sincronizados em merchant_products para {snap_day}.",
             {"snapshot_date": snap_day},
         )
 
-    sampled = int(product_stats["sampled"])
-    total_products = int(snapshot.get("total_products") or sampled)
-    missing_gtin = int(product_stats["missing_gtin"])
-    missing_brand = int(product_stats["missing_brand"])
+    channels = channel_stats.get("channels") or {}
+    online = channels.get("online") or _empty_channel_bucket()
+    local = channels.get("local")
 
-    missing_gtin_pct = round(missing_gtin / sampled, 4)
-    missing_brand_pct = round(missing_brand / sampled, 4)
-    sample_cov = round(min(1.0, sampled / max(1, total_products)), 4)
+    sampled_total = int(channel_stats["sampled"])
+    total_products = int(snapshot.get("total_products") or sampled_total)
+    total_missing_gtin = sum(int(b["missing_gtin"]) for b in channels.values())
+    total_missing_gtin_pct = round(total_missing_gtin / sampled_total, 4) if sampled_total else 0.0
 
-    if missing_gtin_pct >= 0.20 or missing_brand_pct >= 0.20:
+    on_total = int(online["total"])
+    on_miss_gtin = int(online["missing_gtin"])
+    on_miss_brand = int(online["missing_brand"])
+    on_miss_gtin_pct = round(on_miss_gtin / on_total, 4) if on_total > 0 else 0.0
+    on_miss_brand_pct = round(on_miss_brand / on_total, 4) if on_total > 0 else 0.0
+
+    # Status & primary severity strictly from ONLINE channel
+    if on_total == 0:
+        return _unknown("feed.attributes", "Nenhum produto encontrado no canal online.", {"snapshot_date": snap_day})
+
+    if on_miss_gtin_pct >= 0.20 or on_miss_brand_pct >= 0.20:
         status = "FAIL"
-    elif missing_gtin_pct > 0.05 or missing_brand_pct > 0.05:
+    elif on_miss_gtin_pct > 0.05 or on_miss_brand_pct > 0.05:
         status = "WARN"
     else:
         status = "PASS"
 
+    local_ev = None
+    if local and int(local["total"]) > 0:
+        loc_total = int(local["total"])
+        loc_miss_gtin = int(local["missing_gtin"])
+        local_ev = {
+            "sampled_products": loc_total,
+            "missing_gtin": loc_miss_gtin,
+            "missing_gtin_pct": round(loc_miss_gtin / loc_total, 4),
+            "share_of_total_missing_gtin": round(loc_miss_gtin / total_missing_gtin, 4) if total_missing_gtin else 0.0,
+            "missing_brand": int(local["missing_brand"]),
+        }
+
     evidence = {
         "snapshot_date": snap_day,
-        "sampled_products": sampled,
-        "total_products": total_products,
-        "missing_gtin": missing_gtin,
-        "missing_gtin_pct": missing_gtin_pct,
-        "missing_brand": missing_brand,
-        "missing_brand_pct": missing_brand_pct,
+        "scoring_channel": "online",
+        "overall": {
+            "sampled_products": sampled_total,
+            "total_products": total_products,
+            "missing_gtin": total_missing_gtin,
+            "missing_gtin_pct": total_missing_gtin_pct,
+        },
+        "online": {
+            "sampled_products": on_total,
+            "missing_gtin": on_miss_gtin,
+            "missing_gtin_pct": on_miss_gtin_pct,
+            "share_of_total_missing_gtin": round(on_miss_gtin / total_missing_gtin, 4) if total_missing_gtin else 0.0,
+            "missing_brand": on_miss_brand,
+            "missing_brand_pct": on_miss_brand_pct,
+        },
+        "local": local_ev,
     }
 
     findings: list[FindingSpec] = []
-    if missing_gtin_pct > 0.05:
+    if on_miss_gtin_pct > 0.05:
         findings.append(
             FindingSpec(
                 check_id="feed.attributes",
-                entity="gtin",
-                severity="HIGH" if missing_gtin_pct >= 0.20 else "MEDIUM",
+                entity="gtin_online",
+                severity="HIGH" if on_miss_gtin_pct >= 0.20 else "MEDIUM",
                 owner="ECOMMERCE_PLATFORM",
                 summary=(
-                    f"{round(missing_gtin_pct * 100, 1)}% do catálogo ({missing_gtin}/{sampled} produtos) "
+                    f"Canal online: {round(on_miss_gtin_pct * 100, 1)}% ({on_miss_gtin}/{on_total} produtos) "
                     f"está sem GTIN no Merchant Center."
                 ),
                 recommendation=(
-                    "Preencher o GTIN (código de barras/EAN) no cadastro dos produtos na plataforma "
-                    "e-commerce ou via feed complementar para melhorar elegibilidade no Shopping, PMax e IAs."
+                    "Preencher o GTIN (EAN/código de barras) nos SKUs do feed online via cadastro "
+                    "na plataforma e-commerce ou feed complementar para elevar elegibilidade em Shopping, PMax e IAs."
                 ),
-                evidence={"check_id": "feed.attributes", **evidence},
-                confidence="HIGH",
-            )
-        )
-    if missing_brand_pct > 0.05:
-        findings.append(
-            FindingSpec(
-                check_id="feed.attributes",
-                entity="brand",
-                severity="MEDIUM",
-                owner="ECOMMERCE_PLATFORM",
-                summary=(
-                    f"{round(missing_brand_pct * 100, 1)}% do catálogo ({missing_brand}/{sampled} produtos) "
-                    f"está sem atributo brand no Merchant Center."
-                ),
-                recommendation="Preencher o fabricante/marca no cadastro dos SKUs afetados.",
-                evidence={"check_id": "feed.attributes", **evidence},
+                evidence={"check_id": "feed.attributes", "channel": "online", **evidence["online"]},
                 confidence="HIGH",
             )
         )
 
+    if local_ev and local_ev["missing_gtin_pct"] > 0.05:
+        findings.append(
+            FindingSpec(
+                check_id="feed.attributes",
+                entity="gtin_local",
+                severity="MEDIUM",
+                owner="ECOMMERCE_PLATFORM",
+                summary=(
+                    f"Canal local: {round(local_ev['missing_gtin_pct'] * 100, 1)}% "
+                    f"({local_ev['missing_gtin']}/{local_ev['sampled_products']} produtos) "
+                    f"está sem GTIN no feed local (associado ao inventário sem store_code verificado)."
+                ),
+                recommendation=(
+                    "Propagar os GTINs para o feed de inventário local após regularizar o store_code "
+                    "da loja física, ou desativar o canal local se não houver operação de Local Inventory Ads."
+                ),
+                evidence={"check_id": "feed.attributes", "channel": "local", **local_ev},
+                confidence="HIGH",
+            )
+        )
+
+    if on_miss_brand_pct > 0.05:
+        findings.append(
+            FindingSpec(
+                check_id="feed.attributes",
+                entity="brand_online",
+                severity="MEDIUM",
+                owner="ECOMMERCE_PLATFORM",
+                summary=(
+                    f"Canal online: {round(on_miss_brand_pct * 100, 1)}% "
+                    f"({on_miss_brand}/{on_total} produtos) está sem atributo brand."
+                ),
+                recommendation="Preencher o atributo brand nos produtos do canal online.",
+                evidence={"check_id": "feed.attributes", "channel": "online", **evidence["online"]},
+                confidence="HIGH",
+            )
+        )
+
+    sample_cov = round(min(1.0, sampled_total / max(1, total_products)), 4)
     return _make_result(
         "feed.attributes",
         status,
@@ -389,14 +972,14 @@ def check_feed_attributes(
     )
 
 
-# ── 4. feed.custom_labels (Google Commerce — Quick Win LK) ───────────────────
+# ── 4. feed.custom_labels (Google Commerce — split online vs local) ──────────
 
 def check_feed_custom_labels(
     client: dict,
     vertical: str,
     today: date,
     snapshot: Optional[dict],
-    product_stats: Optional[dict[str, Any]],
+    channel_stats: Optional[dict[str, Any]],
 ) -> CheckResult:
     if vertical != "ecommerce":
         return _na("feed.custom_labels")
@@ -412,54 +995,97 @@ def check_feed_custom_labels(
             f"Último snapshot do Merchant Center ({snap_day}) está fora da janela de 7 dias.",
             {"snapshot_date": snap_day},
         )
-    if not product_stats or not product_stats.get("sampled"):
+    if not channel_stats or not channel_stats.get("sampled"):
         return _unknown(
             "feed.custom_labels",
             f"Sem produtos sincronizados em merchant_products para {snap_day}.",
             {"snapshot_date": snap_day},
         )
 
-    sampled = int(product_stats["sampled"])
-    total_products = int(snapshot.get("total_products") or sampled)
-    with_labels = int(product_stats["with_custom_label"])
-    coverage_pct = round(with_labels / sampled, 4)
-    sample_cov = round(min(1.0, sampled / max(1, total_products)), 4)
+    channels = channel_stats.get("channels") or {}
+    online = channels.get("online") or _empty_channel_bucket()
+    local = channels.get("local")
+    on_total = int(online["total"])
+    if on_total == 0:
+        return _unknown("feed.custom_labels", "Nenhum produto encontrado no canal online.", {"snapshot_date": snap_day})
 
-    if coverage_pct < 0.10:
+    on_with_lbl = int(online["with_custom_label"])
+    on_pct = round(on_with_lbl / on_total, 4)
+
+    # Status & primary severity strictly from ONLINE channel
+    if on_pct < 0.10:
         status = "FAIL"
-    elif coverage_pct < 0.50:
+    elif on_pct < 0.50:
         status = "WARN"
     else:
         status = "PASS"
 
+    local_ev = None
+    if local and int(local["total"]) > 0:
+        loc_total = int(local["total"])
+        loc_with = int(local["with_custom_label"])
+        local_ev = {
+            "sampled_products": loc_total,
+            "products_with_custom_labels": loc_with,
+            "custom_labels_pct": round(loc_with / loc_total, 4),
+        }
+
     evidence = {
         "snapshot_date": snap_day,
-        "sampled_products": sampled,
-        "products_with_custom_labels": with_labels,
-        "custom_labels_pct": coverage_pct,
+        "scoring_channel": "online",
+        "online": {
+            "sampled_products": on_total,
+            "products_with_custom_labels": on_with_lbl,
+            "custom_labels_pct": on_pct,
+        },
+        "local": local_ev,
     }
 
     findings: list[FindingSpec] = []
-    if status in ("FAIL", "WARN"):
+    if on_pct < 0.50:
         findings.append(
             FindingSpec(
                 check_id="feed.custom_labels",
-                entity="missing",
-                severity="HIGH" if coverage_pct < 0.10 else "MEDIUM",
+                entity="online",
+                severity="HIGH" if on_pct < 0.10 else "MEDIUM",
                 owner="NOROLABS_MEDIA",
                 summary=(
-                    f"Apenas {round(coverage_pct * 100, 1)}% do catálogo ({with_labels}/{sampled} produtos) "
+                    f"Canal online: apenas {round(on_pct * 100, 1)}% ({on_with_lbl}/{on_total} produtos) "
                     f"possui custom_label_0..2 configurado no Merchant Center."
                 ),
                 recommendation=(
-                    "Criar regras de feed complementar para preencher custom_label_0..2 "
+                    "Criar regras de feed complementar no canal online para preencher custom_label_0..2 "
                     "(curva ABC / mais vendidos, faixa de preço e disponibilidade) para segmentação em PMax."
                 ),
-                evidence={"check_id": "feed.custom_labels", **evidence},
+                evidence={"check_id": "feed.custom_labels", "channel": "online", **evidence["online"]},
                 confidence="HIGH",
             )
         )
 
+    if local_ev and local_ev["custom_labels_pct"] < 0.50:
+        findings.append(
+            FindingSpec(
+                check_id="feed.custom_labels",
+                entity="local",
+                severity="LOW",
+                owner="NOROLABS_MEDIA",
+                summary=(
+                    f"Canal local: {round(local_ev['custom_labels_pct'] * 100, 1)}% "
+                    f"({local_ev['products_with_custom_labels']}/{local_ev['sampled_products']} produtos) "
+                    f"possui custom_label_0..2 (dependente da regularização do store_code/inventário local)."
+                ),
+                recommendation=(
+                    "Aplicar custom_label_0..2 também no feed local caso o canal de loja física "
+                    "seja ativado após a configuração de store_code."
+                ),
+                evidence={"check_id": "feed.custom_labels", "channel": "local", **local_ev},
+                confidence="HIGH",
+            )
+        )
+
+    sampled_total = int(channel_stats["sampled"])
+    total_products = int(snapshot.get("total_products") or sampled_total)
+    sample_cov = round(min(1.0, sampled_total / max(1, total_products)), 4)
     return _make_result(
         "feed.custom_labels",
         status,
@@ -788,7 +1414,6 @@ def check_perf_cwv(
     cwv_data: Optional[dict[str, Any]] = None
     source = "cached_technical_seo_checks"
 
-    # Prefer recent cached result (<= 7 days) with real numeric scores on matching host
     cached_rows = (
         sb.table("technical_seo_checks")
         .select("status,data,checked_at")
@@ -1191,16 +1816,15 @@ def run_all_checks(
     """Execute all pilot checks with fault isolation (one failing check never aborts the audit)."""
     slug = client.get("client_id") or client.get("pixel_id") or str(client["id"])
 
-    # Shared Merchant snapshot + single lightweight batch scan over merchant_products
     mc_snapshot: Optional[dict] = None
-    mc_stats: Optional[dict[str, Any]] = None
+    mc_channel_stats: Optional[dict[str, Any]] = None
     if vertical == "ecommerce" and client.get("merchant_center_id"):
         try:
             mc_snapshot = merchant_center.get_latest_snapshot(client["id"])
             if mc_snapshot and mc_snapshot.get("snapshot_date"):
                 snap_day = mc_snapshot["snapshot_date"]
                 if date.fromisoformat(snap_day) >= today - timedelta(days=7):
-                    mc_stats = load_merchant_product_stats(sb, client["id"], snap_day)
+                    mc_channel_stats = load_merchant_channel_stats(sb, client["id"], snap_day)
         except Exception as exc:
             logger.warning("noro_presence: merchant prefetch failed for %s: %s", slug, exc)
 
@@ -1218,9 +1842,9 @@ def run_all_checks(
 
     return [
         _safe("geo.appearance", lambda: check_geo_appearance(sb, client, vertical, today)),
-        _safe("feed.disapprovals", lambda: check_feed_disapprovals(client, vertical, today, mc_snapshot)),
-        _safe("feed.attributes", lambda: check_feed_attributes(client, vertical, today, mc_snapshot, mc_stats)),
-        _safe("feed.custom_labels", lambda: check_feed_custom_labels(client, vertical, today, mc_snapshot, mc_stats)),
+        _safe("feed.disapprovals", lambda: check_feed_disapprovals(client, vertical, today, mc_snapshot, mc_channel_stats)),
+        _safe("feed.attributes", lambda: check_feed_attributes(client, vertical, today, mc_snapshot, mc_channel_stats)),
+        _safe("feed.custom_labels", lambda: check_feed_custom_labels(client, vertical, today, mc_snapshot, mc_channel_stats)),
         _safe("schema.product", lambda: check_schema_product(domain, vertical)),
         _safe("schema.local", lambda: check_schema_local(domain, vertical)),
         _safe("access.robots", lambda: check_access_robots(domain)),
