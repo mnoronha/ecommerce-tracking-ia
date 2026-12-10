@@ -22,7 +22,7 @@ from .config import settings
 from .core.scheduler_setup import build_scheduler, embedded_scheduler_enabled
 from .core.worker_lock import PostgresAdvisoryLock
 from .limiter import limiter
-from .routers import agency_os, ai_visibility as ai_visibility_router, alerts as alerts_router, annotations, attribution, audiences, cname, cogs, content as content_router, creatives, diagnostics, ecommerce_webhooks, finance as finance_router, fireflies_webhook, google_ads_dashboard, insights, integrations, journey, klaviyo_webhook, lgpd, live, merchant_center as merchant_center_router, meta_ads, pacing, pinterest_ads, pixel, portal_users, search_console as search_console_router, setup, shopify_app as shopify_app_router, shopify_revenue as shopify_revenue_router, sync as sync_router, technical_seo as technical_seo_router, telegram_webhook, tiktok_ads
+from .routers import agency_os, ai_visibility as ai_visibility_router, alerts as alerts_router, annotations, attribution, audiences, cname, cogs, content as content_router, creatives, diagnostics, ecommerce_webhooks, finance as finance_router, fireflies_webhook, google_ads_dashboard, insights, integrations, journey, klaviyo_webhook, lgpd, live, merchant_center as merchant_center_router, meta_ads, pacing, pinterest_ads, pixel, portal_users, presence as presence_router, search_console as search_console_router, setup, shopify_app as shopify_app_router, shopify_revenue as shopify_revenue_router, sync as sync_router, technical_seo as technical_seo_router, telegram_webhook, tiktok_ads
 
 logging.basicConfig(
     level=logging.DEBUG if settings.DEBUG else logging.INFO,
@@ -275,6 +275,7 @@ app.include_router(search_console_router.router, dependencies=_INTERNAL_DEPS)
 app.include_router(shopify_revenue_router.router, dependencies=_INTERNAL_DEPS)
 app.include_router(shopify_app_router.router)     # OAuth HMAC + SCOPE_INTERNAL_OPERATOR em /urls
 app.include_router(technical_seo_router.router)   # SCOPE_INTERNAL_OPERATOR + SCOPE_ADMIN_ONLY em /apply
+app.include_router(presence_router.router)        # SCOPE_INTERNAL_OPERATOR + SCOPE_ADMIN_ONLY em /audits/run
 app.include_router(agency_os.router)              # AGENCY_OS_INGEST_KEY por rota
 
 # ── Agency API v1 ────────────────────────────────────────────────────────────
