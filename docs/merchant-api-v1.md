@@ -15,17 +15,25 @@ A view de performance usa `offer_id` e `store_type`, sem ID completo. O coletor 
 
 A integração legada não chamava o serviço de renderização ou de ações de Issues. Os problemas usados pelo painel vêm diretamente de Products v1. A Issue Resolution API é opcional para renderizar orientações e iniciar ações e não é chamada pelo coletor. Também não havia uma chamada de best sellers a migrar. [Issues no Products](https://developers.google.com/merchant/api/guides/products/list-products-data-issues) · [Migração do suporte](https://developers.google.com/merchant/api/guides/compatibility/merchant-support)
 
-## Ativação para LK Sneakers
+## Registro do projeto na conta principal da NoroLabs
 
-1. No projeto Google Cloud **492262372066**, confira se **Merchant API** (`merchantapi.googleapis.com`) está habilitada em **APIs e serviços → Biblioteca**. Habilite-a se aparecer **Ativar**. O teste anterior com Merchant v1 respondeu 401, compatível com falta de registro do projeto, mas o estado no console IAM não foi verificado. [Habilitação oficial](https://developers.google.com/merchant/api/guides/quickstart/create-project) · [Console do projeto](https://console.cloud.google.com/apis/library/merchantapi.googleapis.com?project=492262372066)
-2. A conta Merchant deve ser de produção, com homepage verificada. O usuário que concedeu OAuth precisa ter `ADMIN` diretamente na conta Merchant de destino e escopo `content`. A permissão de um administrador herdada via conta avançada não serve para registrar uma subconta. Se o número da LK for uma subconta, confira a topologia do Merchant e escolha a conta de registro apropriada antes de executar. Para os relatórios, o usuário de coleta precisa de `PERFORMANCE_REPORTING` ou `ADMIN`. [Registro oficial](https://developers.google.com/merchant/api/guides/quickstart/registration) · [Acesso aos relatórios](https://developers.google.com/merchant/api/guides/reports/get-started)
-3. Um operador com acesso aos segredos do runtime executa o script local a partir da raiz. A conta Merchant informada deve corresponder à configuração ativa da LK. O script pergunta o e-mail da conta Google de contato sem eco, envia o registro uma vez e evita mostrar credenciais ou o corpo retornado. A operação vincula o projeto associado ao cliente OAuth em uso. Ela não roda no scheduler.
+O projeto **492262372066** deve ser registrado uma vez na conta Merchant Center da **NoroLabs (5828372839)**, com o site da agência verificado. Use a conta principal da agência para qualquer cliente atendido. Ative a Merchant API no projeto se ela ainda estiver desabilitada. [Registro oficial](https://developers.google.com/merchant/api/guides/quickstart/registration) · [Console do projeto](https://console.cloud.google.com/apis/library/merchantapi.googleapis.com?project=492262372066)
 
-```powershell
-python scripts/register_merchant_developer.py --client lk-sneakers --merchant-id <ID_MERCHANT_LK> --execute
-```
+O argumento `--client` seleciona somente a credencial OAuth guardada. O alvo vem de `--merchant-account-id`. Primeiro execute a verificação somente leitura com uma credencial que tenha o escopo `content`. O script verifica a própria identidade na conta alvo via `users/me` e exige acesso direto `ADMIN` e estado `VERIFIED`. [Consulta da identidade](https://developers.google.com/merchant/api/reference/rest/accounts_v1/accounts.users/get)
 
-O comando pressupõe que o ambiente disponibilize as credenciais do Supabase, a configuração OAuth do Google e a chave já usada para ler a credencial criptografada. Após o registro, o Google orienta aguardar até cinco minutos pela propagação. A validação em produção deve começar por uma leitura pontual do catálogo e dos Reports. Nenhum registro ou ativação foi executado por este PR.
+~~~powershell
+python scripts/register_merchant_developer.py --client lk-sneakers --merchant-account-id 5828372839
+~~~
+
+Com o acesso confirmado, execute uma vez com `--execute --project-number 492262372066`. Informe o e-mail Google de contato da agência no prompt oculto. O script consulta `getDeveloperRegistration` para verificar o número em `gcpIds`. Se a confirmação falhar após o Google aceitar o POST, aguarde até cinco minutos e consulte o vínculo novamente antes de considerar outro registro. [Verificação do vínculo](https://developers.google.com/merchant/api/guides/accounts/manage-transition-gcp-projects)
+
+O Google pode bloquear a consulta de identidade com HTTP 401 enquanto o projeto estiver sem registro. Para o primeiro registro, confirme na interface do Merchant Center que a mesma identidade Google é administradora direta e verificada da conta principal da NoroLabs. Depois use a exceção explícita abaixo. O script envia um único POST, confirma o projeto com `getDeveloperRegistration` e só depois consulta `users/me`. Se o POST for aceito, consulte o vínculo novamente em caso de atraso e evite outro POST. [FAQ oficial](https://developers.google.com/merchant/api/guides/quickstart/faq)
+
+~~~powershell
+python scripts/register_merchant_developer.py --client lk-sneakers --merchant-account-id 5828372839 --execute --project-number 492262372066 --skip-admin-check
+~~~
+
+Após o registro, o projeto pode consultar as contas dos clientes conforme o acesso da identidade OAuth em cada conta. Para relatórios, a identidade precisa de `PERFORMANCE_REPORTING` ou `ADMIN`. [Acesso aos relatórios](https://developers.google.com/merchant/api/guides/reports/get-started)
 
 A parada local registrada em 01/08/2026 antecede o sunset oficial em 18/08. O teste posterior confirmou `SERVICE_DISABLED` para a API antiga, mas essas datas não identificam sozinhas a causa da interrupção inicial. [Cronograma oficial](https://developers.google.com/shopping-content/guides/deprecation-and-sunset)
 
