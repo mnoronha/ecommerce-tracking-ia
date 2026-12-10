@@ -14,10 +14,41 @@ GEO_METHODOLOGY_NOTE = (
     "Coleta de visibilidade em IA (Camada 1) realizada em 4 superfícies ativas: "
     "ChatGPT (Standard), Gemini (Standard), Google AI Mode (Standard) e Perplexity (Live). "
     "Localização efetiva por superfície: Gemini e Google AI Mode em São Paulo cidade (location_code 1001773); "
-    "ChatGPT e Perplexity em nível Brasil (location_code 2076), com 'Jardins, São Paulo' no texto das perguntas locais. "
+    "ChatGPT e Perplexity em nível Brasil (location_code 2076). "
     "A superfície Claude permanece desativada por padrão por configuração (custo-benefício), "
     "com código preservado para eventual reativação opt-in por cliente."
 )
+
+
+def build_methodology_note(vertical: str = "ecommerce") -> str:
+    """Technical methodology note tailored by vertical (never leaks clinic location into e-commerce)."""
+    if vertical == "clinica":
+        return (
+            "Coleta de visibilidade em IA (Camada 1) realizada em 4 superfícies ativas: "
+            "ChatGPT (Standard), Gemini (Standard), Google AI Mode (Standard) e Perplexity (Live). "
+            "Localização efetiva por superfície: Gemini e Google AI Mode em São Paulo cidade (location_code 1001773); "
+            "ChatGPT e Perplexity em nível Brasil (location_code 2076), com 'Jardins, São Paulo' no texto das perguntas locais. "
+            "A superfície Claude permanece desativada por padrão por configuração (custo-benefício), "
+            "com código preservado para eventual reativação opt-in por cliente."
+        )
+    return GEO_METHODOLOGY_NOTE
+
+
+def build_client_methodology_note(vertical: str = "ecommerce") -> str:
+    """Plain-language methodology note for the client-facing 2-page report (zero technical jargon)."""
+    if vertical == "clinica":
+        return (
+            "Consultamos 4 ferramentas de inteligência artificial: ChatGPT, Gemini, Google AI Mode e Perplexity. "
+            "No Gemini e no Google AI Mode a consulta foi feita com localização em São Paulo; no ChatGPT e no Perplexity, "
+            "em nível Brasil, com 'Jardins, São Paulo' no texto das perguntas. "
+            "O Claude não entrou nesta rodada por decisão de custo-benefício."
+        )
+    return (
+        "Consultamos 4 ferramentas de inteligência artificial: ChatGPT, Gemini, Google AI Mode e Perplexity. "
+        "No Gemini e no Google AI Mode a consulta foi feita com localização em São Paulo; "
+        "no ChatGPT e no Perplexity, em nível Brasil. "
+        "O Claude não entrou nesta rodada por decisão de custo-benefício."
+    )
 
 # Status -> numeric score weight (PRD v2, scoring_version 1)
 STATUS_SCORE: dict[str, float] = {

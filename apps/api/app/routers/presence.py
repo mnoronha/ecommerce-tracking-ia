@@ -15,6 +15,8 @@ Security & Architecture invariants (AGENTS.md §§ 2-3, 5-6):
 from __future__ import annotations
 
 import logging
+import re
+from datetime import date, timedelta
 from typing import Any, Optional
 from uuid import UUID
 
@@ -24,7 +26,11 @@ from ..agency_api.v1.auth import AuthContext, SCOPE_ADMIN_ONLY, SCOPE_INTERNAL_O
 from ..core.security_audit import record_admin_audit
 from ..database import get_supabase
 from ..services.noro_presence.engine import resolve_domain, resolve_vertical, run_presence_audit
-from ..services.noro_presence.models import CHECK_CATALOG, GEO_METHODOLOGY_NOTE
+from ..services.noro_presence.models import (
+    CHECK_CATALOG,
+    build_client_methodology_note,
+    build_methodology_note,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -200,7 +206,7 @@ def _build_ai_visibility(checks_by_id: dict[str, dict], vertical: str) -> dict[s
             "reason": ev.get("reason") or "Sem coleta DataForSEO / AI Visibility.",
             "cfm_regulated": is_clinic,
             "allow_promotional_comparison": not is_clinic,
-            "methodology_note": ev.get("methodology_note") or GEO_METHODOLOGY_NOTE,
+            "methodology_note": build_methodology_note(vertical),
         }
 
     by_intent = dict(ev.get("by_intent") or {})
@@ -224,7 +230,7 @@ def _build_ai_visibility(checks_by_id: dict[str, dict], vertical: str) -> dict[s
         "by_intent_and_platform": ev.get("by_intent_and_platform") or {},
         "cfm_regulated": is_clinic,
         "allow_promotional_comparison": not is_clinic,
-        "methodology_note": GEO_METHODOLOGY_NOTE,
+        "methodology_note": build_methodology_note(vertical),
     }
 
 
@@ -290,12 +296,12 @@ def _load_latest_payload(client: dict, *, include_resolved: bool = False) -> dic
                 "reason": "Nenhum diagnóstico AI Presence concluído para este cliente.",
                 "cfm_regulated": vertical == "clinica",
                 "allow_promotional_comparison": vertical != "clinica",
-                "methodology_note": GEO_METHODOLOGY_NOTE,
+                "methodology_note": build_methodology_note(vertical),
             },
             "feed_by_channel": None,
             "presence_to_revenue": None,
             "history": [],
-            "methodology_note": GEO_METHODOLOGY_NOTE,
+            "methodology_note": build_methodology_note(vertical),
         }
 
     audit = audits[0]
@@ -347,7 +353,8 @@ def _load_latest_payload(client: dict, *, include_resolved: bool = False) -> dic
         .execute()
     ).data or []
 
-    methodology_note = GEO_METHODOLOGY_NOTE
+    effective_vertical = audit.get("vertical") or vertical
+    methodology_note = build_methodology_note(effective_vertical)
 
     return {
         "client": {
@@ -355,13 +362,13 @@ def _load_latest_payload(client: dict, *, include_resolved: bool = False) -> dic
             "pixel_id": client.get("pixel_id"),
             "client_id": client.get("client_id"),
             "name": client.get("name"),
-            "vertical": audit.get("vertical") or vertical,
+            "vertical": effective_vertical,
             "domain": domain,
             "ecommerce_platform": client.get("ecommerce_platform"),
         },
         "audit": {
             "id": audit_id,
-            "vertical": audit.get("vertical") or vertical,
+            "vertical": effective_vertical,
             "audit_type": audit.get("audit_type"),
             "status": audit.get("status"),
             "score_total": float(audit["score_total"]) if audit.get("score_total") is not None else None,
@@ -376,7 +383,7 @@ def _load_latest_payload(client: dict, *, include_resolved: bool = False) -> dic
             "started_at": audit.get("started_at"),
             "finished_at": audit.get("finished_at"),
         },
-        "areas": _build_areas(audit, checks, audit.get("vertical") or vertical),
+        "areas": _build_areas(audit, checks, effective_vertical),
         "checks": [
             {
                 "id": c["id"],
@@ -398,11 +405,492 @@ def _load_latest_payload(client: dict, *, include_resolved: bool = False) -> dic
             "by_severity": by_severity,
             "cfm_count": cfm_count,
         },
-        "ai_visibility": _build_ai_visibility(checks_by_id, audit.get("vertical") or vertical),
-        "feed_by_channel": _build_feed_by_channel(checks_by_id, audit.get("vertical") or vertical),
+        "ai_visibility": _build_ai_visibility(checks_by_id, effective_vertical),
+        "feed_by_channel": _build_feed_by_channel(checks_by_id, effective_vertical),
         "presence_to_revenue": _build_presence_to_revenue(checks_by_id),
         "history": history,
         "methodology_note": methodology_note,
+    }
+
+
+_PLATFORM_FRIENDLY = {
+    "chatgpt": "ChatGPT",
+    "gemini": "Gemini",
+    "ai_mode": "Google AI Mode",
+    "perplexity": "Perplexity",
+}
+
+_KNOWN_BRAND_DOMAINS = {
+    "nike.com.br", "nike.com",
+    "newbalance.com.br", "newbalance.com",
+    "adidas.com.br", "adidas.com", "adidas.com.ar",
+    "onitsukatiger.com",
+    "asics.com.br", "asics.com",
+    "salomon.com", "salomon.com.br",
+    "puma.com", "puma.com.br",
+    "vans.com.br", "vans.com",
+    "converse.com.br", "converse.com",
+    "mizuno.com.br", "mizuno.com",
+    "reebok.com.br", "reebok.com",
+    "hoka.com", "on-running.com", "underarmour.com.br",
+}
+
+_DOMAIN_DISPLAY_NAMES = {
+    "palmtree48.com.br": "Palm Tree 48",
+    "juicysneakers.com.br": "Juicy Sneakers",
+    "90sneakers.com": "90 Sneakers",
+    "artwalk.com.br": "Artwalk",
+    "maze.com.br": "Maze",
+    "sneakersnew.com.br": "Sneakers New",
+    "gdlp.com.br": "Guadalupe Store",
+    "droper.app": "Droper",
+    "lojavirus.com.br": "Loja Virus",
+    "youridstore.com.br": "Your ID",
+    "thehypestore.com.br": "The Hype Store",
+    "sunika.com.br": "Sunika",
+    "authenticfeet.com.br": "Authentic Feet",
+    "nike.com.br": "Nike",
+    "newbalance.com.br": "New Balance",
+    "adidas.com.br": "Adidas",
+    "onitsukatiger.com": "Onitsuka Tiger",
+    "asics.com.br": "Asics",
+    "salomon.com": "Salomon",
+    "korossy.com.br": "Korossy",
+    "shopdoscristais.com.br": "Shop dos Cristais",
+    "usealmabrasileira.com.br": "Alma Brasileira",
+}
+
+_REFUSAL_MARKERS = (
+    "verificações de segurança",
+    "estão me impedindo de responder",
+    "não consigo responder",
+    "i cannot help with",
+)
+
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_PHONE_RE = re.compile(r"\+?\d[\d\s().-]{8,}\d")
+_MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]+\)")
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_RAW_URL_RE = re.compile(r"https?://\S+")
+_HIGHLIGHT_TAG_RE = re.compile(r"\[(?:Início|Fim) do texto destacado\]", re.IGNORECASE)
+_CITE_BRACKET_RE = re.compile(r"\[\s*\d+\s*\]")
+
+
+def _friendly_domain_name(domain: str) -> str:
+    dom = (domain or "").strip().lower().removeprefix("www.")
+    if dom in _DOMAIN_DISPLAY_NAMES:
+        return _DOMAIN_DISPLAY_NAMES[dom]
+    base = dom.split(".")[0]
+    return base.replace("-", " ").replace("_", " ").title() if base else dom
+
+
+def _fmt_br_date(iso: Optional[str]) -> str:
+    if not iso or len(str(iso)) < 10:
+        return "—"
+    y, m, d = str(iso)[:10].split("-")
+    return f"{d}/{m}/{y}"
+
+
+def _fmt_br_currency_int(val: Optional[float]) -> str:
+    if val is None:
+        return "R$ 0"
+    rounded = int(round(float(val)))
+    return "R$ " + f"{rounded:,}".replace(",", ".")
+
+
+def _fmt_br_int(val: Optional[int]) -> str:
+    if val is None:
+        return "0"
+    return f"{int(val):,}".replace(",", ".")
+
+
+def _clean_response_excerpt(text: str, max_len: int = 320) -> str:
+    """Sanitize raw AI response into a clean, readable plain-text excerpt with zero PII or URLs."""
+    t = _MD_IMAGE_RE.sub("", text or "")
+    t = _MD_LINK_RE.sub(r"\1", t)
+    t = _RAW_URL_RE.sub("", t)
+    t = _HIGHLIGHT_TAG_RE.sub("", t)
+    t = _CITE_BRACKET_RE.sub("", t)
+    t = _EMAIL_RE.sub("[e-mail omitido]", t)
+    t = _PHONE_RE.sub("[telefone omitido]", t)
+    # Remove markdown formatting markers and table dividers
+    t = re.sub(r"[#*`>]+", " ", t)
+    t = re.sub(r"\|?\s*:?-{2,}:?\s*\|?", " ", t)
+    t = t.replace("|", " · ")
+    t = re.sub(r"\s+", " ", t).strip()
+    t = re.sub(r"(\s*·\s*){2,}", " · ", t).strip(" ·")
+    if len(t) <= max_len:
+        return t
+    cut = t[:max_len].rsplit(" ", 1)[0].rstrip(" ,;:-·")
+    return cut + "…"
+
+
+def _split_competitors(top_competitors: list[dict], vertical: str) -> dict[str, Any]:
+    stores: list[dict[str, Any]] = []
+    brands: list[dict[str, Any]] = []
+    for item in top_competitors or []:
+        dom = (item.get("domain") or "").strip().lower().removeprefix("www.")
+        if not dom:
+            continue
+        entry = {
+            "name": _friendly_domain_name(dom),
+            "domain": dom,
+            "mentions": int(item.get("mentions") or 0),
+        }
+        if vertical != "clinica" and dom in _KNOWN_BRAND_DOMAINS:
+            brands.append(entry)
+        else:
+            stores.append(entry)
+    return {
+        "competitor_stores": stores[:6],
+        "cited_brands": brands[:6],
+    }
+
+
+def _fetch_missed_ai_examples(sb, client_id: str, vertical: str, limit: int = 2) -> list[dict[str, str]]:
+    """Fetch 1-2 real non-brand prompt + response excerpts where the client was NOT mentioned."""
+    try:
+        cutoff = (date.today() - timedelta(days=30)).isoformat()
+        metrics_rows = (
+            sb.table("ai_visibility_metrics")
+            .select("prompt_id,platform,own_brand_mentioned,response_text,date")
+            .eq("client_id", client_id)
+            .eq("own_brand_mentioned", False)
+            .gte("date", cutoff)
+            .order("date", desc=True)
+            .limit(40)
+            .execute()
+        ).data or []
+        if not metrics_rows:
+            return []
+
+        prompt_rows = (
+            sb.table("ai_visibility_prompts")
+            .select("id,prompt_text,category,intent")
+            .eq("client_id", client_id)
+            .execute()
+        ).data or []
+        prompts_by_id = {p["id"]: p for p in prompt_rows}
+
+        candidates: list[tuple[int, int, dict[str, str]]] = []
+        seen_prompts: set[str] = set()
+        seen_platforms: set[str] = set()
+
+        for row in metrics_rows:
+            raw_text = (row.get("response_text") or "").strip()
+            if len(raw_text) < 80:
+                continue
+            low = raw_text.lower()
+            if any(marker in low for marker in _REFUSAL_MARKERS):
+                continue
+
+            p = prompts_by_id.get(row.get("prompt_id") or "") or {}
+            prompt_text = (p.get("prompt_text") or "").strip()
+            cat = (p.get("category") or "").strip().lower()
+            if not prompt_text or cat == "marca":
+                continue
+            if vertical == "clinica" and cat == "comparacao":
+                continue
+
+            plat = (row.get("platform") or "").strip().lower()
+            excerpt = _clean_response_excerpt(raw_text, max_len=300)
+            if len(excerpt) < 60:
+                continue
+
+            # Prioritize comparison prompts (for ecommerce) and distinct surfaces (Gemini / Perplexity / AI Mode)
+            cat_rank = 0 if cat == "comparacao" else 1
+            plat_rank = {"gemini": 0, "perplexity": 1, "ai_mode": 2, "chatgpt": 3}.get(plat, 4)
+            candidates.append((
+                cat_rank,
+                plat_rank,
+                {
+                    "platform": plat,
+                    "platform_label": _PLATFORM_FRIENDLY.get(plat, plat.title()),
+                    "prompt": prompt_text,
+                    "excerpt": excerpt,
+                },
+            ))
+
+        candidates.sort(key=lambda x: (x[0], x[1]))
+        picked: list[dict[str, str]] = []
+        for _, _, ex in candidates:
+            if len(picked) >= limit:
+                break
+            # Prefer distinct prompts and distinct platforms
+            if ex["prompt"] in seen_prompts or ex["platform"] in seen_platforms:
+                continue
+            picked.append(ex)
+            seen_prompts.add(ex["prompt"])
+            seen_platforms.add(ex["platform"])
+
+        if len(picked) < limit:
+            for _, _, ex in candidates:
+                if len(picked) >= limit:
+                    break
+                if ex not in picked:
+                    picked.append(ex)
+        return picked
+    except Exception as exc:
+        logger.debug("presence report: skipped missed AI examples lookup: %s", exc)
+        return []
+
+
+def _plain_action_item(finding: dict, vertical: str) -> tuple[str, dict[str, Any]]:
+    """Map a technical finding to (team_key, plain-language title + 1-sentence why)."""
+    fp = (finding.get("fingerprint") or "").lower()
+    ev = finding.get("evidence") or {}
+    owner = (finding.get("owner") or "").upper()
+    is_client_team = owner in {"ECOMMERCE_PLATFORM", "DEVELOPER", "CLIENT", "CLIENT_OPS", "CLIENT_CONTENT"}
+    team_key = "client" if is_client_team else "norolabs"
+
+    if ":feed.attributes:gtin_online" in fp:
+        missing = ev.get("missing_gtin")
+        count_txt = f" ({_fmt_br_int(missing)} produtos da loja online)" if missing else ""
+        return "client", {
+            "title": f"Preencher o código de barras dos produtos (GTIN){count_txt}",
+            "why": "Sem o código de barras, o Google e as IAs têm dificuldade para identificar o modelo exato do produto e exibi-lo nas buscas e comparações de preço.",
+            "regulatory_review": False,
+        }
+
+    if ":feed.disapprovals:local" in fp:
+        blocked = ev.get("products_blocked_or_pending")
+        count_txt = f" ({_fmt_br_int(blocked)} itens)" if blocked else ""
+        return "client", {
+            "title": f"Regularizar ou desativar o estoque de loja física no Google{count_txt}",
+            "why": "Hoje esses itens ficam travados por falta de vínculo da loja física, gerando ruído no catálogo enviado ao Google.",
+            "regulatory_review": False,
+        }
+
+    if ":feed.attributes:gtin_local" in fp or ":feed.custom_labels:local" in fp:
+        # Dependent on store_code decision — avoid duplicating local noise in the 2-page client summary
+        return "skip", {}
+
+    if ":schema.product:" in fp:
+        return "client", {
+            "title": "Corrigir os dados de produto nas páginas do site",
+            "why": "As páginas de produto precisam informar preço, disponibilidade e modelo no formato que o Google e as IAs conseguem ler automaticamente.",
+            "regulatory_review": False,
+        }
+
+    if ":schema.local:" in fp:
+        return "client", {
+            "title": "Completar os dados institucionais no site da clínica",
+            "why": "Garante que o Google e as IAs identifiquem corretamente o nome, as especialidades e o endereço oficial da clínica.",
+            "regulatory_review": bool(finding.get("regulatory_review")),
+        }
+
+    if ":perf.cwv:" in fp:
+        lcp_ms = ev.get("mobile_lcp_ms")
+        lcp_txt = f" ({(float(lcp_ms) / 1000.0):.1f} s)".replace(".", ",") if lcp_ms else ""
+        return "client", {
+            "title": f"Melhorar a velocidade de abertura no celular{lcp_txt}",
+            "why": "A imagem principal demora mais que o ideal (até 2,5 s) para aparecer no celular, o que reduz conversão e relevância nas buscas.",
+            "regulatory_review": False,
+        }
+
+    if ":feed.custom_labels:online" in fp:
+        return "norolabs", {
+            "title": "Criar rótulos de prioridade no catálogo do Google",
+            "why": "Separar mais vendidos, giro e faixa de preço permite direcionar mais verba para os produtos que trazem maior retorno nas campanhas.",
+            "regulatory_review": False,
+        }
+
+    if ":geo.appearance:" in fp:
+        if vertical == "clinica":
+            return "norolabs", {
+                "title": "Estruturar páginas educativas sobre especialidades e atendimento (com revisão médica)",
+                "why": "Conteúdo informativo claro e validado dentro das normas do CFM ajuda a clínica a ser citada quando pacientes buscam orientação nas IAs.",
+                "regulatory_review": True,
+            }
+        return "norolabs", {
+            "title": "Criar conteúdo citável para buscas e comparações nas IAs",
+            "why": "Guias diretos de compra, autenticidade e perguntas frequentes aumentam a chance de a loja ser recomendada quando o cliente compara opções nas IAs.",
+            "regulatory_review": False,
+        }
+
+    if ":feed.disapprovals:online" in fp:
+        errs = ev.get("products_with_errors")
+        count_txt = f" ({_fmt_br_int(errs)} itens)" if errs else ""
+        return "norolabs", {
+            "title": f"Corrigir os erros pontuais do catálogo online{count_txt}",
+            "why": "Resolver os poucos itens reprovados ou pendentes devolve 100% da vitrine online para aparecer no Google Shopping e nas campanhas.",
+            "regulatory_review": False,
+        }
+
+    if ":access.robots:" in fp:
+        return "client", {
+            "title": "Liberar a leitura do site para o Google e as IAs",
+            "why": "Sem essa liberação, os mecanismos de busca e as inteligências artificiais não conseguem consultar as páginas da loja.",
+            "regulatory_review": False,
+        }
+
+    # Generic plain-language fallback for any other finding
+    return team_key, {
+        "title": finding.get("summary") or "Ajuste prioritário identificado",
+        "why": finding.get("recommendation") or "Correção recomendada para melhorar a visibilidade nos canais de busca e IA.",
+        "regulatory_review": bool(finding.get("regulatory_review")),
+    }
+
+
+def _build_client_view(
+    sb,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    client = payload["client"]
+    audit = payload.get("audit")
+    vertical = client.get("vertical") or "ecommerce"
+    is_clinic = vertical == "clinica"
+    client_name = client.get("name") or client.get("client_id") or "Cliente"
+
+    ai_vis = payload.get("ai_visibility") or {}
+    p2r = payload.get("presence_to_revenue") or {}
+    checks_by_id = {c["check_id"]: c for c in (payload.get("checks") or [])}
+
+    competitors_split = _split_competitors(ai_vis.get("non_brand_top_competitors") or [], vertical)
+    store_names = [s["name"] for s in competitors_split["competitor_stores"][:4]]
+
+    # 3 plain-language opening sentences
+    opening: list[str] = []
+
+    if ai_vis.get("available"):
+        nb_rate = ai_vis.get("non_brand_appearance_rate")
+        nb_m = ai_vis.get("non_brand_mentioned_count") or 0
+        nb_t = ai_vis.get("non_brand_valid_responses") or 0
+        out_of_10 = int(round((float(nb_rate) * 10))) if nb_rate is not None else 0
+
+        if is_clinic:
+            opening.append(
+                f"Em perguntas informativas sobre especialidades e procedimentos sem citar o nome da clínica, "
+                f"{client_name} apareceu em cerca de {out_of_10} de cada 10 respostas ({nb_m} de {nb_t})."
+            )
+        else:
+            comp_txt = (
+                f" e perde espaço para lojas concorrentes como {', '.join(store_names)}"
+                if store_names
+                else ""
+            )
+            opening.append(
+                f"Em buscas nas IAs sem citar o nome da marca, {client_name} aparece em cerca de "
+                f"{out_of_10} de cada 10 respostas ({nb_m} de {nb_t}){comp_txt}."
+            )
+
+        # Sentence (b): comparison gap + weakest surface
+        by_plat = ai_vis.get("by_platform") or {}
+        weakest_plat = None
+        weakest_rate = 2.0
+        weakest_m = 0
+        weakest_t = 0
+        for plat, pm in by_plat.items():
+            pr = pm.get("non_brand_appearance_rate")
+            if pr is not None and float(pr) < weakest_rate:
+                weakest_rate = float(pr)
+                weakest_plat = _PLATFORM_FRIENDLY.get(plat, plat.title())
+                weakest_m = pm.get("non_brand_mentioned") or 0
+                weakest_t = pm.get("non_brand_total") or 0
+
+        if is_clinic:
+            if weakest_plat:
+                opening.append(
+                    f"O menor alcance aparece no {weakest_plat} ({weakest_m} de {weakest_t} respostas sem citar a clínica), "
+                    f"mostrando onde há mais espaço para conteúdo informativo validado."
+                )
+        else:
+            comp_bucket = (ai_vis.get("by_intent") or {}).get("comparacao") or {}
+            cm = comp_bucket.get("mentioned") or 0
+            ct = comp_bucket.get("total") or 0
+            if ct > 0:
+                if ct == 8 and cm == 2:
+                    comp_phrase = "em 1 de cada 4 respostas (2 de 8)"
+                else:
+                    comp_phrase = f"em {cm} de {ct} respostas"
+                weak_phrase = (
+                    f", e quase nunca no {weakest_plat} ({weakest_m} de {weakest_t})"
+                    if weakest_plat and weakest_rate <= 0.15
+                    else (f", com menor presença no {weakest_plat} ({weakest_m} de {weakest_t})" if weakest_plat else "")
+                )
+                opening.append(f"Em comparações entre lojas, aparece {comp_phrase}{weak_phrase}.")
+            elif weakest_plat:
+                opening.append(
+                    f"A menor presença entre as ferramentas testadas está no {weakest_plat} ({weakest_m} de {weakest_t} respostas)."
+                )
+    else:
+        opening.append("Ainda não há rodadas concluídas de consulta nas IAs para este cliente.")
+
+    # Sentence (c): GA4 AI traffic (session attribution, NOT causality)
+    period_start = _fmt_br_date((audit or {}).get("baseline_period_start"))
+    period_end = _fmt_br_date((audit or {}).get("baseline_period_end"))
+    period_label = f"{period_start} a {period_end}" if period_start != "—" and period_end != "—" else "últimos 28 dias"
+
+    if p2r.get("ai_traffic_available"):
+        sess = p2r.get("ai_sessions") or 0
+        conv = p2r.get("ai_conversions") or 0
+        rev = p2r.get("ai_revenue") or 0.0
+        opening.append(
+            f"Sessões vindas de IAs somaram {_fmt_br_int(sess)} visitas, {_fmt_br_int(conv)} conversões e "
+            f"{_fmt_br_currency_int(rev)} em 28 dias ({period_label}) — medição por atribuição de sessão no "
+            f"Google Analytics (mostra vendas ocorridas em visitas vindas de IA, não prova de receita causada pelas IAs)."
+        )
+    else:
+        opening.append(
+            "Os dados de visitas vindas de ferramentas de IA ainda não estão habilitados no Google Analytics deste cliente."
+        )
+
+    # Tracking status label (replaces "Mensuração 100/100")
+    track_status = (checks_by_id.get("track.ai_sources") or {}).get("status")
+    tracking_status_label = (
+        "Rastreamento funcionando" if track_status in ("PASS", "WARN") else "Rastreamento pendente"
+    )
+
+    # Action plan split: Equipe {Cliente} vs NoroLabs
+    client_items: list[dict[str, Any]] = []
+    norolabs_items: list[dict[str, Any]] = []
+    for f in payload.get("findings") or []:
+        team_key, item = _plain_action_item(f, vertical)
+        if team_key == "skip" or not item:
+            continue
+        if team_key == "client":
+            client_items.append(item)
+        else:
+            norolabs_items.append(item)
+
+    missed_examples = _fetch_missed_ai_examples(sb, str(client["id"]), vertical, limit=2)
+
+    return {
+        "period_label": period_label,
+        "tracking_status_label": tracking_status_label,
+        "provisional_plain_notice": (
+            "Diagnóstico inicial com leitura parcial: ainda faltam conectar algumas contas para completar a visão geral."
+            if (audit and audit.get("score_is_provisional"))
+            else None
+        ),
+        "opening_highlights": opening,
+        "ai_funnel": {
+            "window_days": p2r.get("window_days", 28),
+            "period_label": period_label,
+            "ai_presence_mentioned": ai_vis.get("non_brand_mentioned_count") if ai_vis.get("available") else None,
+            "ai_presence_total": ai_vis.get("non_brand_valid_responses") if ai_vis.get("available") else None,
+            "ai_traffic_available": bool(p2r.get("ai_traffic_available")),
+            "ai_sessions": p2r.get("ai_sessions"),
+            "ai_conversions": p2r.get("ai_conversions"),
+            "ai_revenue": p2r.get("ai_revenue"),
+            "attribution_disclaimer": (
+                "Atribuição de sessão no Google Analytics (apenas visitas vindas de ferramentas de IA nos últimos 28 dias — "
+                "não representa receita causada diretamente pelas IAs)."
+            ),
+        },
+        "missed_examples": missed_examples,
+        "competitors_split": competitors_split,
+        "action_plan": {
+            "client_team_title": f"Equipe {client_name}",
+            "client_team_items": client_items,
+            "norolabs_team_title": "NoroLabs",
+            "norolabs_team_items": norolabs_items,
+        },
+        "next_steps": (
+            f"Novo diagnóstico completo em 30 dias, comparado diretamente a esta linha de base ({period_label}), "
+            f"para medir a evolução da presença nas IAs, a saúde do catálogo e as visitas vindas de ferramentas de IA."
+        ),
+        "methodology_plain": build_client_methodology_note(vertical),
     }
 
 
@@ -417,6 +905,7 @@ def get_latest_presence(
 
 @router.get("/{pixel_id}/report", summary="Rascunho de relatório executivo AI Presence para revisão")
 def get_presence_report_draft(pixel_id: str):
+    sb = get_supabase()
     client = _resolve_client(pixel_id)
     payload = _load_latest_payload(client, include_resolved=False)
     audit = payload.get("audit")
@@ -465,6 +954,7 @@ def get_presence_report_draft(pixel_id: str):
         "unknown_gaps": unknown_gaps,
         "findings_summary": payload["findings_summary"],
         "methodology_note": payload["methodology_note"],
+        "client_view": _build_client_view(sb, payload),
     }
 
 

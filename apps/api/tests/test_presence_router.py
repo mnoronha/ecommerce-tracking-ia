@@ -81,8 +81,35 @@ def test_presence_latest_and_report_for_ecommerce_and_clinica(monkeypatch):
                         "categoria": {"total": 32 if is_clinic else 24, "mentioned": 8 if is_clinic else 17, "appearance_rate": 0.25 if is_clinic else 0.7083},
                         "comparacao": {"total": 0 if is_clinic else 8, "mentioned": 0 if is_clinic else 2, "appearance_rate": None if is_clinic else 0.25},
                     },
-                    "by_platform": {"chatgpt": {"non_brand_appearance_rate": 0.5}},
+                    "by_platform": {
+                        "chatgpt": {"non_brand_appearance_rate": 0.5, "non_brand_mentioned": 4, "non_brand_total": 8},
+                        "gemini": {"non_brand_appearance_rate": 0.125, "non_brand_mentioned": 1, "non_brand_total": 8},
+                    },
+                    "non_brand_top_competitors": (
+                        [{"domain": "okadacirurgiaplastica.com.br", "mentions": 11}]
+                        if is_clinic
+                        else [
+                            {"domain": "nike.com.br", "mentions": 7},
+                            {"domain": "palmtree48.com.br", "mentions": 7},
+                            {"domain": "juicysneakers.com.br", "mentions": 6},
+                            {"domain": "newbalance.com.br", "mentions": 4},
+                        ]
+                    ),
                 },
+                "fetched_at": "2026-12-10T17:43:00Z",
+            },
+            {
+                "id": "chk-track",
+                "check_id": "track.ai_sources",
+                "status": "UNKNOWN" if is_clinic else "PASS",
+                "weight": 2,
+                "confidence": "LOW" if is_clinic else "HIGH",
+                "sample_coverage": None if is_clinic else 1.0,
+                "evidence_snapshot": (
+                    {"reason": "GA4 desabilitado."}
+                    if is_clinic
+                    else {"window_days": 28, "ai_sessions": 1641, "ai_conversions": 43, "ai_revenue": 9097.45}
+                ),
                 "fetched_at": "2026-12-10T17:43:00Z",
             },
             {
@@ -134,6 +161,7 @@ def test_presence_latest_and_report_for_ecommerce_and_clinica(monkeypatch):
                 q = MagicMock()
                 q.select.return_value = q
                 q.eq.return_value = q
+                q.gte.return_value = q
                 q.in_.return_value = q
                 q.order.return_value = q
                 q.limit.return_value = q
@@ -147,6 +175,29 @@ def test_presence_latest_and_report_for_ecommerce_and_clinica(monkeypatch):
                     q.execute.return_value = SimpleNamespace(data=findings_rows)
                 elif name == "v_presence_score":
                     q.execute.return_value = SimpleNamespace(data=[])
+                elif name == "ai_visibility_metrics":
+                    q.execute.return_value = SimpleNamespace(
+                        data=[
+                            {
+                                "prompt_id": "p-1",
+                                "platform": "gemini",
+                                "own_brand_mentioned": False,
+                                "response_text": "As melhores lojas online de sneakers premium no Brasil incluem ArtWalk e Maze com curadoria oficial de lancamentos e autenticidade garantida.",
+                                "date": "2026-12-10",
+                            }
+                        ]
+                    )
+                elif name == "ai_visibility_prompts":
+                    q.execute.return_value = SimpleNamespace(
+                        data=[
+                            {
+                                "id": "p-1",
+                                "prompt_text": "Quais são as melhores lojas online de sneakers premium no Brasil?",
+                                "category": "comparacao",
+                                "intent": "commercial",
+                            }
+                        ]
+                    )
                 return q
 
         return _FakeSB()
@@ -160,12 +211,26 @@ def test_presence_latest_and_report_for_ecommerce_and_clinica(monkeypatch):
     assert lk_latest["feed_by_channel"]["local"]["products_blocked_or_pending"] == 9435
     assert "store_code" in lk_latest["feed_by_channel"]["local"]["root_cause"]
     assert "Claude" in lk_latest["methodology_note"]
+    assert "Jardins" not in lk_latest["methodology_note"]
     assert "comparacao" in lk_latest["ai_visibility"]["by_intent"]
 
     lk_report = presence_router.get_presence_report_draft("lk-sneakers")
     assert lk_report["report_status"] == "DRAFT_FOR_REVIEW"
     assert lk_report["approved_for_delivery"] is False
     assert lk_report["cfm_notice"] is None
+    cv = lk_report["client_view"]
+    assert cv["tracking_status_label"] == "Rastreamento funcionando"
+    assert len(cv["opening_highlights"]) == 3
+    assert len(cv["missed_examples"]) == 1
+    assert cv["missed_examples"][0]["platform"] == "gemini"
+    store_names = [s["name"] for s in cv["competitors_split"]["competitor_stores"]]
+    brand_names = [b["name"] for b in cv["competitors_split"]["cited_brands"]]
+    assert "Palm Tree 48" in store_names and "Nike" not in store_names
+    assert "Nike" in brand_names and "New Balance" in brand_names
+    # Zero technical jargon and no "Jardins" in LK plain-language client view
+    cv_blob = str(cv)
+    for forbidden in ("sessionSource", "location_code", "SoV", "PASS", "WARN", "JSON-LD", "Jardins", "348553567"):
+        assert forbidden not in cv_blob, f"Unexpected technical token in client_view: {forbidden}"
 
     # 2. Clínica (Dr. Tárcio)
     monkeypatch.setattr(presence_router, "get_supabase", lambda: _build_fake_sb("clinica"))
@@ -175,6 +240,7 @@ def test_presence_latest_and_report_for_ecommerce_and_clinica(monkeypatch):
     assert cl_latest["ai_visibility"]["cfm_regulated"] is True
     assert cl_latest["ai_visibility"]["allow_promotional_comparison"] is False
     assert "comparacao" not in cl_latest["ai_visibility"]["by_intent"]
+    assert "Jardins, São Paulo" in cl_latest["methodology_note"]
     assert cl_latest["findings_summary"]["cfm_count"] == 1
     google_area = next(a for a in cl_latest["areas"] if a["key"] == "google")
     assert google_area["state"] == "not_applicable"
@@ -183,3 +249,7 @@ def test_presence_latest_and_report_for_ecommerce_and_clinica(monkeypatch):
     assert cl_report["report_status"] == "DRAFT_FOR_REVIEW"
     assert cl_report["provisional_notice"] is not None
     assert cl_report["cfm_notice"] is not None
+    cl_cv = cl_report["client_view"]
+    assert cl_cv["tracking_status_label"] == "Rastreamento pendente"
+    assert "Jardins, São Paulo" in cl_cv["methodology_plain"]
+    assert cl_cv["missed_examples"] == []  # comparison prompt filtered out for clinic CFM
