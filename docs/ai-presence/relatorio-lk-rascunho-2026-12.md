@@ -16,7 +16,7 @@
 | **Cobertura ponderada** | **88%** | Confiança **HIGH** (apenas `rep.reviews` sem integração autorizada) |
 | **Findings abertos** | **9** | **4 HIGH · 4 MEDIUM · 1 LOW · 0 CRITICAL** |
 | **Presença em IAs (sem marca)** | **59,4%** (19/32) | Faixa **WARN** (`PASS ≥ 70%`, `WARN 30–70%`, `FAIL < 30%`) · SoV **12,4%** |
-| **Tráfego de IAs no GA4 (12/11–09/12/2026, 28d)** | **1.641 sessões · 43 conv. · R\$ 9.097,45** | Exclusivamente sessões com `sessionSource` de IA (4 origens) por **atribuição de sessão no GA4** — não representa receita causada pelas IAs |
+| **Tráfego de IAs no GA4 (12/11–09/12/2026, 28d)** | **1.641 sessões · 5 compras · R\$ 9.097,45** | Exclusivamente sessões com `sessionSource` de IA por **atribuição de sessão no GA4** (`43` key events: `5 purchase`, `36 begin_checkout`, `2 carrinho`) — não representa receita causada pelas IAs |
 
 ### Notas por Área
 
@@ -32,13 +32,13 @@
 
 ## 2. Presença nas IAs → Tráfego e Receita (Período de 28 dias: 12/11/2026 a 09/12/2026)
 
-> **Esclarecimento sobre os números de GA4:** os números abaixo (**1.641 sessões**, **43 conversões** e **R\$ 9.097,45**) correspondem **exclusivamente ao tráfego vindo de ferramentas de IA** no período de **12/11/2026 a 09/12/2026 (28 dias)**, filtrado na GA4 Data API por `sessionSource` nos domínios de IA monitorados (`chatgpt.com`, `chat.openai.com`, `perplexity.ai`, `gemini.google.com`, `claude.ai`, `copilot.microsoft.com`, `bard.google.com`, `you.com`, `phind.com`; 4 origens com sessões registradas na propriedade `348553567`). Trata-se estritamente de **atribuição de sessão no GA4** (sessões iniciadas com referrer de IA), **não de receita causada pelas IAs** — associação observada, sem atribuição causal automática.
+> **Esclarecimento sobre os números de GA4:** os números abaixo (**1.641 sessões**, **5 compras** e **R\$ 9.097,45**; `43` eventos de conversão no total: `5 purchase`, `36 begin_checkout` e `2 ads_conversion_Carrinho_de_compras_1`) correspondem **exclusivamente ao tráfego vindo de ferramentas de IA** no período de **12/11/2026 a 09/12/2026 (28 dias)**, filtrado na GA4 Data API por `sessionSource` nos domínios de IA monitorados (`chatgpt.com`, `chat.openai.com`, `perplexity.ai`, `gemini.google.com`, `claude.ai`, `copilot.microsoft.com`, `bard.google.com`, `you.com`, `phind.com`; propriedade `348553567`). Trata-se estritamente de **atribuição de sessão no GA4** (sessões iniciadas com referrer de IA), **não de receita causada pelas IAs** — associação observada, sem atribuição causal automática.
 
 | Etapa | Métrica | Fonte |
 | --- | --- | --- |
-| **1. Presença nas IAs (sem marca)** | **59,4%** (19/32 respostas · SoV 12,4%) | DataForSEO Camada 1 (4 superfícies) |
-| **2. Sessões vindas de IAs (atribuição de sessão GA4)** | **1.641 sessões** (exclusivamente origens de IA · 4 domínios) | GA4 (`348553567`, 12/11/2026–09/12/2026) |
-| **3. Conversões e Receita por atribuição de sessão de IA (GA4)** | **43 conversões** · **R\$ 9.097,45** *(atribuição de sessão, não causalidade)* | GA4 (`348553567`, 12/11/2026–09/12/2026) |
+| **1. Presença nas IAs (sem marca)** | **59,4%** (19/32 respostas · SoV 12,4%) | DataForSEO Camada 1 (coleta 10/12/2026 · 4 superfícies) |
+| **2. Sessões vindas de IAs (atribuição de sessão GA4)** | **1.641 sessões** (exclusivamente origens de IA) | GA4 (`348553567`, 12/11/2026–09/12/2026) |
+| **3. Compras e Receita por atribuição de sessão de IA (GA4)** | **5 compras** · **R\$ 9.097,45** *(ticket médio R\$ 1.819 · 43 key events no total; atribuição de sessão, não causalidade)* | GA4 (`348553567`, 12/11/2026–09/12/2026) |
 
 *Nota — Busca Orgânica (Google Search Console, fora do funil de IA): histórico disponível em `search_console_daily_snapshots` cobre 12 dias (`27/11/2026` a `08/12/2026`: `154.765` impressões e `2.916` cliques orgânicos no Google; API pública ainda retorna `0` linhas para `AI_OVERVIEW`, mantendo exportação manual do painel quando necessário).*
 

@@ -249,6 +249,7 @@ def _build_presence_to_revenue(checks_by_id: dict[str, dict]) -> dict[str, Any]:
         "window_days": ga4_ev.get("window_days", 28),
         "ai_sessions": ga4_ev.get("ai_sessions") if ga4_ok else None,
         "ai_conversions": ga4_ev.get("ai_conversions") if ga4_ok else None,
+        "ai_purchases": ga4_ev.get("ai_purchases") if ga4_ok else None,
         "ai_revenue": ga4_ev.get("ai_revenue") if ga4_ok else None,
         "gsc_available": gsc_ok,
         "gsc_reason": None if gsc_ok else gsc_ev.get("reason") or "Search Console não conectado.",
@@ -648,7 +649,7 @@ def _plain_action_item(finding: dict, vertical: str) -> tuple[str, dict[str, Any
         count_txt = f" ({_fmt_br_int(missing)} produtos da loja online)" if missing else ""
         return "client", {
             "title": f"Preencher o código de barras dos produtos (GTIN){count_txt}",
-            "why": "Sem o código de barras, o Google e as IAs têm dificuldade para identificar o modelo exato do produto e exibi-lo nas buscas e comparações de preço.",
+            "why": "A falta do código de barras dificulta que o Google e as IAs identifiquem o modelo exato do produto e o exibam nas buscas e comparações de preço.",
             "regulatory_review": False,
         }
 
@@ -666,9 +667,21 @@ def _plain_action_item(finding: dict, vertical: str) -> tuple[str, dict[str, Any
         return "skip", {}
 
     if ":schema.product:" in fp:
+        sampled = ev.get("sampled_count") or 3
+        valid_cnt = ev.get("valid_count")
+        if valid_cnt == 0:
+            why_txt = (
+                f"As {sampled} páginas de produto testadas não informam preço e disponibilidade no formato "
+                f"que o Google e as IAs conseguem ler automaticamente."
+            )
+        else:
+            why_txt = (
+                f"Parte das {sampled} páginas de produto testadas não informa preço e disponibilidade no formato "
+                f"que o Google e as IAs conseguem ler automaticamente."
+            )
         return "client", {
             "title": "Corrigir os dados de produto nas páginas do site",
-            "why": "As páginas de produto precisam informar preço, disponibilidade e modelo no formato que o Google e as IAs conseguem ler automaticamente.",
+            "why": why_txt,
             "regulatory_review": False,
         }
 
@@ -684,7 +697,7 @@ def _plain_action_item(finding: dict, vertical: str) -> tuple[str, dict[str, Any
         lcp_txt = f" ({(float(lcp_ms) / 1000.0):.1f} s)".replace(".", ",") if lcp_ms else ""
         return "client", {
             "title": f"Melhorar a velocidade de abertura no celular{lcp_txt}",
-            "why": "A imagem principal demora mais que o ideal (até 2,5 s) para aparecer no celular, o que reduz conversão e relevância nas buscas.",
+            "why": "A imagem principal demora mais que o ideal (até 2,5 s) para aparecer no celular, o que pode reduzir a conversão e a relevância nas buscas.",
             "regulatory_review": False,
         }
 
@@ -713,7 +726,7 @@ def _plain_action_item(finding: dict, vertical: str) -> tuple[str, dict[str, Any
         count_txt = f" ({_fmt_br_int(errs)} itens)" if errs else ""
         return "norolabs", {
             "title": f"Corrigir os erros pontuais do catálogo online{count_txt}",
-            "why": "Resolver os poucos itens reprovados ou pendentes devolve 100% da vitrine online para aparecer no Google Shopping e nas campanhas.",
+            "why": "Resolver os poucos itens reprovados ou pendentes deixa todos os produtos online aprovados no Google.",
             "regulatory_review": False,
         }
 
@@ -749,13 +762,26 @@ def _build_client_view(
     competitors_split = _split_competitors(ai_vis.get("non_brand_top_competitors") or [], vertical)
     store_names = [s["name"] for s in competitors_split["competitor_stores"][:4]]
 
-    # 3 plain-language opening sentences
+    # Plain-language opening sentences (non-brand, comparison, weakest surface/Gemini, brand recognition, GA4)
     opening: list[str] = []
+
+    geo_ev = (checks_by_id.get("geo.appearance") or {}).get("evidence_snapshot") or {}
+    brand_info = ai_vis.get("brand_presence_info") or {}
+    brand_m = brand_info.get("mentioned")
+    brand_t = brand_info.get("total")
+    nb_t_total = ai_vis.get("non_brand_valid_responses") or 0
+    valid_total_queries = geo_ev.get("valid_responses_total") or (
+        (nb_t_total + int(brand_t or 0)) if nb_t_total else None
+    )
+    active_surfaces = len(ai_vis.get("by_platform") or {}) or 4
+    collection_date = _fmt_br_date((audit or {}).get("finished_at"))
+    if collection_date == "—":
+        collection_date = None
 
     if ai_vis.get("available"):
         nb_rate = ai_vis.get("non_brand_appearance_rate")
         nb_m = ai_vis.get("non_brand_mentioned_count") or 0
-        nb_t = ai_vis.get("non_brand_valid_responses") or 0
+        nb_t = nb_t_total
         out_of_10 = int(round((float(nb_rate) * 10))) if nb_rate is not None else 0
 
         if is_clinic:
@@ -774,7 +800,7 @@ def _build_client_view(
                 f"{out_of_10} de cada 10 respostas ({nb_m} de {nb_t}){comp_txt}."
             )
 
-        # Sentence (b): comparison gap + weakest surface
+        # Comparison sentence (ecommerce only — separate from Gemini / weakest surface)
         by_plat = ai_vis.get("by_platform") or {}
         weakest_plat = None
         weakest_rate = 2.0
@@ -788,13 +814,7 @@ def _build_client_view(
                 weakest_m = pm.get("non_brand_mentioned") or 0
                 weakest_t = pm.get("non_brand_total") or 0
 
-        if is_clinic:
-            if weakest_plat:
-                opening.append(
-                    f"O menor alcance aparece no {weakest_plat} ({weakest_m} de {weakest_t} respostas sem citar a clínica), "
-                    f"mostrando onde há mais espaço para conteúdo informativo validado."
-                )
-        else:
+        if not is_clinic:
             comp_bucket = (ai_vis.get("by_intent") or {}).get("comparacao") or {}
             cm = comp_bucket.get("mentioned") or 0
             ct = comp_bucket.get("total") or 0
@@ -803,32 +823,47 @@ def _build_client_view(
                     comp_phrase = "em 1 de cada 4 respostas (2 de 8)"
                 else:
                     comp_phrase = f"em {cm} de {ct} respostas"
-                weak_phrase = (
-                    f", e quase nunca no {weakest_plat} ({weakest_m} de {weakest_t})"
-                    if weakest_plat and weakest_rate <= 0.15
-                    else (f", com menor presença no {weakest_plat} ({weakest_m} de {weakest_t})" if weakest_plat else "")
-                )
-                opening.append(f"Em comparações entre lojas, aparece {comp_phrase}{weak_phrase}.")
-            elif weakest_plat:
+                opening.append(f"Em comparações entre lojas, {client_name} aparece {comp_phrase}.")
+
+        # Separate sentence for weakest surface (e.g. Gemini)
+        if weakest_plat and weakest_t > 0:
+            if is_clinic:
                 opening.append(
-                    f"A menor presença entre as ferramentas testadas está no {weakest_plat} ({weakest_m} de {weakest_t} respostas)."
+                    f"No {weakest_plat}, {client_name} apareceu em apenas {weakest_m} de {weakest_t} respostas sem citar o nome da clínica."
                 )
+            else:
+                opening.append(
+                    f"No {weakest_plat}, {client_name} aparece em apenas {weakest_m} de {weakest_t} respostas sem citar a marca."
+                )
+
+        # Brand recognition sentence (informational)
+        if brand_m is not None and brand_t:
+            opening.append(
+                f"Quando o cliente cita {client_name} pelo nome, as IAs a reconhecem em {brand_m} de {brand_t} respostas."
+            )
     else:
         opening.append("Ainda não há rodadas concluídas de consulta nas IAs para este cliente.")
 
-    # Sentence (c): GA4 AI traffic (session attribution, NOT causality)
+    # GA4 AI traffic sentence (session attribution, NOT causality; 28-day period clearly scoped to Google Analytics)
     period_start = _fmt_br_date((audit or {}).get("baseline_period_start"))
     period_end = _fmt_br_date((audit or {}).get("baseline_period_end"))
-    period_label = f"{period_start} a {period_end}" if period_start != "—" and period_end != "—" else "últimos 28 dias"
+    ga4_period_label = (
+        f"{period_start} a {period_end}" if period_start != "—" and period_end != "—" else "últimos 28 dias"
+    )
 
     if p2r.get("ai_traffic_available"):
         sess = p2r.get("ai_sessions") or 0
+        purch = p2r.get("ai_purchases")
         conv = p2r.get("ai_conversions") or 0
         rev = p2r.get("ai_revenue") or 0.0
+        if purch is not None:
+            outcome_txt = f"{_fmt_br_int(purch)} compras e {_fmt_br_currency_int(rev)}"
+        else:
+            outcome_txt = f"{_fmt_br_currency_int(rev)} ({_fmt_br_int(conv)} eventos de conversão)"
         opening.append(
-            f"Sessões vindas de IAs somaram {_fmt_br_int(sess)} visitas, {_fmt_br_int(conv)} conversões e "
-            f"{_fmt_br_currency_int(rev)} em 28 dias ({period_label}) — medição por atribuição de sessão no "
-            f"Google Analytics (mostra vendas ocorridas em visitas vindas de IA, não prova de receita causada pelas IAs)."
+            f"No Google Analytics ({ga4_period_label}, 28 dias), sessões vindas de ferramentas de IA somaram "
+            f"{_fmt_br_int(sess)} visitas, {outcome_txt} — medição por atribuição de sessão no Google Analytics "
+            f"(mostra vendas ocorridas em visitas vindas de IA, não prova de receita causada pelas IAs)."
         )
     else:
         opening.append(
@@ -856,7 +891,9 @@ def _build_client_view(
     missed_examples = _fetch_missed_ai_examples(sb, str(client["id"]), vertical, limit=2)
 
     return {
-        "period_label": period_label,
+        "ai_collection_date": collection_date,
+        "period_label": ga4_period_label,
+        "ga4_period_label": ga4_period_label,
         "tracking_status_label": tracking_status_label,
         "provisional_plain_notice": (
             "Diagnóstico inicial com leitura parcial: ainda faltam conectar algumas contas para completar a visão geral."
@@ -866,16 +903,18 @@ def _build_client_view(
         "opening_highlights": opening,
         "ai_funnel": {
             "window_days": p2r.get("window_days", 28),
-            "period_label": period_label,
+            "period_label": ga4_period_label,
+            "ai_collection_date": collection_date,
             "ai_presence_mentioned": ai_vis.get("non_brand_mentioned_count") if ai_vis.get("available") else None,
             "ai_presence_total": ai_vis.get("non_brand_valid_responses") if ai_vis.get("available") else None,
             "ai_traffic_available": bool(p2r.get("ai_traffic_available")),
             "ai_sessions": p2r.get("ai_sessions"),
+            "ai_purchases": p2r.get("ai_purchases"),
             "ai_conversions": p2r.get("ai_conversions"),
             "ai_revenue": p2r.get("ai_revenue"),
             "attribution_disclaimer": (
-                "Atribuição de sessão no Google Analytics (apenas visitas vindas de ferramentas de IA nos últimos 28 dias — "
-                "não representa receita causada diretamente pelas IAs)."
+                f"Dados do Google Analytics referentes ao período de {ga4_period_label} (28 dias), por atribuição de "
+                f"sessão apenas em visitas vindas de ferramentas de IA — não representa receita causada diretamente pelas IAs."
             ),
         },
         "missed_examples": missed_examples,
@@ -887,10 +926,17 @@ def _build_client_view(
             "norolabs_team_items": norolabs_items,
         },
         "next_steps": (
-            f"Novo diagnóstico completo em 30 dias, comparado diretamente a esta linha de base ({period_label}), "
+            f"Novo diagnóstico completo em 30 dias, comparado diretamente a esta linha de base "
+            f"(coleta das IAs em {collection_date or 'esta rodada'} e Google Analytics de {ga4_period_label}), "
             f"para medir a evolução da presença nas IAs, a saúde do catálogo e as visitas vindas de ferramentas de IA."
         ),
-        "methodology_plain": build_client_methodology_note(vertical),
+        "methodology_plain": build_client_methodology_note(
+            vertical,
+            collection_date=collection_date,
+            total_queries=valid_total_queries,
+            non_brand_queries=nb_t_total if ai_vis.get("available") else None,
+            active_surfaces=active_surfaces,
+        ),
     }
 
 

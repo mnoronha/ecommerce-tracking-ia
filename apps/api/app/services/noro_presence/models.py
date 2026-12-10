@@ -34,17 +34,38 @@ def build_methodology_note(vertical: str = "ecommerce") -> str:
     return GEO_METHODOLOGY_NOTE
 
 
-def build_client_methodology_note(vertical: str = "ecommerce") -> str:
+def build_client_methodology_note(
+    vertical: str = "ecommerce",
+    *,
+    collection_date: Optional[str] = None,
+    total_queries: Optional[int] = None,
+    non_brand_queries: Optional[int] = None,
+    active_surfaces: int = 4,
+) -> str:
     """Plain-language methodology note for the client-facing 2-page report (zero technical jargon)."""
+    intro_parts: list[str] = []
+    if collection_date:
+        intro_parts.append(f"Coleta nas IAs realizada em {collection_date}")
+    if total_queries and non_brand_queries is not None:
+        intro_parts.append(
+            f"com amostra de {total_queries} perguntas ({non_brand_queries} sem citar a marca) "
+            f"em {active_surfaces} ferramentas de inteligência artificial: ChatGPT, Gemini, Google AI Mode e Perplexity."
+        )
+    else:
+        intro_parts.append(
+            f"em {active_surfaces} ferramentas de inteligência artificial: ChatGPT, Gemini, Google AI Mode e Perplexity."
+        )
+    intro = ", ".join(intro_parts) if collection_date else f"Consultamos {intro_parts[0]}"
+
     if vertical == "clinica":
         return (
-            "Consultamos 4 ferramentas de inteligência artificial: ChatGPT, Gemini, Google AI Mode e Perplexity. "
+            f"{intro} "
             "No Gemini e no Google AI Mode a consulta foi feita com localização em São Paulo; no ChatGPT e no Perplexity, "
             "em nível Brasil, com 'Jardins, São Paulo' no texto das perguntas. "
             "O Claude não entrou nesta rodada por decisão de custo-benefício."
         )
     return (
-        "Consultamos 4 ferramentas de inteligência artificial: ChatGPT, Gemini, Google AI Mode e Perplexity. "
+        f"{intro} "
         "No Gemini e no Google AI Mode a consulta foi feita com localização em São Paulo; "
         "no ChatGPT e no Perplexity, em nível Brasil. "
         "O Claude não entrou nesta rodada por decisão de custo-benefício."

@@ -108,7 +108,7 @@ def test_presence_latest_and_report_for_ecommerce_and_clinica(monkeypatch):
                 "evidence_snapshot": (
                     {"reason": "GA4 desabilitado."}
                     if is_clinic
-                    else {"window_days": 28, "ai_sessions": 1641, "ai_conversions": 43, "ai_revenue": 9097.45}
+                    else {"window_days": 28, "ai_sessions": 1641, "ai_conversions": 43, "ai_purchases": 5, "ai_revenue": 9097.45}
                 ),
                 "fetched_at": "2026-12-10T17:43:00Z",
             },
@@ -220,7 +220,14 @@ def test_presence_latest_and_report_for_ecommerce_and_clinica(monkeypatch):
     assert lk_report["cfm_notice"] is None
     cv = lk_report["client_view"]
     assert cv["tracking_status_label"] == "Rastreamento funcionando"
-    assert len(cv["opening_highlights"]) == 3
+    assert cv["ai_collection_date"] == "10/12/2026"
+    assert cv["ai_funnel"]["ai_purchases"] == 5
+    assert len(cv["opening_highlights"]) == 5
+    assert any("No Gemini" in s and "1 de 8" in s for s in cv["opening_highlights"])
+    assert any("8 de 8 respostas" in s for s in cv["opening_highlights"])
+    assert any("5 compras" in s for s in cv["opening_highlights"])
+    assert "10/12/2026" in cv["methodology_plain"]
+    assert "40 perguntas (32 sem citar a marca)" in cv["methodology_plain"]
     assert len(cv["missed_examples"]) == 1
     assert cv["missed_examples"][0]["platform"] == "gemini"
     store_names = [s["name"] for s in cv["competitors_split"]["competitor_stores"]]

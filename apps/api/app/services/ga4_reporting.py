@@ -346,6 +346,7 @@ def fetch_ai_traffic(
             "metrics":    [
                 {"name": "sessions"}, {"name": "activeUsers"},
                 {"name": "conversions"}, {"name": "purchaseRevenue"},
+                {"name": "ecommercePurchases"},
             ],
             "dimensionFilter": {
                 "filter": {
@@ -365,7 +366,7 @@ def fetch_ai_traffic(
             return {"error": f"GA4 HTTP {r_ai.status_code}", "detail": r_ai.text[:200]}
 
         rows       = r_ai.json().get("rows", [])
-        total_sess = total_users = total_conv = 0
+        total_sess = total_users = total_conv = total_purch = 0
         total_rev  = 0.0
         by_source  = []
 
@@ -378,16 +379,19 @@ def fetch_ai_traffic(
             users  = int(vals[1]["value"])
             conv   = float(vals[2]["value"])
             rev    = float(vals[3]["value"])
+            purch  = int(float(vals[4]["value"])) if len(vals) > 4 else 0
             total_sess  += sess
             total_users += users
             total_conv  += conv
             total_rev   += rev
+            total_purch += purch
             by_source.append({
                 "source":      source,
                 "medium":      medium,
                 "sessions":    sess,
                 "users":       users,
                 "conversions": round(conv),
+                "purchases":   purch,
                 "revenue":     round(rev, 2),
             })
 
@@ -402,6 +406,7 @@ def fetch_ai_traffic(
                 "sessions":       total_sess,
                 "users":          total_users,
                 "conversions":    round(total_conv),
+                "purchases":      total_purch,
                 "revenue":        round(total_rev, 2),
                 "share_of_total": round(total_sess / site_sessions * 100, 2) if site_sessions > 0 else None,
             },

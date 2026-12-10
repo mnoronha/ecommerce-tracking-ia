@@ -43,17 +43,21 @@ interface PlainActionItem {
 }
 
 interface ClientViewPayload {
+  ai_collection_date?: string | null
   period_label: string
+  ga4_period_label?: string
   tracking_status_label: string
   provisional_plain_notice: string | null
   opening_highlights: string[]
   ai_funnel: {
     window_days: number
     period_label: string
+    ai_collection_date?: string | null
     ai_presence_mentioned: number | null
     ai_presence_total: number | null
     ai_traffic_available: boolean
     ai_sessions: number | null
+    ai_purchases?: number | null
     ai_conversions: number | null
     ai_revenue: number | null
     attribution_disclaimer: string
@@ -340,7 +344,8 @@ export default function AiPresenceReportDraftPage() {
                 </p>
                 <h1 className="text-2xl font-bold text-white mt-1">{clientName}</h1>
                 <p className="text-xs text-slate-400 mt-1">
-                  Período de referência: {cv.period_label} · Página 1 de 2 — O que encontramos
+                  {cv.ai_collection_date ? `Coleta nas IAs em ${cv.ai_collection_date} · ` : ''}
+                  Google Analytics: {cv.ga4_period_label || cv.period_label} (28 dias) · Página 1 de 2 — O que encontramos
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -368,11 +373,11 @@ export default function AiPresenceReportDraftPage() {
               </div>
             )}
 
-            {/* 3 Opening Sentences */}
+            {/* Opening Highlights */}
             <section className="space-y-3">
               <div className="flex items-center gap-2">
                 <Sparkles size={16} className="text-indigo-400" />
-                <h2 className="text-base font-semibold text-white">Resumo em 3 pontos</h2>
+                <h2 className="text-base font-semibold text-white">O que encontramos</h2>
               </div>
               <ul className="space-y-2.5">
                 {cv.opening_highlights.map((sentence, idx) => (
@@ -392,11 +397,13 @@ export default function AiPresenceReportDraftPage() {
             {/* Simple AI Funnel (AI only — no organic Search Console mixed in) */}
             <section className="space-y-2.5">
               <h2 className="text-sm font-semibold text-white">
-                Da presença nas IAs até visitas e vendas ({cv.ai_funnel.window_days} dias)
+                Da presença nas IAs até visitas e compras (Google Analytics: {cv.ai_funnel.period_label})
               </h2>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="bg-[#0f1117] border border-[#23293a] rounded-xl p-4">
-                  <p className="text-xs text-slate-400">Aparições nas IAs (sem citar a marca)</p>
+                  <p className="text-xs text-slate-400">
+                    Aparições nas IAs (sem citar a marca{cv.ai_funnel.ai_collection_date ? ` · ${cv.ai_funnel.ai_collection_date}` : ''})
+                  </p>
                   <p className="text-xl font-bold text-white mt-1">
                     {cv.ai_funnel.ai_presence_mentioned !== null && cv.ai_funnel.ai_presence_total
                       ? `${cv.ai_funnel.ai_presence_mentioned} de ${cv.ai_funnel.ai_presence_total} respostas`
@@ -404,13 +411,15 @@ export default function AiPresenceReportDraftPage() {
                   </p>
                 </div>
                 <div className="bg-[#0f1117] border border-[#23293a] rounded-xl p-4">
-                  <p className="text-xs text-slate-400">Visitas vindas de IAs</p>
+                  <p className="text-xs text-slate-400">Visitas vindas de IAs (28 dias)</p>
                   <p className="text-xl font-bold text-white mt-1">
                     {cv.ai_funnel.ai_traffic_available ? fmtInt(cv.ai_funnel.ai_sessions) : 'Sem dado'}
                   </p>
                   {cv.ai_funnel.ai_traffic_available && (
                     <p className="text-[11px] text-slate-400 mt-0.5">
-                      {fmtInt(cv.ai_funnel.ai_conversions)} conversões registradas
+                      {cv.ai_funnel.ai_purchases !== null && cv.ai_funnel.ai_purchases !== undefined
+                        ? `${fmtInt(cv.ai_funnel.ai_purchases)} compras registradas`
+                        : `${fmtInt(cv.ai_funnel.ai_conversions)} eventos de conversão`}
                     </p>
                   )}
                 </div>

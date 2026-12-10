@@ -1686,12 +1686,14 @@ def check_track_ai_sources(client: dict, today: date) -> CheckResult:
     summary = res.get("summary") or {}
     sessions = int(summary.get("sessions") or 0)
     conversions = int(summary.get("conversions") or 0)
+    purchases = int(summary.get("purchases")) if summary.get("purchases") is not None else None
     revenue = float(summary.get("revenue") or 0.0)
     evidence = {
         "ga4_property_id": prop,
         "window_days": 28,
         "ai_sessions": sessions,
         "ai_conversions": conversions,
+        "ai_purchases": purchases,
         "ai_revenue": round(revenue, 2),
         "sources_count": len(res.get("by_source") or []),
     }
