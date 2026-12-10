@@ -29,7 +29,9 @@ _SHOPIFY_API_VERSION = "2024-10"
 _OFFLINE_SOURCE_NAMES = frozenset({"pos", "iphone", "android", "shopify_draft_order"})
 _PAGE_SIZE           = 250
 _ORDER_FIELDS        = (
-    "id,name,order_number,email,phone,total_price,total_outstanding,currency,financial_status,fulfillment_status,"
+    "id,name,order_number,email,phone,total_price,subtotal_price,total_discounts,"
+    "total_shipping_price_set,total_tax,current_subtotal_price,current_total_price,"
+    "total_outstanding,currency,financial_status,fulfillment_status,"
     "created_at,updated_at,processed_at,cancelled_at,source_name,landing_site,referring_site,"
     "line_items,refunds,customer,shipping_address,billing_address,note_attributes,"
     "browser_ip,client_details,checkout_token,cart_token,test,order_status_url"
@@ -206,8 +208,12 @@ def sync_client(
     client: dict,
     since: Optional[datetime] = None,
     *,
+    until: Optional[datetime] = None,
     full_backfill: bool = False,
     reconcile_days: int = _RECONCILE_LOOKBACK_DAYS,
+    date_filter_field: str = "updated_at",
+    page_pause_seconds: float = 0.0,
+    update_last_sync_at: bool = True,
 ) -> dict:
     """
     Pull orders (all financial & lifecycle statuses) from Shopify Admin API and
@@ -270,14 +276,18 @@ def sync_client(
         f"https://{domain}/admin/api/{_SHOPIFY_API_VERSION}/orders.json"
     )
     # Fetch ALL statuses (paid, partially_refunded, refunded, voided, cancelled, pending)
-    # so cancellations and refunds are never missed by the hourly reconciliation pass.
+    # so cancellations and refunds are never missed by the reconciliation pass.
     params: Optional[dict] = {
         "status": "any",
         "limit":  _PAGE_SIZE,
         "fields": _ORDER_FIELDS,
     }
+    min_key = "created_at_min" if date_filter_field == "created_at" else "updated_at_min"
+    max_key = "created_at_max" if date_filter_field == "created_at" else "updated_at_max"
     if since_dt:
-        params["updated_at_min"] = since_dt.isoformat()
+        params[min_key] = since_dt.isoformat()
+    if until:
+        params[max_key] = until.isoformat()
 
     headers = {"X-Shopify-Access-Token": token}
 
@@ -349,13 +359,16 @@ def sync_client(
                     errors += 1
 
             next_url = _parse_next_link(resp.headers.get("Link", ""))
+            if next_url and page_pause_seconds > 0:
+                import time
+                time.sleep(page_pause_seconds)
 
         except Exception as exc:
             logger.error("shopify_sync: page fetch error for client %s: %s", client_uuid, exc)
             break
 
     # Persist last sync timestamp only on successful run
-    if imported > 0 or errors == 0:
+    if update_last_sync_at and (imported > 0 or errors == 0):
         try:
             get_supabase().table("clients").update({
                 "shopify_last_sync_at": datetime.now(timezone.utc).isoformat(),
@@ -377,38 +390,171 @@ def sync_client(
     }
 
 
-def run_hourly_for_all_clients() -> None:
-    """APScheduler entry point: sync all clients with shopify_sync_enabled = true."""
+def _client_needs_revenue_backfill(client_uuid: str, lookback_days: int = 60) -> bool:
+    """Return True if the client has orders in the last `lookback_days` missing `subtotal_price`."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=max(1, int(lookback_days)))).isoformat()
     try:
-        sb = get_supabase()
-        rows = (
-            sb.table("clients")
-            .select(
-                "id, shopify_domain, shopify_store_domain, shopify_access_token, "
-                "shopify_last_sync_at, shopify_sync_enabled, "
-                "meta_pixel_id, meta_access_token, "
-                "ga4_measurement_id, ga4_api_secret"
-            )
-            .eq("is_active", True)
-            .eq("shopify_sync_enabled", True)
+        res = (
+            get_supabase()
+            .table("orders")
+            .select("id")
+            .eq("client_id", client_uuid)
+            .gte("created_at", cutoff)
+            .is_("subtotal_price", "null")
+            .limit(1)
             .execute()
-        ).data or []
-
-        if not rows:
-            return
-
-        for row in rows:
-            try:
-                client = crypto.decrypt_client_secrets(row)
-                sync_client(client)
-                cancelled = _cancel_voided_in_meta(client)
-                if cancelled:
-                    logger.info(
-                        "shopify_sync: %d voided order(s) cancelled in Meta for client %s",
-                        cancelled, row.get("id"),
-                    )
-            except Exception as exc:
-                logger.error("shopify_sync: error for client %s: %s", row.get("id"), exc)
-
+        )
+        return bool(res and res.data)
     except Exception as exc:
-        logger.error("shopify_sync run_hourly: %s", exc)
+        logger.debug("shopify_sync: backfill probe warning for %s: %s", client_uuid, exc)
+        return False
+
+
+def backfill_client_batched(
+    client: dict,
+    *,
+    days: int = 60,
+    batch_days: int = 10,
+    page_pause_seconds: float = 0.25,
+) -> dict:
+    """
+    Backfill a client's Shopify orders over `[now - days, now]` in small `batch_days`
+    windows (`created_at_min`/`created_at_max`), populating the 6 migration-096
+    financial breakdown columns and healing missing orders without overloading the DB.
+    """
+    now_utc = datetime.now(timezone.utc)
+    start_utc = now_utc - timedelta(days=max(1, int(days)))
+    step = timedelta(days=max(1, int(batch_days)))
+
+    total_imported = 0
+    total_cancelled = 0
+    total_refunds = 0
+    total_errors = 0
+    batches_run = 0
+
+    cursor = start_utc
+    while cursor < now_utc:
+        window_end = min(cursor + step, now_utc)
+        res = sync_client(
+            client,
+            since=cursor,
+            until=window_end,
+            date_filter_field="created_at",
+            page_pause_seconds=page_pause_seconds,
+            update_last_sync_at=False,
+        )
+        total_imported += int(res.get("imported") or 0)
+        total_cancelled += int(res.get("cancelled_updated") or 0)
+        total_refunds += int(res.get("refunds_synced") or 0)
+        total_errors += int(res.get("errors") or 0)
+        batches_run += 1
+        cursor = window_end
+
+    if total_imported > 0 or total_errors == 0:
+        try:
+            get_supabase().table("clients").update({
+                "shopify_last_sync_at": datetime.now(timezone.utc).isoformat(),
+            }).eq("id", client["id"]).execute()
+        except Exception as exc:
+            logger.warning("shopify_sync: backfill last_sync_at update failed: %s", exc)
+
+    return {
+        "imported": total_imported,
+        "cancelled_updated": total_cancelled,
+        "refunds_synced": total_refunds,
+        "errors": total_errors,
+        "batches": batches_run,
+        "days": days,
+    }
+
+
+def _load_sync_enabled_clients() -> list[dict]:
+    sb = get_supabase()
+    return (
+        sb.table("clients")
+        .select(
+            "id, client_id, shopify_domain, shopify_store_domain, shopify_access_token, "
+            "shopify_last_sync_at, shopify_sync_enabled, "
+            "meta_pixel_id, meta_access_token, "
+            "ga4_measurement_id, ga4_api_secret"
+        )
+        .eq("is_active", True)
+        .eq("shopify_sync_enabled", True)
+        .execute()
+    ).data or []
+
+
+def run_hourly_for_all_clients() -> dict:
+    """APScheduler entry point: sync all clients with shopify_sync_enabled = true."""
+    rows = _load_sync_enabled_clients()
+    total_imported = 0
+    errors: list[str] = []
+
+    for row in rows:
+        slug = row.get("client_id") or row.get("id")
+        try:
+            client = crypto.decrypt_client_secrets(row)
+            res = sync_client(client)
+            total_imported += int(res.get("imported") or 0)
+            if res.get("errors"):
+                errors.append(f"{slug}: {res['errors']} order error(s)")
+            cancelled = _cancel_voided_in_meta(client)
+            if cancelled:
+                logger.info(
+                    "shopify_sync: %d voided order(s) cancelled in Meta for client %s",
+                    cancelled, row.get("id"),
+                )
+        except Exception as exc:
+            logger.error("shopify_sync: error for client %s: %s", slug, exc)
+            errors.append(f"{slug}: {type(exc).__name__}")
+
+    return {"clients": len(rows), "rows": total_imported, "errors": errors}
+
+
+def run_nightly_reconciliation_all_clients(
+    *,
+    reconcile_days: int = 30,
+    backfill_days: int = 60,
+    batch_days: int = 10,
+    page_pause_seconds: float = 0.25,
+) -> dict:
+    """
+    Overnight batched reconciliation (04:30 UTC / 01:30 BRT):
+      - If a client still has orders in the last 60d missing `subtotal_price`,
+        runs a batched 60-day chunked backfill (10-day windows) to populate
+        all 6 migration-096 financial breakdown columns and heal missing orders.
+      - Otherwise runs a 30-day rolling reconciliation (`updated_at_min`) so
+        late cancellations and refunds stay reconciled against Shopify Admin API.
+    """
+    rows = _load_sync_enabled_clients()
+    total_imported = 0
+    errors: list[str] = []
+    modes: dict[str, str] = {}
+
+    for row in rows:
+        slug = row.get("client_id") or row.get("id")
+        try:
+            client = crypto.decrypt_client_secrets(row)
+            if _client_needs_revenue_backfill(client["id"], lookback_days=backfill_days):
+                modes[str(slug)] = f"backfill_{backfill_days}d"
+                res = backfill_client_batched(
+                    client,
+                    days=backfill_days,
+                    batch_days=batch_days,
+                    page_pause_seconds=page_pause_seconds,
+                )
+            else:
+                modes[str(slug)] = f"reconcile_{reconcile_days}d"
+                res = sync_client(
+                    client,
+                    reconcile_days=reconcile_days,
+                    page_pause_seconds=page_pause_seconds,
+                )
+            total_imported += int(res.get("imported") or 0)
+            if res.get("errors"):
+                errors.append(f"{slug}: {res['errors']} order error(s)")
+        except Exception as exc:
+            logger.error("shopify_nightly_reconcile: error for client %s: %s", slug, exc)
+            errors.append(f"{slug}: {type(exc).__name__}")
+
+    return {"clients": len(rows), "rows": total_imported, "errors": errors, "modes": modes}

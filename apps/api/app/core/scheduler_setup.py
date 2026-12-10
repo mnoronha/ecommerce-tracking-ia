@@ -118,6 +118,39 @@ def _run_presence_audit_weekly() -> dict:
     return run_tracked_job("presence_audit_weekly", run_weekly_presence_audits)
 
 
+def _run_spend_sync_daily() -> dict:
+    from .job_run_tracker import run_tracked_job
+    return run_tracked_job("spend_sync_daily", spend_sync.run_daily_spend_sync)
+
+
+def _run_spend_gap_backfill_nightly() -> dict:
+    from .job_run_tracker import run_tracked_job
+    return run_tracked_job("spend_gap_backfill_nightly", spend_sync.run_overnight_spend_gap_backfill)
+
+
+def _run_shopify_api_sync() -> dict:
+    from .job_run_tracker import run_tracked_job
+    return run_tracked_job("shopify_api_sync", shopify_sync.run_hourly_for_all_clients)
+
+
+def _run_shopify_nightly_reconcile() -> dict:
+    from .job_run_tracker import run_tracked_job
+    return run_tracked_job("shopify_nightly_reconcile_30d", shopify_sync.run_nightly_reconciliation_all_clients)
+
+
+def _run_integrations_health_hourly() -> dict:
+    from .job_run_tracker import run_tracked_job
+    return run_tracked_job("integrations_health_hourly", integrations_health.run_hourly_for_all_clients)
+
+
+def _run_webhook_deliveries_retention_nightly() -> dict:
+    from .job_run_tracker import run_tracked_job
+    return run_tracked_job(
+        "webhook_deliveries_retention_nightly",
+        retention.run_nightly_webhook_deliveries_retention,
+    )
+
+
 def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundScheduler, dict]:
     """
     Build and configure the APScheduler instance with all Noro Platform jobs.
@@ -169,14 +202,58 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
     scheduler.add_job(meta_audiences.run_audience_sync_all_clients, "interval", hours=6, id="audience_sync")
     scheduler.add_job(meta_token_health.run_token_health_check, "interval", hours=6, id="meta_token_health")
     scheduler.add_job(anomalies.run_daily_anomaly_check, "cron", hour=11, minute=0, id="anomalies_daily")
-    scheduler.add_job(integrations_health.run_hourly_for_all_clients, "interval", hours=1, id="integrations_health_hourly")
+    scheduler.add_job(
+        _run_integrations_health_hourly,
+        "interval",
+        hours=1,
+        id="integrations_health_hourly",
+        max_instances=1,
+    )
     scheduler.add_job(meta_attribution_sync.run_daily_sync_all_clients, "cron", hour=9, minute=0, id="meta_attribution_sync_night")
     scheduler.add_job(meta_attribution_sync.run_daily_sync_all_clients, "cron", hour=14, minute=0, id="meta_attribution_sync")
     scheduler.add_job(ltv_predictor.run_daily_for_all_clients, "cron", hour=5, minute=0, id="ltv_stats_refresh")
     scheduler.add_job(creative_sync.run_daily_for_all_clients, "cron", hour=10, minute=0, id="creative_sync")
     scheduler.add_job(creative_intelligence.run_weekly_for_all_clients, "cron", day_of_week="tue", hour=11, minute=0, id="creative_intelligence")
     scheduler.add_job(alert_engine.run_alert_engine, "interval", minutes=30, id="alert_engine")
-    scheduler.add_job(spend_sync.run_daily_spend_sync, "cron", hour=6, minute=0, id="spend_sync_daily")
+    scheduler.add_job(
+        _run_spend_sync_daily,
+        "cron",
+        hour=6,
+        minute=0,
+        id="spend_sync_daily",
+        max_instances=1,
+        misfire_grace_time=3600,
+    )
+    # Overnight batched hygiene & backfill jobs — spaced away from Sunday 04:00 UTC
+    # (`tracking_events_retention_weekly`), Monday 03:00/04:15 UTC (AI Presence),
+    # and the 03:45–04:30 UTC (00:45–01:30 BRT) heavy window.
+    scheduler.add_job(
+        _run_webhook_deliveries_retention_nightly,
+        "cron",
+        hour=2,
+        minute=0,
+        id="webhook_deliveries_retention_nightly",
+        max_instances=1,
+        misfire_grace_time=3600,
+    )
+    scheduler.add_job(
+        _run_spend_gap_backfill_nightly,
+        "cron",
+        hour=3,
+        minute=30,
+        id="spend_gap_backfill_nightly",
+        max_instances=1,
+        misfire_grace_time=3600,
+    )
+    scheduler.add_job(
+        _run_shopify_nightly_reconcile,
+        "cron",
+        hour=4,
+        minute=40,
+        id="shopify_nightly_reconcile_30d",
+        max_instances=1,
+        misfire_grace_time=3600,
+    )
     scheduler.add_job(_run_search_console_daily_sync, "cron", hour=5, minute=30, id="search_console_daily_sync")
     scheduler.add_job(metrics_cache.run_daily_metrics_cache, "cron", hour=6, minute=30, id="metrics_cache_daily")
     scheduler.add_job(ai_analyst.run_daily_insights_all_clients, "cron", hour=7, minute=30, id="daily_ai_insights")
@@ -245,7 +322,13 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
 
     scheduler.add_job(_evaluate_system_alerts, "interval", minutes=30, id="core_alert_system_check")
     scheduler.add_job(run_balance_check_all_prepaid, "interval", hours=1, id="balance_check_prepaid")
-    scheduler.add_job(shopify_sync.run_hourly_for_all_clients, "interval", hours=1, id="shopify_api_sync")
+    scheduler.add_job(
+        _run_shopify_api_sync,
+        "interval",
+        hours=1,
+        id="shopify_api_sync",
+        max_instances=1,
+    )
     scheduler.add_job(_run_merchant_center_daily_sync, "cron", hour=5, minute=0, id="merchant_center_daily_sync")
     scheduler.add_job(content_approval.run_auto_approve_check, "interval", hours=2, id="content_auto_approve")
     scheduler.add_job(content_approval.send_deadline_reminders, "cron", hour=10, minute=0, id="content_deadline_reminders")
