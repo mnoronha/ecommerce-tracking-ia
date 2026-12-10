@@ -10,6 +10,13 @@ SCORING_VERSION = "1"
 CHECKS_VERSION = "1"
 METHODOLOGY_VERSION = "1"
 
+GEO_METHODOLOGY_NOTE = (
+    "Coleta de visibilidade em IA (Camada 1) realizada em 4 superfícies ativas: "
+    "ChatGPT (Standard), Gemini (Standard), Google AI Mode (Standard) e Perplexity (Live). "
+    "A superfície Claude permanece desativada por padrão por configuração (custo-benefício), "
+    "com código preservado para eventual reativação opt-in por cliente."
+)
+
 # Status -> numeric score weight (PRD v2, scoring_version 1)
 STATUS_SCORE: dict[str, float] = {
     "PASS": 1.0,

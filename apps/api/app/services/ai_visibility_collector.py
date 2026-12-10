@@ -26,6 +26,7 @@ from decimal import Decimal
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
+from ..config import settings
 from ..database import get_supabase
 from ..services import ai_visibility as svc
 from ..services.dataforseo_client import (
@@ -49,6 +50,97 @@ _PLATFORM_NORMALIZE = {
     "claude":     "claude",
     "copilot":    "copilot",
 }
+
+DEFAULT_LAYER1_SURFACES: tuple[str, ...] = ("chatgpt", "gemini", "ai_mode", "perplexity")
+
+# Per-surface default flags (Claude is OFF by default for all clients; code preserved for opt-in)
+SURFACE_DEFAULT_ENABLED: dict[str, bool] = {
+    "chatgpt": True,
+    "gemini": True,
+    "ai_mode": True,
+    "perplexity": True,
+    "claude": False,
+}
+
+LAYER1_METHODOLOGY_NOTE = (
+    "Coleta Camada 1 ativa em 4 superfícies: ChatGPT (Standard), Gemini (Standard), "
+    "Google AI Mode (Standard) e Perplexity (Live). A superfície Claude está desativada "
+    "por padrão por configuração (custo-benefício), com código preservado para reativação opt-in."
+)
+
+
+def _extract_client_surface_flags(config: Optional[dict]) -> dict[str, bool]:
+    """Read optional per-client surface boolean flags from config (`surface_flags`, `claude_enabled`, or JSON `notes`)."""
+    if not isinstance(config, dict):
+        return {}
+    flags: dict[str, bool] = {}
+
+    raw_notes = config.get("notes")
+    if isinstance(raw_notes, str) and raw_notes.strip().startswith("{"):
+        try:
+            parsed = json.loads(raw_notes)
+            if isinstance(parsed, dict) and isinstance(parsed.get("surface_flags"), dict):
+                for k, v in parsed["surface_flags"].items():
+                    if isinstance(v, bool):
+                        flags[_PLATFORM_NORMALIZE.get(str(k).lower(), str(k).lower())] = v
+        except Exception:
+            pass
+
+    if isinstance(config.get("surface_flags"), dict):
+        for k, v in config["surface_flags"].items():
+            if isinstance(v, bool):
+                flags[_PLATFORM_NORMALIZE.get(str(k).lower(), str(k).lower())] = v
+
+    if isinstance(config.get("claude_enabled"), bool):
+        flags["claude"] = config["claude_enabled"]
+
+    return flags
+
+
+def is_surface_enabled(surface: str, config: Optional[dict] = None) -> bool:
+    """
+    Determine whether an AI Visibility collection surface is enabled.
+
+    Precedence:
+      1. Explicit per-client flag (`surface_flags[surface]` / `claude_enabled`).
+      2. For `claude`: global setting `settings.DATAFORSEO_CLAUDE_ENABLED` (default False).
+      3. `SURFACE_DEFAULT_ENABLED` fallback (`claude`: False, others: True).
+    """
+    norm = _PLATFORM_NORMALIZE.get((surface or "").lower(), (surface or "").lower())
+    client_flags = _extract_client_surface_flags(config)
+    if norm in client_flags:
+        return client_flags[norm]
+    if norm == "claude":
+        return bool(getattr(settings, "DATAFORSEO_CLAUDE_ENABLED", False))
+    return SURFACE_DEFAULT_ENABLED.get(norm, True)
+
+
+def resolve_enabled_surfaces(
+    requested: Optional[list[str]],
+    config: Optional[dict] = None,
+    *,
+    supported: Optional[set[str]] = None,
+) -> tuple[list[str], list[str]]:
+    """
+    Normalize and filter requested surfaces against per-client/global flags.
+    Returns `(enabled_surfaces, disabled_by_flag)`.
+    """
+    raw = requested or (config or {}).get("llms_to_monitor") or list(DEFAULT_LAYER1_SURFACES)
+    enabled: list[str] = []
+    disabled: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        norm = _PLATFORM_NORMALIZE.get(str(item).lower(), str(item).lower())
+        if norm in seen:
+            continue
+        seen.add(norm)
+        if supported is not None and norm not in supported:
+            continue
+        if is_surface_enabled(norm, config):
+            enabled.append(norm)
+        else:
+            disabled.append(norm)
+    return enabled, disabled
 
 _CONTACT_EMAIL_RE = re.compile(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}")
 _CONTACT_PHONE_RE = re.compile(r"(?<!\w)(?:\+?55[ .-]?)?(?:\(\d{2}\)|\d{2})[ .-]?9?\d{4}[- .]\d{4}(?!\w)")
@@ -363,13 +455,20 @@ def collect_layer1_for_client(
             if alias:
                 brand_names.append(str(alias))
 
-    modes = [
-        _PLATFORM_NORMALIZE.get(m.lower(), m.lower())
-        for m in (platforms or config.get("llms_to_monitor") or ["chatgpt", "gemini", "ai_mode", "perplexity"])
-    ]
-    modes = [m for m in modes if m in LAYER1_STANDARD_ENDPOINTS or m in LAYER1_LIVE_ENDPOINTS]
+    supported_layer1 = set(LAYER1_STANDARD_ENDPOINTS) | set(LAYER1_LIVE_ENDPOINTS)
+    modes, disabled_modes = resolve_enabled_surfaces(
+        platforms,
+        config,
+        supported=supported_layer1,
+    )
+    if disabled_modes:
+        logger.info(
+            "dataforseo layer1: client=%s skipped disabled surface(s) by config flag: %s",
+            client_id,
+            ",".join(disabled_modes),
+        )
     if not modes:
-        return {"error": "no_supported_modes", "client_id": client_id}
+        return {"error": "no_supported_modes", "disabled_modes": disabled_modes, "client_id": client_id}
 
     location_code = int(config.get("location_code") or 2076)
     language_code = str(config.get("language_code") or "pt")
@@ -718,7 +817,18 @@ def collect_for_client(client_id: str, *, force: bool = False) -> dict:
     if not domain:
         return {"error": "no_domain", "client_id": client_id}
 
-    llms = config.get("llms_to_monitor") or ["chatgpt", "gemini", "perplexity"]
+    llms, disabled_llms = resolve_enabled_surfaces(
+        config.get("llms_to_monitor") or ["chatgpt", "gemini", "perplexity"],
+        config,
+    )
+    if disabled_llms:
+        logger.info(
+            "dataforseo layer2: client=%s skipped disabled surface(s) by config flag: %s",
+            client_id,
+            ",".join(disabled_llms),
+        )
+    if not llms:
+        return {"error": "no_supported_modes", "disabled_modes": disabled_llms, "client_id": client_id}
     location_code = config.get("location_code") or 2076
     language_code = config.get("language_code") or "pt"
     est_cost = DataForSEOClient.estimate_cost(len(prompts), len(llms))

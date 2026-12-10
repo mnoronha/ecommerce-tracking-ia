@@ -294,12 +294,14 @@ A visibilidade nas IAs é medida em três camadas, da presença ao resultado. As
 
 | Camada | Pergunta que responde | Fonte | Custo |
 | --- | --- | --- | --- |
-| 1. Presença nas respostas | A marca é citada ou usada como fonte? Quem aparece no lugar? | DataForSEO: LLM Scraper (ChatGPT e Gemini, resposta como o usuário vê), SERP API do AI Mode (Google), LLM Responses (Claude e Perplexity) | Por uso |
+| 1. Presença nas respostas | A marca é citada ou usada como fonte? Quem aparece no lugar? | DataForSEO: LLM Scraper (ChatGPT e Gemini — fila Standard), SERP API do AI Mode (Google — fila Standard) e LLM Responses (Perplexity — Live). *Superfície Claude desativada por padrão por configuração (flag `DATAFORSEO_CLAUDE_ENABLED=false` / `surface_flags.claude=false`), código preservado para opt-in.* | Por uso |
 | 1b. Presença no Google (dados oficiais) | Quantas vezes as páginas aparecem em AI Overviews e AI Mode, e quantos cliques geram? | Search Console: relatório de desempenho de IA generativa (impressões por página, país e dispositivo; cliques e CTR a partir de dez/2026; sem dados de consulta) | Gratuito |
 | 2. Demanda real | Em quais perguntas reais a marca ou os concorrentes aparecem? | DataForSEO LLM Mentions (base de perguntas reais feitas ao ChatGPT e ao AI Overviews) | Por uso |
 | 3. Resultado | A presença virou visita, conversão e receita? | GA4 (sessões por origem de IA) + conversões e receita (Shopify, Noro Track) | Gratuito |
 
 Em cada resposta da camada 1 são registrados: citação da marca, site como fonte (link), posição, concorrentes citados e precisão (preço e informações corretos). A camada 3 é o diferencial da NoroLabs: as ferramentas de mercado param na camada 1.
+
+> **Decisão metodológica (10/12/2026 — superfície Claude desativada por padrão):** a superfície Claude (DataForSEO `claude/llm_responses/live`, ~US$ 0,0186/chamada) foi desativada por configuração para todos os clientes (`DATAFORSEO_CLAUDE_ENABLED=false`, com suporte a opt-in por cliente em `surface_flags.claude=true`), **sem remover o código**. As coletas semanais (`ai_visibility_weekly_collect`) e mensais operam sobre as **4 superfícies ativas** (ChatGPT, Gemini, Google AI Mode e Perplexity), reduzindo a projeção mensal recomendada de US$ 3,34 para **US$ 2,41–2,43 por cliente/mês** (50 perguntas × 5 rodadas = 1.000 chamadas; economia de ~28%) ou **US$ 0,73/cliente/mês** no modo enxuto (25 perguntas × 3 rodadas = 300 chamadas; economia de ~41%). Toda nota metodológica de relatório deve declarar explicitamente as 4 superfícies ativas e a exclusão padrão do Claude.
 
 ```latex
 \text{appearance\_rate} = \frac{\text{aparições válidas}}{\text{execuções válidas}} \qquad \text{share\_of\_voice} = \frac{\text{aparições do cliente}}{\text{aparições do cliente} + \text{aparições dos concorrentes}}
