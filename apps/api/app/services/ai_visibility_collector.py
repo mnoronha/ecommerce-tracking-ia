@@ -102,13 +102,19 @@ def _extract_links_and_text(result_list: list) -> tuple[str, list[str]]:
     return clean_text, dedup_urls
 
 
+_URL_STRIP_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+
+
 def _detect_brand_mention(
     clean_text: str,
     cited_urls: list[str],
     brand_names: list[str],
     own_domain: str,
 ) -> tuple[bool, Optional[str]]:
-    """Detect whether the brand name/alias or own domain appears in the Layer 1 response."""
+    """
+    Detect whether the brand name/alias (using strict word boundaries outside URLs,
+    min length 3) or own domain appears in the Layer 1 response.
+    """
     clean_domain = (
         own_domain.lower().removeprefix("https://").removeprefix("http://").removeprefix("www.").rstrip("/")
     )
@@ -116,18 +122,20 @@ def _detect_brand_mention(
         (urlsplit(u).hostname or "").lower().removeprefix("www.") == clean_domain
         for u in cited_urls
     )
+    text_no_urls = _URL_STRIP_RE.sub(" ", clean_text or "")
     snippet: Optional[str] = None
     name_hit = False
     for name in brand_names:
         cleaned = (name or "").strip()
-        if len(cleaned) < 2:
+        if len(cleaned) < 3:
             continue
-        m = re.search(re.escape(cleaned), clean_text, re.IGNORECASE)
+        pattern = re.compile(rf"(?<!\w){re.escape(cleaned)}(?!\w)", re.IGNORECASE)
+        m = pattern.search(text_no_urls)
         if m:
             name_hit = True
             start = max(0, m.start() - 120)
-            end = min(len(clean_text), m.end() + 200)
-            snippet = clean_text[start:end].strip()
+            end = min(len(text_no_urls), m.end() + 200)
+            snippet = text_no_urls[start:end].strip()
             break
 
     if not snippet and domain_cited:

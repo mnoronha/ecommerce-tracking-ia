@@ -174,3 +174,25 @@ def test_layer1_collector_persists_batch_and_live_and_logs_exact_cost(monkeypatc
 def test_estimate_layer1_cost_helper():
     est = DataForSEOClient.estimate_layer1_cost(10, ["chatgpt", "gemini", "ai_mode", "perplexity"])
     assert 0.09 <= est <= 0.12
+
+
+def test_detect_brand_mention_uses_word_boundaries_and_ignores_urls():
+    # "Artwalk" ends in "lk" and URL has "lk" in srsltid — MUST NOT false-match LK Sneakers
+    mentioned, snippet = collector._detect_brand_mention(
+        "Lojas como Artwalk (https://www.artwalk.com.br/?srsltid=abc123lkiv) vendem sneakers.",
+        ["https://www.artwalk.com.br/?srsltid=abc123lkiv"],
+        ["LK Sneakers", "LK", "lksneakers"],
+        "lksneakers.com.br",
+    )
+    assert mentioned is False
+    assert snippet is None
+
+    # Exact brand name matches cleanly
+    mentioned2, snippet2 = collector._detect_brand_mention(
+        "A LK Sneakers é uma loja especializada em tênis originais.",
+        [],
+        ["LK Sneakers", "lksneakers"],
+        "lksneakers.com.br",
+    )
+    assert mentioned2 is True
+    assert "LK Sneakers" in (snippet2 or "")
