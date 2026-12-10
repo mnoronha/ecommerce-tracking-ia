@@ -45,18 +45,26 @@ def test_enforces_rls_zero_anon_and_cfm_portal_guard():
     assert "audit_type = 'connected'" in sql and "status = 'done'" in sql
 
 
-def test_retires_legacy_geo_views_and_tables():
+def test_archives_legacy_geo_tables_and_drops_only_two_views():
     sql = _sql()
+    rb_sql = ROLLBACK_PATH.read_text(encoding="utf-8")
+
     assert "DROP VIEW IF EXISTS public.geo_brand_overview, public.geo_top_sources;" in sql
+    assert "CREATE SCHEMA IF NOT EXISTS archive;" in sql
+    assert "REVOKE ALL ON SCHEMA archive FROM PUBLIC, anon, authenticated;" in sql
+    assert "REVOKE ALL ON ALL TABLES IN SCHEMA archive FROM PUBLIC, anon, authenticated;" in sql
+    assert "DROP TABLE" not in sql.upper()
+
     for geo_tbl in (
-        "public.geo_citation_sources",
-        "public.geo_responses",
-        "public.geo_scores",
-        "public.geo_runs",
-        "public.geo_queries",
-        "public.geo_brands",
+        "geo_citation_sources",
+        "geo_responses",
+        "geo_scores",
+        "geo_runs",
+        "geo_queries",
+        "geo_brands",
     ):
-        assert geo_tbl in sql
+        assert f"ALTER TABLE IF EXISTS public.{geo_tbl}" in sql and "SET SCHEMA archive;" in sql
+        assert f"ALTER TABLE IF EXISTS archive.{geo_tbl}" in rb_sql and "SET SCHEMA public;" in rb_sql
 
 
 def test_transactional_dry_run_ends_with_rollback_and_validates_isolation():

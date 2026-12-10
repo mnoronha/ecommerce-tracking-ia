@@ -219,16 +219,21 @@ CREATE POLICY presence_findings_tenant_select
     )
   );
 
--- 6. Retire legacy `geo_*` views and tables
+-- 6. Drop only the 2 legacy `geo_*` views and archive the 6 `geo_*` tables
+--    into private schema `archive` (zero grants for PUBLIC/anon/authenticated)
 DROP VIEW IF EXISTS public.geo_brand_overview, public.geo_top_sources;
 
-DROP TABLE IF EXISTS
-  public.geo_citation_sources,
-  public.geo_responses,
-  public.geo_scores,
-  public.geo_runs,
-  public.geo_queries,
-  public.geo_brands;
+CREATE SCHEMA IF NOT EXISTS archive;
+REVOKE ALL ON SCHEMA archive FROM PUBLIC, anon, authenticated;
+
+ALTER TABLE IF EXISTS public.geo_citation_sources SET SCHEMA archive;
+ALTER TABLE IF EXISTS public.geo_responses        SET SCHEMA archive;
+ALTER TABLE IF EXISTS public.geo_scores           SET SCHEMA archive;
+ALTER TABLE IF EXISTS public.geo_runs             SET SCHEMA archive;
+ALTER TABLE IF EXISTS public.geo_queries          SET SCHEMA archive;
+ALTER TABLE IF EXISTS public.geo_brands           SET SCHEMA archive;
+
+REVOKE ALL ON ALL TABLES IN SCHEMA archive FROM PUBLIC, anon, authenticated;
 
 -- ============================================================================
 -- VALIDATION BLOCKS — ANY FAILURE RAISES EXCEPTION & ABORTS THE TRANSACTION
@@ -279,7 +284,7 @@ BEGIN
     RAISE EXCEPTION 'VALIDATION_SETUP_ERROR: No agency owner found';
   END IF;
 
-  -- (a) Confirm legacy geo_* tables & views are retired (0 remaining)
+  -- (a) Confirm 0 legacy geo_* tables/views remain in public AND all 6 tables live in archive
   SELECT count(*) INTO v_cnt
   FROM pg_class c
   JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -290,7 +295,31 @@ BEGIN
       'geo_scores', 'geo_citation_sources', 'geo_brand_overview', 'geo_top_sources'
     );
   IF v_cnt <> 0 THEN
-    RAISE EXCEPTION 'FAIL(a): % legacy geo_* objects still exist', v_cnt;
+    RAISE EXCEPTION 'FAIL(a): % legacy geo_* objects still exist in public', v_cnt;
+  END IF;
+
+  SELECT count(*) INTO v_cnt
+  FROM pg_tables
+  WHERE schemaname = 'archive'
+    AND tablename IN (
+      'geo_brands', 'geo_queries', 'geo_runs', 'geo_responses',
+      'geo_scores', 'geo_citation_sources'
+    );
+  IF v_cnt <> 6 THEN
+    RAISE EXCEPTION 'FAIL(a): expected 6 geo_* tables in archive schema, found %', v_cnt;
+  END IF;
+
+  IF has_schema_privilege('anon', 'archive', 'USAGE')
+     OR has_schema_privilege('authenticated', 'archive', 'USAGE') THEN
+    RAISE EXCEPTION 'FAIL(a): anon or authenticated has USAGE on archive schema';
+  END IF;
+
+  SELECT count(*) INTO v_cnt
+  FROM information_schema.role_table_grants
+  WHERE table_schema = 'archive'
+    AND grantee IN ('anon', 'authenticated');
+  IF v_cnt <> 0 THEN
+    RAISE EXCEPTION 'FAIL(a): anon/authenticated holds % grants on archive tables', v_cnt;
   END IF;
 
   -- (b) Confirm 0 anon grants, 0 auth write grants, and security_invoker=true on v_presence_score
@@ -323,7 +352,7 @@ BEGIN
     RAISE EXCEPTION 'FAIL(b): v_presence_score missing security_invoker=true';
   END IF;
 
-  -- (c) ROLE anon: insufficient_privilege (42501) on all 4 new objects
+  -- (c) ROLE anon: insufficient_privilege (42501) on all 4 new objects + archive.geo_brands
   SET LOCAL ROLE anon;
   FOREACH v_obj IN ARRAY v_new_4
   LOOP
@@ -337,6 +366,15 @@ BEGIN
       RAISE EXCEPTION 'FAIL(c): anon was NOT denied 42501 on public.%', v_obj;
     END IF;
   END LOOP;
+  v_denied := false;
+  BEGIN
+    SELECT count(*) INTO v_cnt FROM archive.geo_brands;
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_denied := true;
+  END;
+  IF NOT v_denied THEN
+    RAISE EXCEPTION 'FAIL(c): anon was NOT denied 42501 on archive.geo_brands';
+  END IF;
   RESET ROLE;
 
   -- (d) Functional + RLS + CFM + unique fingerprint check inside auto-rolled-back SAVEPOINT
@@ -447,7 +485,7 @@ BEGIN
     NULL;
   END;
 
-  RAISE NOTICE 'ALL 095b VALIDATIONS PASSED (presence_* created, RLS/CFM/fingerprint verified, geo_* retired).';
+  RAISE NOTICE 'ALL 095b VALIDATIONS PASSED (presence_* created, RLS/CFM/fingerprint verified, 6 geo_* archived to archive schema & 2 views dropped).';
 END $$;
 
 -- ============================================================================

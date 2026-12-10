@@ -8,9 +8,9 @@
 --      indexes, and tenant RLS (zero `anon` grants; `authenticated` read-only
 --      `SELECT`; writes restricted to Core / `service_role`).
 --   2. Create `v_presence_score` with `security_invoker = true` (no SECURITY DEFINER).
---   3. Retire unused legacy `geo_*` views (`geo_brand_overview`, `geo_top_sources`)
---      and tables (`geo_citation_sources`, `geo_responses`, `geo_scores`,
---      `geo_runs`, `geo_queries`, `geo_brands`).
+--   3. Archive unused legacy `geo_*` tables into a private `archive` schema
+--      (zero grants for PUBLIC/anon/authenticated) via `ALTER TABLE ... SET SCHEMA archive`,
+--      and drop only the 2 legacy views (`geo_brand_overview`, `geo_top_sources`).
 --
 -- Estimated 12-month volume (10 clients, monthly + light weekly runs):
 --   - presence_audits:   ~600 rows/yr   (< 1 MB)  | Retention: permanent
@@ -228,13 +228,19 @@ CREATE POLICY presence_findings_tenant_select
     )
   );
 
--- 6. Retire unused legacy `geo_*` views and tables (leaf-to-root FK order)
+-- 6. Drop only the 2 legacy `geo_*` views and archive the 6 `geo_*` tables
+--    into private schema `archive` (zero grants for PUBLIC/anon/authenticated;
+--    backlog item to drop `archive.geo_*` after 30 days).
 DROP VIEW IF EXISTS public.geo_brand_overview, public.geo_top_sources;
 
-DROP TABLE IF EXISTS
-  public.geo_citation_sources,
-  public.geo_responses,
-  public.geo_scores,
-  public.geo_runs,
-  public.geo_queries,
-  public.geo_brands;
+CREATE SCHEMA IF NOT EXISTS archive;
+REVOKE ALL ON SCHEMA archive FROM PUBLIC, anon, authenticated;
+
+ALTER TABLE IF EXISTS public.geo_citation_sources SET SCHEMA archive;
+ALTER TABLE IF EXISTS public.geo_responses        SET SCHEMA archive;
+ALTER TABLE IF EXISTS public.geo_scores           SET SCHEMA archive;
+ALTER TABLE IF EXISTS public.geo_runs             SET SCHEMA archive;
+ALTER TABLE IF EXISTS public.geo_queries          SET SCHEMA archive;
+ALTER TABLE IF EXISTS public.geo_brands           SET SCHEMA archive;
+
+REVOKE ALL ON ALL TABLES IN SCHEMA archive FROM PUBLIC, anon, authenticated;

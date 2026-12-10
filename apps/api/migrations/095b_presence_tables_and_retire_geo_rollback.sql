@@ -1,10 +1,8 @@
 -- ============================================================================
--- Rollback Script for Migration 095b — AI Presence Tables
+-- Rollback Script for Migration 095b — AI Presence Tables & Archive Restore
 -- ============================================================================
--- Drops the newly created `v_presence_score` view and `presence_*` tables.
--- NOTE: Legacy `geo_*` tables dropped in 095b only held the 2026-06-19 LK seed
--- (1 brand, 50 queries, 0 runs/responses/scores) and are not recreated here;
--- restore from Supabase backup if legacy `geo_*` data is ever required.
+-- 1. Drops the newly created `v_presence_score` view and `presence_*` tables.
+-- 2. Moves the 6 archived `geo_*` tables back from `archive` to `public`.
 -- ============================================================================
 
 BEGIN;
@@ -15,5 +13,12 @@ DROP TABLE IF EXISTS
   public.presence_findings,
   public.presence_checks,
   public.presence_audits;
+
+ALTER TABLE IF EXISTS archive.geo_brands           SET SCHEMA public;
+ALTER TABLE IF EXISTS archive.geo_queries          SET SCHEMA public;
+ALTER TABLE IF EXISTS archive.geo_runs             SET SCHEMA public;
+ALTER TABLE IF EXISTS archive.geo_scores           SET SCHEMA public;
+ALTER TABLE IF EXISTS archive.geo_responses        SET SCHEMA public;
+ALTER TABLE IF EXISTS archive.geo_citation_sources SET SCHEMA public;
 
 COMMIT;
