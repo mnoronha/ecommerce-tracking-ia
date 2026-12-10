@@ -32,6 +32,7 @@ from ..services.noro_presence.export import (
     render_csv_bytes,
     render_xlsx_bytes,
 )
+from ..services.noro_presence.source_map import build_missed_source_map
 from ..services.noro_presence.models import (
     CHECK_CATALOG,
     build_client_methodology_note,
@@ -305,6 +306,7 @@ def _load_latest_payload(client: dict, *, include_resolved: bool = False) -> dic
                 "allow_promotional_comparison": vertical != "clinica",
                 "methodology_note": build_methodology_note(vertical),
             },
+            "source_map": build_missed_source_map(sb, client_id, client_domain=domain, vertical=vertical),
             "feed_by_channel": None,
             "presence_to_revenue": None,
             "history": [],
@@ -413,6 +415,7 @@ def _load_latest_payload(client: dict, *, include_resolved: bool = False) -> dic
             "cfm_count": cfm_count,
         },
         "ai_visibility": _build_ai_visibility(checks_by_id, effective_vertical),
+        "source_map": build_missed_source_map(sb, client_id, client_domain=domain, vertical=effective_vertical),
         "feed_by_channel": _build_feed_by_channel(checks_by_id, effective_vertical),
         "presence_to_revenue": _build_presence_to_revenue(checks_by_id),
         "history": history,
@@ -1000,6 +1003,7 @@ def get_presence_report_draft(pixel_id: str):
         "audit": audit,
         "areas": payload["areas"],
         "ai_visibility": payload["ai_visibility"],
+        "source_map": payload["source_map"],
         "feed_by_channel": payload["feed_by_channel"],
         "presence_to_revenue": payload["presence_to_revenue"],
         "quick_wins": quick_wins,

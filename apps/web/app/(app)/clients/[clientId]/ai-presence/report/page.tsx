@@ -130,6 +130,36 @@ interface ReportPayload {
     cfm_regulated: boolean
     allow_promotional_comparison: boolean
   }
+  source_map?: {
+    available: boolean
+    collection_date: string | null
+    summary: {
+      missed_non_brand_total: number
+      refused_count: number
+      missed_with_sources: number
+      missed_without_sources: number
+      unique_domains: number
+      total_url_citations: number
+    }
+    by_category: Array<{
+      key: string
+      label: string
+      unique_domains: number
+      responses_cited: number
+      url_citations: number
+    }>
+    domains: Array<{
+      domain: string
+      display_name: string
+      category: string
+      category_label: string
+      responses_cited: number
+      url_citations: number
+      platform_labels: string[]
+      question_type_labels: string[]
+      sample_urls: string[]
+    }>
+  } | null
   feed_by_channel: {
     available: boolean
     reason?: string
@@ -792,6 +822,64 @@ export default function AiPresenceReportDraftPage() {
               </div>
             )}
           </section>
+
+          {/* Source Map in Technical Annex */}
+          {report.source_map && report.source_map.available && (
+            <section className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-white">
+                  3b. Mapa de Fontes Citadas (Perguntas Sem Marca em que o Cliente Não Apareceu)
+                </h2>
+                <span className="text-[11px] text-slate-400">
+                  {report.source_map.summary.unique_domains} domínios · {report.source_map.summary.total_url_citations}{' '}
+                  URLs em {report.source_map.summary.missed_with_sources}/{report.source_map.summary.missed_non_brand_total}{' '}
+                  respostas
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+                {report.source_map.by_category.map((cat) => (
+                  <div key={cat.key} className="bg-[#0f1117] border border-[#23293a] rounded-lg p-2.5">
+                    <p className="text-slate-400 text-[11px]">{cat.label}</p>
+                    <p className="text-sm font-bold text-white mt-0.5">{cat.unique_domains} domínios</p>
+                    <p className="text-[11px] text-slate-500">{cat.responses_cited} citações</p>
+                  </div>
+                ))}
+              </div>
+
+              {report.source_map.domains.length > 0 && (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-[#2a2f3e] text-slate-400">
+                        <th className="py-1.5 pr-3 font-medium">Domínio</th>
+                        <th className="py-1.5 px-3 font-medium">Categoria</th>
+                        <th className="py-1.5 px-3 font-medium text-right">Respostas (URLs)</th>
+                        <th className="py-1.5 px-3 font-medium">IAs</th>
+                        <th className="py-1.5 pl-3 font-medium">Tipo de pergunta</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#1e2433]">
+                      {report.source_map.domains.slice(0, 20).map((d) => (
+                        <tr key={d.domain} className="text-slate-300">
+                          <td className="py-1.5 pr-3">
+                            <span className="text-white font-medium">{d.display_name}</span>{' '}
+                            <span className="text-[11px] text-slate-500 font-mono">({d.domain})</span>
+                          </td>
+                          <td className="py-1.5 px-3">{d.category_label}</td>
+                          <td className="py-1.5 px-3 text-right font-mono">
+                            {d.responses_cited}x ({d.url_citations})
+                          </td>
+                          <td className="py-1.5 px-3">{d.platform_labels.join(', ')}</td>
+                          <td className="py-1.5 pl-3">{d.question_type_labels.join(', ')}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          )}
 
           {/* Feed by channel */}
           {!isClinic && report.feed_by_channel && (

@@ -11,6 +11,7 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
+  ExternalLink,
   FileSpreadsheet,
   FileText,
   Filter,
@@ -188,6 +189,62 @@ interface HistoryRow {
   finished_at: string | null
 }
 
+interface SourceMapCategorySummary {
+  key: string
+  label: string
+  unique_domains: number
+  responses_cited: number
+  url_citations: number
+}
+
+interface SourceMapDomainEntry {
+  domain: string
+  display_name: string
+  category: string
+  category_label: string
+  responses_cited: number
+  url_citations: number
+  platforms: string[]
+  platform_labels: string[]
+  question_types: string[]
+  question_type_labels: string[]
+  sample_urls: string[]
+  prompts: string[]
+}
+
+interface SourceMapQuestionEntry {
+  prompt: string
+  question_type: string
+  question_type_label: string
+  platform: string
+  platform_label: string
+  has_sources: boolean
+  cited_domains_count: number
+  cited_domains: Array<{
+    domain: string
+    display_name: string
+    category: string
+    category_label: string
+    urls: string[]
+  }>
+}
+
+interface SourceMapBlock {
+  available: boolean
+  collection_date: string | null
+  summary: {
+    missed_non_brand_total: number
+    refused_count: number
+    missed_with_sources: number
+    missed_without_sources: number
+    unique_domains: number
+    total_url_citations: number
+  }
+  by_category: SourceMapCategorySummary[]
+  domains: SourceMapDomainEntry[]
+  by_question: SourceMapQuestionEntry[]
+}
+
 interface PresenceLatestPayload {
   client: {
     id: string
@@ -224,6 +281,7 @@ interface PresenceLatestPayload {
     cfm_count: number
   }
   ai_visibility: AiVisibilityBlock
+  source_map?: SourceMapBlock | null
   feed_by_channel: FeedByChannelBlock | null
   presence_to_revenue: PresenceToRevenueBlock | null
   history: HistoryRow[]
@@ -378,6 +436,8 @@ export default function AiPresencePage() {
   const [severityFilter, setSeverityFilter] = useState<string>('ALL')
   const [ownerFilter, setOwnerFilter] = useState<string>('ALL')
   const [expandedFinding, setExpandedFinding] = useState<string | null>(null)
+  const [sourceCatFilter, setSourceCatFilter] = useState<string>('ALL')
+  const [showSourceQuestions, setShowSourceQuestions] = useState(false)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -510,8 +570,11 @@ export default function AiPresencePage() {
     )
   }
 
-  const { client, audit, areas, ai_visibility: aiVis, feed_by_channel: feed, presence_to_revenue: p2r } = data
+  const { client, audit, areas, ai_visibility: aiVis, source_map: sourceMap, feed_by_channel: feed, presence_to_revenue: p2r } = data
   const isClinic = client.vertical === 'clinica'
+  const filteredSourceDomains = (sourceMap?.domains ?? []).filter(
+    (d) => sourceCatFilter === 'ALL' || d.category === sourceCatFilter,
+  )
 
   return (
     <div className="max-w-7xl mx-auto px-6 py-6 space-y-6">
@@ -1130,6 +1193,177 @@ export default function AiPresencePage() {
               </>
             )}
           </section>
+
+          {/* Block 3b: Source Map (Cited Domains Where Brand Was Missed) */}
+          {sourceMap && sourceMap.available && (
+            <section className="bg-[#151b27] border border-[#2a2f3e] rounded-xl p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Globe size={16} className="text-indigo-400" />
+                  <h2 className="text-sm font-semibold text-white">
+                    Mapa de Fontes Citadas (Onde a Marca Não Apareceu)
+                  </h2>
+                </div>
+                <span className="text-[11px] text-slate-400">
+                  {sourceMap.summary.unique_domains} domínios · {sourceMap.summary.total_url_citations} URLs em{' '}
+                  {sourceMap.summary.missed_with_sources} de {sourceMap.summary.missed_non_brand_total} respostas sem marca
+                  {sourceMap.collection_date ? ` · Coleta ${fmtShortDate(sourceMap.collection_date)}` : ''}
+                </span>
+              </div>
+
+              {sourceMap.summary.missed_without_sources > 0 && (
+                <p className="text-xs text-slate-400">
+                  Nota: {sourceMap.summary.missed_without_sources} resposta(s) sem marca (ex.: Gemini) não retornaram URLs citadas na coleta.
+                  {sourceMap.summary.refused_count > 0
+                    ? ` ${sourceMap.summary.refused_count} recusa(s) de segurança foram excluídas.`
+                    : ''}
+                </p>
+              )}
+
+              {/* 5-Category Summary & Filter Pills */}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSourceCatFilter('ALL')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                    sourceCatFilter === 'ALL'
+                      ? 'bg-indigo-600/25 border-indigo-500/60 text-indigo-200'
+                      : 'bg-[#0f1117] border-[#23293a] text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Todos ({sourceMap.summary.unique_domains})
+                </button>
+                {sourceMap.by_category.map((cat) => (
+                  <button
+                    key={cat.key}
+                    type="button"
+                    onClick={() => setSourceCatFilter(cat.key)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                      sourceCatFilter === cat.key
+                        ? 'bg-indigo-600/25 border-indigo-500/60 text-indigo-200'
+                        : 'bg-[#0f1117] border-[#23293a] text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {cat.label} ({cat.unique_domains})
+                  </button>
+                ))}
+              </div>
+
+              {/* Domain Ranking Table */}
+              {filteredSourceDomains.length === 0 ? (
+                <p className="text-xs text-slate-500 py-2">
+                  Nenhum domínio citado nesta categoria nas respostas sem marca.
+                </p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-[#2a2f3e] text-slate-400">
+                        <th className="py-2 pr-3 font-medium">Domínio</th>
+                        <th className="py-2 px-3 font-medium">Categoria</th>
+                        <th className="py-2 px-3 font-medium text-right">Respostas / URLs</th>
+                        <th className="py-2 px-3 font-medium">IAs</th>
+                        <th className="py-2 px-3 font-medium">Tipos de pergunta</th>
+                        <th className="py-2 pl-3 font-medium">Exemplos de URL</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#1e2433]">
+                      {filteredSourceDomains.slice(0, 25).map((d) => (
+                        <tr key={d.domain} className="text-slate-200 align-top">
+                          <td className="py-2.5 pr-3">
+                            <p className="font-medium text-white">{d.display_name}</p>
+                            <p className="text-[11px] text-slate-500 font-mono">{d.domain}</p>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <span className="inline-block px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-[11px] text-slate-300">
+                              {d.category_label}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono text-slate-200">
+                            {d.responses_cited}x <span className="text-slate-500">({d.url_citations})</span>
+                          </td>
+                          <td className="py-2.5 px-3 text-slate-300">
+                            {d.platform_labels.join(', ')}
+                          </td>
+                          <td className="py-2.5 px-3 text-slate-300">
+                            {d.question_type_labels.join(', ')}
+                          </td>
+                          <td className="py-2.5 pl-3 space-y-1 max-w-xs">
+                            {d.sample_urls.slice(0, 2).map((u) => (
+                              <a
+                                key={u}
+                                href={u}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="flex items-center gap-1 text-[11px] text-indigo-300 hover:text-indigo-200 truncate"
+                                title={u}
+                              >
+                                <ExternalLink size={11} className="shrink-0" />
+                                <span className="truncate">{u.replace(/^https?:\/\/(www\.)?/, '')}</span>
+                              </a>
+                            ))}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {/* Collapsible Per-Question Breakdown */}
+              <div className="pt-1 border-t border-[#23293a]">
+                <button
+                  type="button"
+                  onClick={() => setShowSourceQuestions((v) => !v)}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-300 hover:text-indigo-200"
+                >
+                  {showSourceQuestions ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                  {showSourceQuestions
+                    ? 'Ocultar detalhamento por pergunta'
+                    : `Ver detalhamento por pergunta (${sourceMap.by_question.length} respostas sem marca)`}
+                </button>
+                {showSourceQuestions && (
+                  <div className="mt-3 space-y-2">
+                    {sourceMap.by_question.map((q, idx) => (
+                      <div
+                        key={`${q.platform}-${idx}`}
+                        className="bg-[#0f1117] border border-[#23293a] rounded-lg p-3 space-y-1.5 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-medium text-slate-200">&ldquo;{q.prompt}&rdquo;</span>
+                          <div className="flex items-center gap-1.5 text-[11px]">
+                            <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300">
+                              {q.platform_label}
+                            </span>
+                            <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300">
+                              {q.question_type_label}
+                            </span>
+                          </div>
+                        </div>
+                        {!q.has_sources ? (
+                          <p className="text-[11px] text-slate-500">
+                            Sem URLs citadas pela IA nesta resposta.
+                          </p>
+                        ) : (
+                          <div className="flex flex-wrap gap-1.5">
+                            {q.cited_domains.map((cd) => (
+                              <span
+                                key={cd.domain}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#181f2e] border border-[#2a3347] text-[11px] text-slate-300"
+                              >
+                                <span className="font-medium text-white">{cd.display_name}</span>
+                                <span className="text-slate-500">· {cd.category_label}</span>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
 
           {/* Block 4: Feed by Channel (E-commerce only) */}
           {!isClinic && feed && (
