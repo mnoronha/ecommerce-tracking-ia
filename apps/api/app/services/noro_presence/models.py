@@ -14,10 +14,62 @@ GEO_METHODOLOGY_NOTE = (
     "Coleta de visibilidade em IA (Camada 1) realizada em 4 superfícies ativas: "
     "ChatGPT (Standard), Gemini (Standard), Google AI Mode (Standard) e Perplexity (Live). "
     "Localização efetiva por superfície: Gemini e Google AI Mode em São Paulo cidade (location_code 1001773); "
-    "ChatGPT e Perplexity em nível Brasil (location_code 2076), com 'Jardins, São Paulo' no texto das perguntas locais. "
+    "ChatGPT e Perplexity em nível Brasil (location_code 2076). "
     "A superfície Claude permanece desativada por padrão por configuração (custo-benefício), "
     "com código preservado para eventual reativação opt-in por cliente."
 )
+
+
+def build_methodology_note(vertical: str = "ecommerce") -> str:
+    """Technical methodology note tailored by vertical (never leaks clinic location into e-commerce)."""
+    if vertical == "clinica":
+        return (
+            "Coleta de visibilidade em IA (Camada 1) realizada em 4 superfícies ativas: "
+            "ChatGPT (Standard), Gemini (Standard), Google AI Mode (Standard) e Perplexity (Live). "
+            "Localização efetiva por superfície: Gemini e Google AI Mode em São Paulo cidade (location_code 1001773); "
+            "ChatGPT e Perplexity em nível Brasil (location_code 2076), com 'Jardins, São Paulo' no texto das perguntas locais. "
+            "A superfície Claude permanece desativada por padrão por configuração (custo-benefício), "
+            "com código preservado para eventual reativação opt-in por cliente."
+        )
+    return GEO_METHODOLOGY_NOTE
+
+
+def build_client_methodology_note(
+    vertical: str = "ecommerce",
+    *,
+    collection_date: Optional[str] = None,
+    total_queries: Optional[int] = None,
+    non_brand_queries: Optional[int] = None,
+    active_surfaces: int = 4,
+) -> str:
+    """Plain-language methodology note for the client-facing 2-page report (zero technical jargon)."""
+    intro_parts: list[str] = []
+    if collection_date:
+        intro_parts.append(f"Coleta nas IAs realizada em {collection_date}")
+    if total_queries and non_brand_queries is not None:
+        intro_parts.append(
+            f"com amostra de {total_queries} perguntas ({non_brand_queries} sem citar a marca) "
+            f"em {active_surfaces} ferramentas de inteligência artificial: ChatGPT, Gemini, Google AI Mode e Perplexity."
+        )
+    else:
+        intro_parts.append(
+            f"em {active_surfaces} ferramentas de inteligência artificial: ChatGPT, Gemini, Google AI Mode e Perplexity."
+        )
+    intro = ", ".join(intro_parts) if collection_date else f"Consultamos {intro_parts[0]}"
+
+    if vertical == "clinica":
+        return (
+            f"{intro} "
+            "No Gemini e no Google AI Mode a consulta foi feita com localização em São Paulo; no ChatGPT e no Perplexity, "
+            "em nível Brasil, com 'Jardins, São Paulo' no texto das perguntas. "
+            "O Claude não entrou nesta rodada por decisão de custo-benefício."
+        )
+    return (
+        f"{intro} "
+        "No Gemini e no Google AI Mode a consulta foi feita com localização em São Paulo; "
+        "no ChatGPT e no Perplexity, em nível Brasil. "
+        "O Claude não entrou nesta rodada por decisão de custo-benefício."
+    )
 
 # Status -> numeric score weight (PRD v2, scoring_version 1)
 STATUS_SCORE: dict[str, float] = {

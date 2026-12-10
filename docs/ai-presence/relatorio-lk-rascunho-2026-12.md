@@ -1,6 +1,7 @@
-# Relatório Executivo AI Presence — LK Sneakers
+# Anexo Técnico AI Presence — LK Sneakers
 
-> **[RASCUNHO PARA REVISÃO INTERNA — NÃO ENVIADO AO CLIENTE]**
+> **[ANEXO TÉCNICO · RASCUNHO INTERNO — NÃO ENVIADO AO CLIENTE]**
+> - **Versão para o cliente (2 páginas, linguagem simples):** [`docs/ai-presence/relatorio-lk-cliente-rascunho-2026-12.md`](relatorio-lk-cliente-rascunho-2026-12.md)
 > - **Status:** `DRAFT_FOR_REVIEW` (`approved_for_delivery = false`) — aguarda revisão e aprovação do Maicon antes de qualquer compartilhamento externo.
 > - **Cliente:** LK Sneakers (`lksneakers.com.br`) · Vertical: E-commerce (Shopify + Simprosys)
 > - **Linha de base:** 12/11/2026 a 09/12/2026 · **Audit ID:** `1100e549-6af5-4ce2-987a-716de5f06365` (executado em 10/12/2026)
@@ -15,7 +16,7 @@
 | **Cobertura ponderada** | **88%** | Confiança **HIGH** (apenas `rep.reviews` sem integração autorizada) |
 | **Findings abertos** | **9** | **4 HIGH · 4 MEDIUM · 1 LOW · 0 CRITICAL** |
 | **Presença em IAs (sem marca)** | **59,4%** (19/32) | Faixa **WARN** (`PASS ≥ 70%`, `WARN 30–70%`, `FAIL < 30%`) · SoV **12,4%** |
-| **Tráfego de IAs no GA4 (12/11–09/12/2026, 28d)** | **1.641 sessões · 43 conv. · R\$ 9.097,45** | Exclusivamente sessões com `sessionSource` de IA (4 origens) por **atribuição de sessão no GA4** — não representa receita causada pelas IAs |
+| **Tráfego de IAs no GA4 (12/11–09/12/2026, 28d)** | **1.641 sessões · 5 compras · R\$ 9.097,45** | Exclusivamente sessões com `sessionSource` de IA por **atribuição de sessão no GA4** (`43` key events: `5 purchase`, `36 begin_checkout`, `2 carrinho`) — não representa receita causada pelas IAs |
 
 ### Notas por Área
 
@@ -25,22 +26,21 @@
 | **Google Commerce** | **18,8 / 100** | Crítico | Online tem `99,74%` aprovado, mas `35,3%` sem GTIN e `0%` com `custom_label_0..2`; canal Local 100% travado por `store_code` |
 | **SEO Técnico & GEO** | **50,0 / 100** | Atenção | `robots.txt` libera 6/6 bots (`PASS`), porém `schema.product` falhou em `0/3` PDPs e LCP mobile está em `3,2 s` |
 | **Local & Reputação** | **Dados insuficientes** | `UNKNOWN` | Sem integração autorizada de avaliações (`rep.reviews`) |
-| **Mensuração & Receita** | **100,0 / 100** | Bom (`PASS`) | GA4 rastreando tráfego/receita de IAs e Search Console conectado (`11.566` impr. / `272` cliques em 08/12) |
+| **Rastreamento** | **Rastreamento funcionando** | `PASS` | GA4 rastreando tráfego/receita de IAs e Search Console conectado |
 
 ---
 
-## 2. Presença → Receita (Período de 28 dias: 12/11/2026 a 09/12/2026)
+## 2. Presença nas IAs → Tráfego e Receita (Período de 28 dias: 12/11/2026 a 09/12/2026)
 
-> **Esclarecimento sobre os números de GA4:** os números abaixo (**1.641 sessões**, **43 conversões** e **R\$ 9.097,45**) correspondem **exclusivamente ao tráfego vindo de ferramentas de IA** no período de **12/11/2026 a 09/12/2026 (28 dias)**, filtrado na GA4 Data API por `sessionSource` nos domínios de IA monitorados (`chatgpt.com`, `chat.openai.com`, `perplexity.ai`, `gemini.google.com`, `claude.ai`, `copilot.microsoft.com`, `bard.google.com`, `you.com`, `phind.com`; 4 origens com sessões registradas na propriedade `348553567`). Trata-se estritamente de **atribuição de sessão no GA4** (sessões iniciadas com referrer de IA), **não de receita causada pelas IAs** — associação observada, sem atribuição causal automática.
+> **Esclarecimento sobre os números de GA4:** os números abaixo (**1.641 sessões**, **5 compras** e **R\$ 9.097,45**; `43` eventos de conversão no total: `5 purchase`, `36 begin_checkout` e `2 ads_conversion_Carrinho_de_compras_1`) correspondem **exclusivamente ao tráfego vindo de ferramentas de IA** no período de **12/11/2026 a 09/12/2026 (28 dias)**, filtrado na GA4 Data API por `sessionSource` nos domínios de IA monitorados (`chatgpt.com`, `chat.openai.com`, `perplexity.ai`, `gemini.google.com`, `claude.ai`, `copilot.microsoft.com`, `bard.google.com`, `you.com`, `phind.com`; propriedade `348553567`). Trata-se estritamente de **atribuição de sessão no GA4** (sessões iniciadas com referrer de IA), **não de receita causada pelas IAs** — associação observada, sem atribuição causal automática.
 
 | Etapa | Métrica | Fonte |
 | --- | --- | --- |
-| **1. Presença nas IAs (sem marca)** | **59,4%** (19/32 respostas · SoV 12,4%) | DataForSEO Camada 1 (4 superfícies) |
-| **2. Busca Orgânica (Google)** | **11.566 impressões** · **272 cliques** (291 páginas · 612 consultas) | Google Search Console (snapshot diário 08/12/2026)* |
-| **3. Sessões vindas de IAs (atribuição de sessão GA4)** | **1.641 sessões** (exclusivamente origens de IA · 4 domínios) | GA4 (`348553567`, 12/11/2026–09/12/2026) |
-| **4. Conversões e Receita por atribuição de sessão de IA (GA4)** | **43 conversões** · **R\$ 9.097,45** *(atribuição de sessão, não causalidade)* | GA4 (`348553567`, 12/11/2026–09/12/2026) |
+| **1. Presença nas IAs (sem marca)** | **59,4%** (19/32 respostas · SoV 12,4%) | DataForSEO Camada 1 (coleta 10/12/2026 · 4 superfícies) |
+| **2. Sessões vindas de IAs (atribuição de sessão GA4)** | **1.641 sessões** (exclusivamente origens de IA) | GA4 (`348553567`, 12/11/2026–09/12/2026) |
+| **3. Compras e Receita por atribuição de sessão de IA (GA4)** | **5 compras** · **R\$ 9.097,45** *(ticket médio R\$ 1.819 · 43 key events no total; atribuição de sessão, não causalidade)* | GA4 (`348553567`, 12/11/2026–09/12/2026) |
 
-*\*Nota Search Console: a API pública do GSC ainda retorna `0` linhas para o recorte `AI_OVERVIEW` (`searchAppearance`); o acompanhamento de impressões em AI Overviews/AI Mode segue via exportação manual do painel quando disponível.*
+*Nota — Busca Orgânica (Google Search Console, fora do funil de IA): histórico disponível em `search_console_daily_snapshots` cobre 12 dias (`27/11/2026` a `08/12/2026`: `154.765` impressões e `2.916` cliques orgânicos no Google; API pública ainda retorna `0` linhas para `AI_OVERVIEW`, mantendo exportação manual do painel quando necessário).*
 
 ---
 
@@ -116,7 +116,7 @@ O catálogo total da LK no Merchant Center soma **19.120 SKUs** (9.685 no canal 
 
 Coleta de visibilidade em IA (Camada 1) realizada em **4 superfícies ativas**: **ChatGPT** (Standard), **Gemini** (Standard), **Google AI Mode** (Standard) e **Perplexity** (Live), em português (`pt-BR`), ritmo de piloto de **10 perguntas por superfície** (8 consultas sem marca — 6 de categoria + 2 de comparação — e 2 consultas de marca informativas).
 
-**Localização efetiva por superfície:** **Gemini** e **Google AI Mode** executados com localização municipal em **São Paulo cidade (`location_code 1001773`)**; **ChatGPT** e **Perplexity** executados em nível **Brasil (`location_code 2076`)**, com a localização (ex.: `"Jardins, São Paulo"` nas consultas locais) incluída diretamente no texto da pergunta.
+**Localização efetiva por superfície:** **Gemini** e **Google AI Mode** executados com localização municipal em **São Paulo cidade (`location_code 1001773`)**; **ChatGPT** e **Perplexity** executados em nível **Brasil (`location_code 2076`)**.
 
 A superfície **Claude** permanece **desativada por padrão por configuração** (`DATAFORSEO_CLAUDE_ENABLED=false`), devido ao custo-benefício por chamada, mantendo o código preservado para eventual reativação opt-in por cliente. O check `geo.appearance` pontua exclusivamente consultas sem marca com faixas **PASS ≥ 70%**, **WARN 30–70%** e **FAIL < 30%**.
 
