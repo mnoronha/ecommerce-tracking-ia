@@ -5736,7 +5736,15 @@ def update_task(
         raise HTTPException(404, detail=f"task not found: {task_id!r}")
 
     patch: dict = {"updated_at": datetime.now(timezone.utc).isoformat()}
-    for field_name in ("title", "description", "owner", "sync_error", "external_task_id", "external_system"):
+    content_changed = False
+    for field_name in ("title", "description", "owner"):
+        val = getattr(body, field_name, None)
+        if val is not None:
+            patch[field_name] = val.strip() if isinstance(val, str) and field_name == "owner" else val
+            if field_name == "owner" and patch[field_name] == "":
+                patch[field_name] = None
+            content_changed = True
+    for field_name in ("sync_error", "external_task_id", "external_system"):
         val = getattr(body, field_name, None)
         if val is not None:
             patch[field_name] = val
@@ -5744,17 +5752,23 @@ def update_task(
         patch["status"] = body.status.value if hasattr(body.status, "value") else str(body.status)
         if body.status in (TaskStatus.DONE, TaskStatus.ARCHIVED):
             patch["completed_at"] = patch["updated_at"]
+        content_changed = True
     if body.priority is not None:
         patch["priority"] = body.priority.value if hasattr(body.priority, "value") else str(body.priority)
+        content_changed = True
     if body.visibility_scope is not None:
         patch["visibility_scope"] = body.visibility_scope.value if hasattr(body.visibility_scope, "value") else str(body.visibility_scope)
     if body.due_date is not None:
         patch["due_date"] = body.due_date.isoformat()
+        content_changed = True
     if body.sync_state is not None:
         patch["sync_state"] = body.sync_state.value if hasattr(body.sync_state, "value") else str(body.sync_state)
         if body.sync_state == NotionSyncState.SYNCED:
             patch["last_synced_at"] = patch["updated_at"]
             patch["sync_error"] = None
+    elif content_changed:
+        # Mark pending so the 5-min `notion_sync_pending` job pushes Platform edits back to Notion
+        patch["sync_state"] = "pending"
 
     try:
         updated = db.table("core_tasks").update(patch).eq("id", task_id).execute()
@@ -5762,6 +5776,94 @@ def update_task(
     except Exception as exc:
         logger.error("update_task: patch failed for %s: %s", task_id, exc)
         raise HTTPException(503, detail="task update failed")
+
+
+@router.post(
+    "/clients/{client_id}/tasks/from-source",
+    summary="Idempotently create a task from an alert or recommendation (no duplicates)",
+)
+def create_task_from_source(
+    client_id: str,
+    payload: dict,
+    _auth: Annotated[AuthContext, Depends(SCOPE_PLATFORM_WRITE)] = None,
+) -> dict:
+    meta = _load_client_meta(client_id)
+    if not meta:
+        raise HTTPException(404, detail=f"client not found: {client_id!r}")
+    slug = meta["client_id"]
+    client_uuid = str(meta.get("id") or "")
+
+    source_type = str(payload.get("source_type") or "").strip().lower()
+    source_id = str(payload.get("source_id") or "").strip()
+    if source_type not in ("alert", "recommendation"):
+        raise HTTPException(422, detail="source_type must be 'alert' or 'recommendation'")
+    if not source_id:
+        raise HTTPException(422, detail="source_id is required")
+
+    db = _get_db()
+    # Deduplicate by (source_type, source_id) for this client (matching slug or legacy UUID)
+    client_keys = [k for k in (slug, client_uuid) if k]
+    existing_res = (
+        db.table("core_tasks")
+        .select("*")
+        .in_("client_id", client_keys)
+        .eq("source_type", source_type)
+        .eq("source_id", source_id)
+        .order("created_at", desc=True)
+        .limit(1)
+        .execute()
+    )
+    if existing_res and existing_res.data:
+        return {
+            "created": False,
+            "task": _task_row_to_out(existing_res.data[0]).model_dump(mode="json"),
+        }
+
+    title = str(payload.get("title") or "").strip()
+    description = payload.get("description")
+    if not title:
+        # Resolve title/description from canonical source table if omitted
+        src_table = "alerts" if source_type == "alert" else "core_recommendations"
+        src_res = db.table(src_table).select("*").eq("id", source_id).limit(1).execute()
+        src_row = (src_res.data or [None])[0]
+        if not src_row:
+            raise HTTPException(404, detail=f"{source_type} not found: {source_id!r}")
+        title = str(src_row.get("title") or f"{source_type}:{source_id[:8]}")
+        if description is None:
+            description = src_row.get("message") or src_row.get("action") or src_row.get("rationale")
+
+    raw_prio = str(payload.get("priority") or "MEDIUM").strip().upper()
+    if raw_prio not in ("LOW", "MEDIUM", "HIGH", "URGENT"):
+        raw_prio = "MEDIUM"
+    owner = (str(payload.get("owner") or "").strip() or None)
+    due_date = (str(payload.get("due_date") or "").strip() or None)
+    now = datetime.now(timezone.utc).isoformat()
+
+    row = {
+        "client_id":        slug,
+        "title":            title[:300],
+        "description":      str(description)[:2000] if description else None,
+        "status":           "OPEN",
+        "priority":         raw_prio,
+        "owner":            owner,
+        "due_date":         due_date,
+        "source_type":      source_type,
+        "source_id":        source_id,
+        "visibility_scope": "AGENCY_ONLY",
+        "sync_state":       "pending",
+        "created_at":       now,
+        "updated_at":       now,
+    }
+    try:
+        res = db.table("core_tasks").insert(row).execute()
+        created = res.data[0]
+    except Exception as exc:
+        logger.error("create_task_from_source: insert failed for %s: %s", slug, exc)
+        raise HTTPException(503, detail="task creation failed")
+    return {
+        "created": True,
+        "task": _task_row_to_out(created).model_dump(mode="json"),
+    }
 
 
 # ══════════════════════════════════════════════════════════════════════════════

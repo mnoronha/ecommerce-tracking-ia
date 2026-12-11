@@ -5,7 +5,7 @@ import Link from 'next/link'
 import {
   Zap, Bell, FileText, Lightbulb, Calendar, BookOpen,
   RefreshCw, Loader2, CheckCircle2, XCircle, Clock,
-  AlertTriangle, Send, Upload, ExternalLink, Filter,
+  AlertTriangle, Send, Upload, ExternalLink, Filter, CheckSquare, Plus, Save,
 } from 'lucide-react'
 import {
   QuickOptimizationButton,
@@ -94,6 +94,22 @@ interface ActionCenterLearningCandidate {
   created_at: string
 }
 
+interface ActionCenterTask {
+  id: string
+  client_id: string
+  client_name: string
+  title: string
+  description?: string | null
+  status: string
+  priority: string
+  owner?: string | null
+  due_date?: string | null
+  source_type?: string | null
+  source_id?: string | null
+  sync_state?: string | null
+  created_at: string
+}
+
 interface ActionCenterPayload {
   generated_at: string
   scope: 'agency' | 'client'
@@ -107,17 +123,21 @@ interface ActionCenterPayload {
     meeting_action_items: number
     learning_candidates_pending: number
     learning_candidates_approved: number
+    tasks?: number
+    overdue_tasks?: number
   }
   alerts: ActionCenterAlert[]
   reports_ready_for_review: ActionCenterReport[]
   pending_recommendations: ActionCenterRecommendation[]
   meeting_action_items: ActionCenterMeetingItem[]
   learning_candidates: ActionCenterLearningCandidate[]
+  tasks?: ActionCenterTask[]
   section_errors: Record<string, string[]>
 }
 
 type SectionTab =
   | 'all'
+  | 'tasks'
   | 'alerts'
   | 'reports'
   | 'recommendations'
@@ -172,6 +192,15 @@ export function ActionCenterView({ clientId }: { clientId?: string }) {
   const [candFeedback, setCandFeedback] = useState<
     Record<string, { ok: boolean; msg: string; obsidianUrl?: string | null }>
   >({})
+  const [taskDrafts, setTaskDrafts] = useState<
+    Record<string, { owner: string; due_date: string; status: string }>
+  >({})
+  const [taskFeedback, setTaskFeedback] = useState<
+    Record<string, { ok: boolean; msg: string }>
+  >({})
+  const [sourceTaskFeedback, setSourceTaskFeedback] = useState<
+    Record<string, { ok: boolean; msg: string }>
+  >({})
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -223,6 +252,7 @@ export function ActionCenterView({ clientId }: { clientId?: string }) {
     () => filterByClient(data?.learning_candidates ?? []),
     [data, filterByClient],
   )
+  const tasks = useMemo(() => filterByClient(data?.tasks ?? []), [data, filterByClient])
 
   // ── Mutations (all via existing hardened BFF routes) ────────────────────────
 
@@ -423,6 +453,123 @@ export function ActionCenterView({ clientId }: { clientId?: string }) {
     }
   }
 
+  async function handleCreateTaskFromSource(
+    targetClientId: string,
+    sourceType: 'alert' | 'recommendation',
+    sourceId: string,
+    title: string,
+    description: string,
+    priority: string,
+  ) {
+    const fbKey = `${sourceType}:${sourceId}`
+    setBusyId(`src:${fbKey}`)
+    try {
+      const res = await fetch(
+        `/api/v1/clients/${encodeURIComponent(targetClientId)}/tasks/from-source`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            client_id: targetClientId,
+            source_type: sourceType,
+            source_id: sourceId,
+            title,
+            description,
+            priority: ['LOW', 'MEDIUM', 'HIGH', 'URGENT'].includes(priority.toUpperCase())
+              ? priority.toUpperCase()
+              : 'MEDIUM',
+          }),
+        },
+      )
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setSourceTaskFeedback((prev) => ({
+          ...prev,
+          [fbKey]: { ok: false, msg: body.detail || body.error || `HTTP ${res.status}` },
+        }))
+        return
+      }
+      setSourceTaskFeedback((prev) => ({
+        ...prev,
+        [fbKey]: {
+          ok: true,
+          msg: body.created ? 'Tarefa criada (sync Notion pendente)' : 'Tarefa já existente',
+        },
+      }))
+      await load()
+    } catch (e) {
+      setSourceTaskFeedback((prev) => ({
+        ...prev,
+        [fbKey]: { ok: false, msg: e instanceof Error ? e.message : 'Erro de rede' },
+      }))
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  async function handleSaveTask(task: ActionCenterTask) {
+    const draft = taskDrafts[task.id] ?? {
+      owner: task.owner || '',
+      due_date: task.due_date ? task.due_date.slice(0, 10) : '',
+      status: task.status,
+    }
+    setBusyId(`task:${task.id}`)
+    try {
+      const payload: Record<string, unknown> = {
+        client_id: task.client_id,
+        owner: draft.owner,
+        status: draft.status,
+      }
+      if (draft.due_date) {
+        payload.due_date = draft.due_date
+      }
+      const res = await fetch(`/api/v1/tasks/${encodeURIComponent(task.id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setTaskFeedback((prev) => ({
+          ...prev,
+          [task.id]: { ok: false, msg: body.detail || body.error || `HTTP ${res.status}` },
+        }))
+        return
+      }
+      setTaskFeedback((prev) => ({
+        ...prev,
+        [task.id]: { ok: true, msg: 'Salvo · sync Notion agendado' },
+      }))
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              tasks: (prev.tasks ?? [])
+                .map((t) =>
+                  t.id === task.id
+                    ? {
+                        ...t,
+                        owner: draft.owner.trim() || null,
+                        due_date: draft.due_date || null,
+                        status: draft.status,
+                        sync_state: 'pending',
+                      }
+                    : t,
+                )
+                .filter((t) => t.status !== 'DONE' && t.status !== 'ARCHIVED'),
+            }
+          : prev,
+      )
+    } catch (e) {
+      setTaskFeedback((prev) => ({
+        ...prev,
+        [task.id]: { ok: false, msg: e instanceof Error ? e.message : 'Erro de rede' },
+      }))
+    } finally {
+      setBusyId(null)
+    }
+  }
+
   // ── Render ──────────────────────────────────────────────────────────────────
 
   const show = (s: SectionTab) => tab === 'all' || tab === s
@@ -487,8 +634,16 @@ export function ActionCenterView({ clientId }: { clientId?: string }) {
       </div>
 
       {/* KPI Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">
         {[
+          {
+            id: 'tasks' as SectionTab,
+            label: 'Tarefas',
+            value: tasks.length,
+            sub: `${data?.counts?.overdue_tasks ?? 0} vencidas · Notion`,
+            accent: (data?.counts?.overdue_tasks ?? 0) > 0 ? 'text-amber-400' : 'text-emerald-400',
+            icon: CheckSquare,
+          },
           {
             id: 'alerts' as SectionTab,
             label: 'Alertas H6',
@@ -556,6 +711,7 @@ export function ActionCenterView({ clientId }: { clientId?: string }) {
         {(
           [
             ['all', 'Visão Unificada'],
+            ['tasks', `Tarefas (${tasks.length})`],
             ['alerts', `Alertas H6 (${alerts.length})`],
             ['reports', `Relatórios (${reports.length})`],
             ['recommendations', `Recomendações (${recs.length})`],
@@ -599,6 +755,127 @@ export function ActionCenterView({ clientId }: { clientId?: string }) {
         </div>
       ) : (
         <div className="space-y-6">
+          {/* (0) Tarefas em execução (core_tasks <-> Notion) */}
+          {show('tasks') && (
+            <section className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+                  <CheckSquare size={15} className="text-emerald-400" />
+                  Tarefas em Execução ({tasks.length})
+                </h2>
+                <span className="text-[11px] text-slate-500">
+                  Edições sincronizam com o Notion a cada 5 min
+                </span>
+              </div>
+              {tasks.length === 0 ? (
+                <p className="rounded-xl border border-[#2a2f3e] bg-[#1a1f2e]/60 p-4 text-xs text-slate-500">
+                  Nenhuma tarefa aberta no momento. Crie uma tarefa a partir de qualquer alerta ou recomendação abaixo.
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  {tasks.slice(0, tab === 'all' ? 8 : 50).map((t) => {
+                    const draft = taskDrafts[t.id] ?? {
+                      owner: t.owner || '',
+                      due_date: t.due_date ? t.due_date.slice(0, 10) : '',
+                      status: t.status,
+                    }
+                    const busy = busyId === `task:${t.id}`
+                    const fb = taskFeedback[t.id]
+                    const todayStr = new Date().toISOString().slice(0, 10)
+                    const overdue = Boolean(draft.due_date && draft.due_date < todayStr)
+                    return (
+                      <article
+                        key={t.id}
+                        className="rounded-xl border border-[#2a2f3e] bg-[#1a1f2e] p-4 space-y-2.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${PRIO_BADGE[t.priority] || PRIO_BADGE.LOW}`}>
+                              {t.priority}
+                            </span>
+                            {!clientId && (
+                              <span className="text-xs text-indigo-300 font-medium">{t.client_name}</span>
+                            )}
+                            {t.source_type && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 uppercase">
+                                {t.source_type}
+                              </span>
+                            )}
+                            {overdue && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-500/20 text-red-300 font-semibold">
+                                Vencida
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[11px] px-2 py-0.5 rounded bg-sky-500/15 text-sky-300">
+                            Notion: {t.sync_state || 'none'}
+                          </span>
+                        </div>
+                        <h3 className="text-sm font-semibold text-white">{t.title}</h3>
+                        {t.description && (
+                          <p className="text-xs text-slate-400 line-clamp-2">{t.description}</p>
+                        )}
+                        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-1">
+                          <input
+                            type="text"
+                            placeholder="Responsável"
+                            value={draft.owner}
+                            onChange={(e) =>
+                              setTaskDrafts((prev) => ({
+                                ...prev,
+                                [t.id]: { ...draft, owner: e.target.value },
+                              }))
+                            }
+                            className="rounded-lg bg-[#0f1117] border border-[#2a2f3e] px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-indigo-500"
+                          />
+                          <input
+                            type="date"
+                            value={draft.due_date}
+                            onChange={(e) =>
+                              setTaskDrafts((prev) => ({
+                                ...prev,
+                                [t.id]: { ...draft, due_date: e.target.value },
+                              }))
+                            }
+                            className="rounded-lg bg-[#0f1117] border border-[#2a2f3e] px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-indigo-500"
+                          />
+                          <select
+                            value={draft.status}
+                            onChange={(e) =>
+                              setTaskDrafts((prev) => ({
+                                ...prev,
+                                [t.id]: { ...draft, status: e.target.value },
+                              }))
+                            }
+                            className="rounded-lg bg-[#0f1117] border border-[#2a2f3e] px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-indigo-500"
+                          >
+                            <option value="OPEN">OPEN</option>
+                            <option value="IN_PROGRESS">IN_PROGRESS</option>
+                            <option value="BLOCKED">BLOCKED</option>
+                            <option value="DONE">DONE</option>
+                          </select>
+                          <button
+                            onClick={() => handleSaveTask(t)}
+                            disabled={busy}
+                            className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/40 text-xs font-medium transition-colors disabled:opacity-50"
+                          >
+                            {busy ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />}
+                            Salvar
+                          </button>
+                        </div>
+                        {fb && (
+                          <p className={`text-xs ${fb.ok ? 'text-emerald-400' : 'text-red-400'}`}>
+                            {fb.msg}
+                          </p>
+                        )}
+                      </article>
+                    )
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+
           {/* (a) Alertas críticos H6 ativos */}
           {show('alerts') && (
             <section className="space-y-3">
@@ -646,15 +923,43 @@ export function ActionCenterView({ clientId }: { clientId?: string }) {
                       </div>
                       <h3 className="text-sm font-semibold text-white">{a.title}</h3>
                       <p className="text-xs text-slate-400 line-clamp-2">{a.message}</p>
-                      <div className="pt-1 flex items-center justify-between text-[11px]">
+                      <div className="pt-1 flex items-center justify-between gap-2 text-[11px] flex-wrap">
                         <span className="text-slate-500 font-mono">{a.alert_type}</span>
-                        <Link
-                          href={`/clients/${a.client_id}/alertas`}
-                          className="text-indigo-400 hover:text-indigo-300 inline-flex items-center gap-1"
-                        >
-                          Investigar <ExternalLink size={11} />
-                        </Link>
+                        <div className="flex items-center gap-2.5">
+                          <button
+                            onClick={() =>
+                              handleCreateTaskFromSource(
+                                a.client_id,
+                                'alert',
+                                a.id,
+                                a.title,
+                                a.message,
+                                a.severity,
+                              )
+                            }
+                            disabled={busyId === `src:alert:${a.id}`}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-300 border border-emerald-500/30 transition-colors disabled:opacity-50"
+                          >
+                            <Plus size={11} />
+                            Criar tarefa
+                          </button>
+                          <Link
+                            href={`/clients/${a.client_id}/alertas`}
+                            className="text-indigo-400 hover:text-indigo-300 inline-flex items-center gap-1"
+                          >
+                            Investigar <ExternalLink size={11} />
+                          </Link>
+                        </div>
                       </div>
+                      {sourceTaskFeedback[`alert:${a.id}`] && (
+                        <p
+                          className={`text-[11px] ${
+                            sourceTaskFeedback[`alert:${a.id}`].ok ? 'text-emerald-400' : 'text-red-400'
+                          }`}
+                        >
+                          {sourceTaskFeedback[`alert:${a.id}`].msg}
+                        </p>
+                      )}
                     </article>
                   ))}
                 </div>
