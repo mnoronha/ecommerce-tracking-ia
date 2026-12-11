@@ -118,6 +118,7 @@ export async function GET(req: NextRequest) {
     recommendations: [],
     meeting_action_items: [],
     learning_candidates: [],
+    tasks: [],
   }
 
   // Cap fan-out safely for agency-wide view while covering all active portfolio clients
@@ -128,6 +129,7 @@ export async function GET(req: NextRequest) {
   const recsOut: Array<Record<string, unknown>> = []
   const meetingItemsOut: Array<Record<string, unknown>> = []
   const candidatesOut: Array<Record<string, unknown>> = []
+  const tasksOut: Array<Record<string, unknown>> = []
 
   await Promise.all(
     targetClients.map(async (client) => {
@@ -138,7 +140,7 @@ export async function GET(req: NextRequest) {
         client_name: client.name || slug,
       }
 
-      const [alertsRes, reportsRes, recsRes, meetingsRes, candidatesRes] = await Promise.all([
+      const [alertsRes, reportsRes, recsRes, meetingsRes, candidatesRes, tasksRes] = await Promise.all([
         fetchCoreJson<Array<Record<string, unknown>>>(`clients/${encodeURIComponent(slug)}/alerts`, {
           status: 'OPEN',
           limit: '30',
@@ -159,6 +161,10 @@ export async function GET(req: NextRequest) {
         fetchCoreJson<Array<Record<string, unknown>>>(
           `clients/${encodeURIComponent(slug)}/learning-candidates`,
           { limit: '25' },
+        ),
+        fetchCoreJson<Array<Record<string, unknown>>>(
+          `clients/${encodeURIComponent(slug)}/tasks`,
+          { limit: '50' },
         ),
       ])
 
@@ -214,8 +220,31 @@ export async function GET(req: NextRequest) {
       } else if (!candidatesRes.ok) {
         sectionErrors.learning_candidates.push(`${slug}: ${candidatesRes.error}`)
       }
+
+      if (tasksRes.ok && Array.isArray(tasksRes.data)) {
+        for (const t of tasksRes.data) {
+          const st = String(t.status || '').toUpperCase()
+          if (st === 'OPEN' || st === 'IN_PROGRESS' || st === 'BLOCKED') {
+            tasksOut.push({ ...t, ...clientMeta })
+          }
+        }
+      } else if (!tasksRes.ok) {
+        sectionErrors.tasks.push(`${slug}: ${tasksRes.error}`)
+      }
     }),
   )
+
+  const todayIso = new Date().toISOString().slice(0, 10)
+  const TASK_PRIO_RANK: Record<string, number> = { URGENT: 0, HIGH: 1, MEDIUM: 2, LOW: 3 }
+  tasksOut.sort((a, b) => {
+    const da = typeof a.due_date === 'string' && a.due_date ? a.due_date.slice(0, 10) : '9999-12-31'
+    const db = typeof b.due_date === 'string' && b.due_date ? b.due_date.slice(0, 10) : '9999-12-31'
+    if (da !== db) return da.localeCompare(db)
+    const pa = TASK_PRIO_RANK[String(a.priority || '').toUpperCase()] ?? 9
+    const pb = TASK_PRIO_RANK[String(b.priority || '').toUpperCase()] ?? 9
+    if (pa !== pb) return pa - pb
+    return String(b.created_at || '').localeCompare(String(a.created_at || ''))
+  })
 
   // Deterministic priority sorting
   alertsOut.sort((a, b) => {
@@ -269,12 +298,17 @@ export async function GET(req: NextRequest) {
       learning_candidates_approved: candidatesOut.filter(
         (c) => String(c.status || '').toUpperCase() === 'APPROVED',
       ).length,
+      tasks: tasksOut.length,
+      overdue_tasks: tasksOut.filter(
+        (t) => typeof t.due_date === 'string' && t.due_date.slice(0, 10) < todayIso,
+      ).length,
     },
     alerts: alertsOut,
     reports_ready_for_review: reportsOut,
     pending_recommendations: recsOut,
     meeting_action_items: meetingItemsOut,
     learning_candidates: candidatesOut,
+    tasks: tasksOut,
     section_errors: Object.fromEntries(
       Object.entries(sectionErrors).filter(([, errs]) => errs.length > 0),
     ),
