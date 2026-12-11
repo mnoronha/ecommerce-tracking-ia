@@ -584,6 +584,20 @@ def run_pipeline(
                 client_id, sr.source_system, recon.get("metrics"),
             )
 
+    # PR 3: Best-effort daily reconciliation materialization for trailing 3 closed days
+    try:
+        from datetime import timedelta as _td
+        from .daily_reconciliation import materialize_daily_reconciliation
+        trailing_dates = [period_end - _td(days=offset) for offset in range(2, -1, -1)]
+        materialize_daily_reconciliation(
+            client_uuid=str(client_uuid),
+            client_id=client_id,
+            target_dates=trailing_dates,
+            client_timezone=client_timezone,
+        )
+    except Exception as exc_recon:
+        logger.debug("pipeline: daily_reconciliation skipped for %s: %s", client_id, exc_recon)
+
     logger.info("pipeline: run %s complete — snapshot %s", run_id, snap_id)
     return PipelineResult(
         client_id=client_id,
