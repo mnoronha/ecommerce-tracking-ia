@@ -103,3 +103,66 @@ def test_all_four_order_based_rule_checks_execute_cleanly():
     sb_ret, _ = _mock_sb_orders([ret_rows])
     ins_ret = ai_auto_insights._check_retention(sb_ret, "c1", now)
     assert ins_ret is not None and ins_ret["data"]["rule_key"] == "retention_low"
+
+
+def test_capi_and_gclid_coverage_suppressed_when_conversion_sends_disabled(monkeypatch):
+    monkeypatch.setenv("CONVERSION_SENDS_DISABLED", "*")
+    monkeypatch.delenv("CONVERSION_SENDS_ALLOW", raising=False)
+
+    now = datetime(2026, 12, 11, 7, 30, 0, tzinfo=timezone.utc)
+    orders_rows = [
+        {
+            "total_price": 100.0,
+            "order_source_name": "web",
+            "cancelled_at": None,
+            "capi_sent": False,
+            "utm_source": "google",
+            "google_match_type": None,
+        }
+        for _ in range(10)
+    ]
+    sb, selected_cols = _mock_sb_orders([orders_rows])
+
+    assert ai_auto_insights._check_capi_coverage(sb, "c1", now) is None
+    assert ai_auto_insights._check_gclid_coverage(sb, "c1", now) is None
+    # Suppressed before hitting the database
+    assert selected_cols == []
+
+
+def test_check_campaign_waste_queries_ad_campaigns_not_ad_spend():
+    now = datetime(2026, 12, 11, 7, 30, 0, tzinfo=timezone.utc)
+    sb = MagicMock()
+    queried_tables: list[str] = []
+    selected_cols: list[str] = []
+
+    def _table(name: str):
+        queried_tables.append(name)
+        t = MagicMock()
+
+        def _select(cols: str):
+            selected_cols.append(cols)
+            q = MagicMock()
+            q.eq.return_value = q
+            q.gte.return_value = q
+            q.execute.return_value = SimpleNamespace(
+                data=[
+                    {"campaign_name": "PMax Teste", "platform": "google", "spend": 200.0, "conversions": 0},
+                    {"campaign_name": "PMax Teste", "platform": "google", "spend": 180.0, "conversions": 0},
+                    {"campaign_name": "Search Marca", "platform": "google", "spend": 500.0, "conversions": 12},
+                ]
+            )
+            return q
+
+        t.select.side_effect = _select
+        return t
+
+    sb.table.side_effect = _table
+    ins = ai_auto_insights._check_campaign_waste(sb, "c1", now)
+
+    assert queried_tables == ["ad_campaigns"]
+    assert selected_cols == ["campaign_name, platform, spend, conversions"]
+    assert ins is not None
+    assert ins["data"]["rule_key"] == "campaign_waste"
+    assert ins["data"]["total_waste"] == 380.0
+    assert ins["data"]["campaigns"][0]["name"] == "PMax Teste"
+    assert ins["data"]["campaigns"][0]["channel"] == "google"
