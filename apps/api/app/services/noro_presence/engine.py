@@ -379,18 +379,31 @@ def run_presence_audit(
 def run_weekly_presence_audits() -> dict[str, Any]:
     """
     Scheduled overnight batch runner (Monday 04:15 BRT, tracked in `core_job_runs`).
-    Processes active clients in small batches with light pacing.
+    Processes only active clients explicitly enabled in `dataforseo_configs`
+    (`is_enabled = true`) in small batches with light pacing.
     """
     sb = get_supabase()
     try:
-        clients = (
+        enabled_rows = (
+            sb.table("dataforseo_configs")
+            .select("client_id")
+            .eq("is_enabled", True)
+            .execute()
+        ).data or []
+        enabled_ids = {str(r["client_id"]) for r in enabled_rows if r.get("client_id")}
+        if not enabled_ids:
+            logger.info("noro_presence weekly: no enabled AI Presence clients, skipping scheduled run")
+            return {"clients": 0, "rows": 0, "errors": []}
+
+        all_active = (
             sb.table("clients")
             .select("id,client_id,pixel_id")
             .eq("is_active", True)
             .execute()
         ).data or []
+        clients = [c for c in all_active if str(c.get("id")) in enabled_ids]
     except Exception as exc:
-        logger.error("noro_presence weekly: failed to list active clients: %s", exc)
+        logger.error("noro_presence weekly: failed to list enabled active clients: %s", exc)
         return {"clients": 0, "rows": 0, "error": f"{type(exc).__name__}: {exc}"}
 
     total_checks = 0
