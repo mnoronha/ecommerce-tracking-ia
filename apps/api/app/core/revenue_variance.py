@@ -30,6 +30,12 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Optional
 
 from ..database import get_supabase
+from .commercial_calendar import (
+    build_commercial_calendar_warning,
+    compute_pre_event_baseline,
+    compute_yoy_baseline,
+    detect_commercial_events,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -463,26 +469,127 @@ def _load_window_recon_or_snapshot(
     }
 
 
+def _load_client_calendar_config(db, client_slug: str) -> tuple[list[dict[str, Any]], list[str]]:
+    """Load optional per-client commercial calendar overrides from `core_client_truth`."""
+    try:
+        res = (
+            db.table("core_client_truth")
+            .select("client_truth")
+            .eq("client_id", client_slug)
+            .order("valid_from", desc=True)
+            .limit(1)
+            .execute()
+        )
+        rows = res.data or []
+        if not rows or not isinstance(rows[0].get("client_truth"), dict):
+            return [], []
+        truth = rows[0]["client_truth"]
+        extra = truth.get("commercial_calendar_events")
+        disabled = truth.get("commercial_calendar_disabled_ids")
+        return (
+            extra if isinstance(extra, list) else [],
+            [str(x) for x in disabled] if isinstance(disabled, list) else [],
+        )
+    except Exception:
+        return [], []
+
+
+def _summarize_alternative_option(
+    *,
+    mode: str,
+    label: str,
+    start: date,
+    end: date,
+    decomp: dict[str, Any],
+    is_active: bool,
+) -> dict[str, Any]:
+    ok = decomp.get("status") == "OK"
+    return {
+        "mode": mode,
+        "label": label,
+        "baseline_period": {"start": start.isoformat(), "end": end.isoformat()},
+        "available": ok,
+        "unavailable_reason": None if ok else (decomp.get("reason") or "no_data"),
+        "active": is_active,
+        "delta_total": decomp.get("delta_total") if ok else None,
+        "delta_pct": decomp.get("delta_pct") if ok else None,
+        "dominant_driver": decomp.get("dominant_driver") if ok else None,
+    }
+
+
 def diagnose_client_revenue_variance(
     client_uuid: str,
     client_id: str,
     *,
     days: int = 7,
+    compare_mode: str = "previous_period",
+    reference_date: Optional[date] = None,
     sb=None,
 ) -> dict[str, Any]:
-    """Assemble full agency-only Shapley revenue variance diagnosis + deterministic hypotheses."""
+    """Assemble full agency-only Shapley revenue variance diagnosis + deterministic hypotheses.
+
+    Supports `compare_mode`:
+      - `previous_period` (default): trailing `days` vs immediately preceding `days`.
+      - `pre_event`: trailing `days` vs `days` immediately before the commercial event.
+      - `yoy`: trailing `days` vs same calendar dates in the previous year.
+    """
     db = sb or get_supabase()
     n = max(1, min(int(days), 60))
-    today = datetime.now(timezone.utc).date()
+    mode = compare_mode if compare_mode in ("previous_period", "pre_event", "yoy") else "previous_period"
+
+    today = reference_date or datetime.now(timezone.utc).date()
     curr_end = today - timedelta(days=1)
     curr_start = curr_end - timedelta(days=n - 1)
-    base_end = curr_start - timedelta(days=1)
-    base_start = base_end - timedelta(days=n - 1)
+    nat_base_end = curr_start - timedelta(days=1)
+    nat_base_start = nat_base_end - timedelta(days=n - 1)
+
+    extra_events, disabled_ids = _load_client_calendar_config(db, client_id)
+    curr_events = detect_commercial_events(
+        curr_start, curr_end, extra_events=extra_events, disabled_ids=disabled_ids
+    )
+    nat_base_events = detect_commercial_events(
+        nat_base_start, nat_base_end, extra_events=extra_events, disabled_ids=disabled_ids
+    )
+
+    pre_event_source = nat_base_events or curr_events
+    raw_pre_window = compute_pre_event_baseline(curr_start, curr_end, pre_event_source)
+    pre_window = (
+        raw_pre_window
+        if raw_pre_window and raw_pre_window != (nat_base_start, nat_base_end)
+        else None
+    )
+    yoy_window = compute_yoy_baseline(curr_start, curr_end)
+
+    effective_mode = mode
+    if mode == "pre_event":
+        if pre_window is not None:
+            base_start, base_end = pre_window
+        else:
+            effective_mode = "previous_period"
+            base_start, base_end = nat_base_start, nat_base_end
+    elif mode == "yoy":
+        base_start, base_end = yoy_window
+    else:
+        base_start, base_end = nat_base_start, nat_base_end
+
+    active_base_events = (
+        nat_base_events
+        if effective_mode == "previous_period"
+        else detect_commercial_events(
+            base_start, base_end, extra_events=extra_events, disabled_ids=disabled_ids
+        )
+    )
 
     curr_biz = _load_window_recon_or_snapshot(db, client_uuid, client_id, curr_start, curr_end)
     base_biz = _load_window_recon_or_snapshot(db, client_uuid, client_id, base_start, base_end)
     curr_sess, curr_sess_src = _load_window_sessions(db, client_id, curr_start, curr_end)
     base_sess, base_sess_src = _load_window_sessions(db, client_id, base_start, base_end)
+
+    curr_metrics = PeriodMetrics(
+        sessions=_D(curr_sess) if curr_sess is not None else None,
+        orders=_D(curr_biz["orders"]) if curr_biz["orders"] is not None else None,
+        revenue=_D(curr_biz["revenue"]) if curr_biz["revenue"] is not None else None,
+    )
 
     decomp = decompose_revenue_shapley(
         baseline=PeriodMetrics(
@@ -490,12 +597,74 @@ def diagnose_client_revenue_variance(
             orders=_D(base_biz["orders"]) if base_biz["orders"] is not None else None,
             revenue=_D(base_biz["revenue"]) if base_biz["revenue"] is not None else None,
         ),
-        current=PeriodMetrics(
-            sessions=_D(curr_sess) if curr_sess is not None else None,
-            orders=_D(curr_biz["orders"]) if curr_biz["orders"] is not None else None,
-            revenue=_D(curr_biz["revenue"]) if curr_biz["revenue"] is not None else None,
-        ),
+        current=curr_metrics,
     )
+
+    # Evaluate alternative comparisons only when commercial events are present or user switched modes
+    alternative_comparisons: list[dict[str, Any]] = []
+    has_commercial_context = bool(nat_base_events or curr_events)
+    if has_commercial_context or effective_mode != "previous_period":
+        def _eval_candidate(cand_mode: str, c_start: date, c_end: date) -> dict[str, Any]:
+            if cand_mode == effective_mode:
+                return decomp
+            c_biz = _load_window_recon_or_snapshot(db, client_uuid, client_id, c_start, c_end)
+            c_sess, _ = _load_window_sessions(db, client_id, c_start, c_end)
+            return decompose_revenue_shapley(
+                baseline=PeriodMetrics(
+                    sessions=_D(c_sess) if c_sess is not None else None,
+                    orders=_D(c_biz["orders"]) if c_biz["orders"] is not None else None,
+                    revenue=_D(c_biz["revenue"]) if c_biz["revenue"] is not None else None,
+                ),
+                current=curr_metrics,
+            )
+
+        if effective_mode != "previous_period":
+            alternative_comparisons.append(
+                _summarize_alternative_option(
+                    mode="previous_period",
+                    label=f"{n}d anteriores (padrão)",
+                    start=nat_base_start,
+                    end=nat_base_end,
+                    decomp=_eval_candidate("previous_period", nat_base_start, nat_base_end),
+                    is_active=False,
+                )
+            )
+        if pre_window is not None:
+            first_ev_name = str(pre_event_source[0].get("name") or "o evento")
+            alternative_comparisons.append(
+                _summarize_alternative_option(
+                    mode="pre_event",
+                    label=f"{n}d antes de {first_ev_name}",
+                    start=pre_window[0],
+                    end=pre_window[1],
+                    decomp=_eval_candidate("pre_event", pre_window[0], pre_window[1]),
+                    is_active=(effective_mode == "pre_event"),
+                )
+            )
+        alternative_comparisons.append(
+            _summarize_alternative_option(
+                mode="yoy",
+                label="Mesmo período do ano anterior (YoY)",
+                start=yoy_window[0],
+                end=yoy_window[1],
+                decomp=_eval_candidate("yoy", yoy_window[0], yoy_window[1]),
+                is_active=(effective_mode == "yoy"),
+            )
+        )
+
+    commercial_calendar_warning = build_commercial_calendar_warning(active_base_events, curr_events)
+    comparison_context_note: Optional[str] = None
+    if effective_mode == "pre_event" and pre_event_source:
+        ev_name = str(pre_event_source[0].get("name") or "o evento comercial")
+        comparison_context_note = (
+            f"Comparação alternativa ativa: {n}d antes de {ev_name} "
+            f"({base_start.isoformat()}..{base_end.isoformat()}) em vez do período imediatamente anterior."
+        )
+    elif effective_mode == "yoy":
+        comparison_context_note = (
+            f"Comparação alternativa ativa: mesmo período do ano anterior "
+            f"({base_start.isoformat()}..{base_end.isoformat()})."
+        )
 
     # Change History (Google Ads + Meta Ads in current period)
     google_changes = 0
@@ -569,6 +738,7 @@ def diagnose_client_revenue_variance(
     return {
         "client_id": client_id,
         "days": n,
+        "compare_mode": effective_mode,
         "periods": {
             "baseline": {"start": base_start.isoformat(), "end": base_end.isoformat()},
             "current": {"start": curr_start.isoformat(), "end": curr_end.isoformat()},
@@ -580,6 +750,14 @@ def diagnose_client_revenue_variance(
             "sessions_baseline": base_sess_src,
             "stock_available": oos_curr is not None,
         },
+        "commercial_events": {
+            "baseline": active_base_events,
+            "current": curr_events,
+            "natural_baseline": nat_base_events,
+        },
+        "commercial_calendar_warning": commercial_calendar_warning,
+        "comparison_context_note": comparison_context_note,
+        "alternative_comparisons": alternative_comparisons,
         "decomposition": decomp,
         "hypotheses": hypotheses,
         "ga4_consent_note": ga4_consent_note,

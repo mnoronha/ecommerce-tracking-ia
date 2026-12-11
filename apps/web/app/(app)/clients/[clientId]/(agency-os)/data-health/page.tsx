@@ -1,6 +1,6 @@
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
-import { ArrowLeft, CheckCircle2, AlertTriangle, XCircle, Clock, HelpCircle, RefreshCw } from 'lucide-react'
+import { ArrowLeft, CheckCircle2, AlertTriangle, XCircle, Clock, HelpCircle, RefreshCw, Calendar } from 'lucide-react'
 import { createSupabaseServerClient } from '@/lib/supabase-server'
 import { agencyApiFetch, AgencyApiError } from '@/lib/agency-api-client'
 
@@ -38,13 +38,44 @@ interface PipelineHealthOut {
   checked_at:      string
 }
 
+interface CommercialEventHit {
+  id: string
+  name: string
+  start: string
+  end: string
+  overlap_start: string
+  overlap_end: string
+  impact: string
+}
+
+interface AlternativeComparisonOut {
+  mode: 'previous_period' | 'pre_event' | 'yoy'
+  label: string
+  baseline_period: { start: string; end: string }
+  available: boolean
+  unavailable_reason?: string | null
+  active?: boolean
+  delta_total?: number | null
+  delta_pct?: number | null
+  dominant_driver?: string | null
+}
+
 interface RevenueVarianceOut {
   client_id: string
   days: number
+  compare_mode?: 'previous_period' | 'pre_event' | 'yoy'
   periods: {
     baseline: { start: string; end: string }
     current: { start: string; end: string }
   }
+  commercial_events?: {
+    baseline: CommercialEventHit[]
+    current: CommercialEventHit[]
+    natural_baseline?: CommercialEventHit[]
+  }
+  commercial_calendar_warning?: string | null
+  comparison_context_note?: string | null
+  alternative_comparisons?: AlternativeComparisonOut[]
   decomposition: {
     status: string
     reason?: string | null
@@ -124,10 +155,16 @@ function fmtRelative(iso?: string | null): string {
 
 export default async function DataHealthPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ clientId: string }>
+  searchParams?: Promise<{ compare?: string | string[] }>
 }) {
   const { clientId } = await params
+  const resolvedSearch = searchParams ? await searchParams : {}
+  const rawCompare = Array.isArray(resolvedSearch.compare) ? resolvedSearch.compare[0] : resolvedSearch.compare
+  const compareMode: 'previous_period' | 'pre_event' | 'yoy' =
+    rawCompare === 'pre_event' || rawCompare === 'yoy' ? rawCompare : 'previous_period'
 
   // Auth
   const supabase = await createSupabaseServerClient()
@@ -144,7 +181,9 @@ export default async function DataHealthPage({
     ;[health, pipeline, variance] = await Promise.all([
       agencyApiFetch<DataHealthOut>(`clients/${clientId}/health`),
       agencyApiFetch<PipelineHealthOut>(`clients/${clientId}/pipeline-health`),
-      agencyApiFetch<RevenueVarianceOut>(`clients/${clientId}/revenue-variance?days=7`).catch(() => null),
+      agencyApiFetch<RevenueVarianceOut>(
+        `clients/${clientId}/revenue-variance?days=7&compare_mode=${compareMode}`,
+      ).catch(() => null),
     ])
   } catch (err) {
     if (err instanceof AgencyApiError && err.status === 404) {
@@ -192,7 +231,13 @@ export default async function DataHealthPage({
           <div className="flex items-start justify-between gap-4 flex-wrap">
             <div>
               <h2 className="text-sm font-semibold text-white">
-                Diagnóstico de Variação de Receita (Shapley · últimos {variance.days}d vs {variance.days}d anteriores)
+                Diagnóstico de Variação de Receita (Shapley · últimos {variance.days}d vs{' '}
+                {variance.compare_mode === 'pre_event'
+                  ? 'período pré-evento'
+                  : variance.compare_mode === 'yoy'
+                    ? 'mesmo período do ano anterior'
+                    : `${variance.days}d anteriores`}
+                )
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 {variance.periods.baseline.start}..{variance.periods.baseline.end} → {variance.periods.current.start}..{variance.periods.current.end}
@@ -209,6 +254,87 @@ export default async function DataHealthPage({
               </span>
             )}
           </div>
+
+          {variance.commercial_calendar_warning && (
+            <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200 flex items-start gap-2.5">
+              <Calendar size={14} className="text-amber-400 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="font-medium text-amber-100">{variance.commercial_calendar_warning}</p>
+                {variance.commercial_events && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      ...(variance.commercial_events.baseline || []).map(ev => ({ ...ev, scope: 'base' })),
+                      ...(variance.commercial_events.current || []).map(ev => ({ ...ev, scope: 'atual' })),
+                    ].map(ev => (
+                      <span
+                        key={`${ev.scope}-${ev.id}-${ev.start}`}
+                        className="inline-flex items-center px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/25 text-[10px] text-amber-200"
+                      >
+                        {ev.name} ({ev.scope}: {ev.overlap_start}..{ev.overlap_end})
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {variance.comparison_context_note && (
+            <div className="rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-3.5 py-2 text-xs text-indigo-200">
+              {variance.comparison_context_note}
+            </div>
+          )}
+
+          {variance.alternative_comparisons && variance.alternative_comparisons.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <span className="text-[11px] text-slate-400 mr-1">Comparação alternativa:</span>
+              {variance.alternative_comparisons.map(opt => {
+                const href =
+                  opt.mode === 'previous_period'
+                    ? `/clients/${clientId}/data-health`
+                    : `/clients/${clientId}/data-health?compare=${opt.mode}`
+                if (!opt.available) {
+                  return (
+                    <span
+                      key={opt.mode}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#2a2f3e] bg-[#0f1117]/60 text-[11px] text-slate-500 cursor-not-allowed"
+                      title={`Sem dados suficientes para ${opt.baseline_period.start}..${opt.baseline_period.end}`}
+                    >
+                      <span>{opt.label}</span>
+                      <span className="text-[10px] text-slate-600">(sem dados)</span>
+                    </span>
+                  )
+                }
+                const isActive = Boolean(opt.active)
+                return (
+                  <Link
+                    key={opt.mode}
+                    href={href}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] transition-colors ${
+                      isActive
+                        ? 'border-indigo-400/60 bg-indigo-500/20 text-indigo-100 font-medium'
+                        : 'border-[#2a2f3e] bg-[#0f1117] text-slate-200 hover:border-indigo-500/40 hover:text-white'
+                    }`}
+                  >
+                    <span>{opt.label}</span>
+                    <span className="text-[10px] text-slate-400">
+                      ({opt.baseline_period.start.slice(5)}..{opt.baseline_period.end.slice(5)})
+                    </span>
+                    {opt.delta_pct !== null && opt.delta_pct !== undefined && (
+                      <span
+                        className={`text-[10px] font-semibold ${
+                          opt.delta_pct >= 0 ? 'text-emerald-400' : 'text-red-400'
+                        }`}
+                      >
+                        {opt.delta_pct >= 0 ? '+' : ''}
+                        {opt.delta_pct.toFixed(1)}%
+                      </span>
+                    )}
+                  </Link>
+                )
+              })}
+            </div>
+          )}
 
           {variance.ga4_consent_note && (
             <div className="rounded-lg border border-amber-500/25 bg-amber-500/5 px-3.5 py-2.5 text-xs text-amber-200">
