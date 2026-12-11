@@ -491,8 +491,25 @@ def _sync_core_data_sources_health(
         probe_configured = bool(probe_info.get("configured")) if isinstance(probe_info, dict) else False
 
         sla_hours = _DEFAULT_SLA_HOURS.get(src_sys, 24)
-        if src_sys == "shopify" and client.get("shopify_sync_enabled"):
-            sla_hours = 2
+        effective_last_data_at = row.get("last_data_at")
+        if src_sys == "shopify":
+            if client.get("shopify_sync_enabled"):
+                sla_hours = 2
+            sync_at = client.get("shopify_last_sync_at")
+            if sync_at:
+                try:
+                    dt_sync = datetime.fromisoformat(str(sync_at).replace("Z", "+00:00"))
+                    if dt_sync.tzinfo is None:
+                        dt_sync = dt_sync.replace(tzinfo=timezone.utc)
+                    dt_row = None
+                    if effective_last_data_at:
+                        dt_row = datetime.fromisoformat(str(effective_last_data_at).replace("Z", "+00:00"))
+                        if dt_row.tzinfo is None:
+                            dt_row = dt_row.replace(tzinfo=timezone.utc)
+                    if dt_row is None or dt_sync > dt_row:
+                        effective_last_data_at = dt_sync.isoformat()
+                except Exception:
+                    pass
 
         completeness_30d: Optional[float] = None
         missing_days_30d: Optional[int] = None
@@ -507,7 +524,7 @@ def _sync_core_data_sources_health(
             source_state=row.get("source_state") or "",
             probe_status=probe_status,
             probe_configured=probe_configured,
-            last_data_at=row.get("last_data_at"),
+            last_data_at=effective_last_data_at,
             sla_hours=sla_hours,
             missing_days_30d=missing_days_30d,
             now_utc=ref_now,
@@ -520,6 +537,8 @@ def _sync_core_data_sources_health(
             "missing_days_30d": missing_days_30d,
             "updated_at":       now_iso,
         }
+        if effective_last_data_at and effective_last_data_at != row.get("last_data_at"):
+            patch["last_data_at"] = effective_last_data_at
         try:
             sb.table("core_data_sources").update(patch).eq("id", row["id"]).execute()
             updated += 1
@@ -539,7 +558,7 @@ def run_hourly_for_all_clients() -> dict:
         clients = (
             sb.table("clients")
             .select(
-                "id, client_id, pixel_id, shopify_sync_enabled, "
+                "id, client_id, pixel_id, shopify_sync_enabled, shopify_last_sync_at, "
                 "meta_access_token, meta_pixel_id, "
                 "google_ads_customer_id, google_ads_refresh_token, google_ads_login_customer_id, "
                 "ga4_measurement_id, ga4_api_secret, "
