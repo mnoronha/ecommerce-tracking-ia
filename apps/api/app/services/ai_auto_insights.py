@@ -12,7 +12,15 @@ from ..database import get_supabase
 
 logger = logging.getLogger(__name__)
 
-_OFFLINE_SOURCE_NAMES = {"pos", "in_store", "offline", "draft_order", "draft"}
+_OFFLINE_SOURCE_NAMES = {
+    "pos",
+    "in_store",
+    "offline",
+    "draft_order",
+    "shopify_draft_order",
+    "draft",
+    "exchange",
+}
 
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
@@ -56,7 +64,10 @@ def _save_rule_insight(sb, client_uuid: str, ins: dict) -> bool:
 def _online_orders(sb, client_uuid: str, start: str, end: str | None = None) -> list[dict]:
     q = (
         sb.table("orders")
-        .select("total_price, utm_source, source_name, capi_sent, google_match_type, created_at, is_first_purchase")
+        .select(
+            "total_price, utm_source, order_source_name, cancelled_at, "
+            "capi_sent, google_match_type, created_at, is_first_purchase"
+        )
         .eq("client_id", client_uuid)
         .eq("financial_status", "paid")
         .gt("total_price", 0)
@@ -67,7 +78,8 @@ def _online_orders(sb, client_uuid: str, start: str, end: str | None = None) -> 
     rows = q.execute()
     return [
         r for r in (rows.data or [])
-        if str(r.get("source_name") or "").lower() not in _OFFLINE_SOURCE_NAMES
+        if not r.get("cancelled_at")
+        and str(r.get("order_source_name") or "").lower() not in _OFFLINE_SOURCE_NAMES
     ]
 
 

@@ -1,0 +1,105 @@
+"""Isolated unit tests for ai_auto_insights (_online_orders & 4 order-based rules)."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+from app.services import ai_auto_insights
+
+
+def _mock_sb_orders(rows_sequence: list[list[dict]]):
+    """Build a mock Supabase client capturing the selected columns on `orders`."""
+    sb = MagicMock()
+    selected_cols: list[str] = []
+    call_idx = {"i": 0}
+
+    def _table(name: str):
+        t = MagicMock()
+        if name == "orders":
+            def _select(cols: str):
+                selected_cols.append(cols)
+                q = MagicMock()
+                q.eq.return_value = q
+                q.gt.return_value = q
+                q.gte.return_value = q
+                q.lt.return_value = q
+
+                def _exec():
+                    idx = min(call_idx["i"], len(rows_sequence) - 1)
+                    call_idx["i"] += 1
+                    return SimpleNamespace(data=rows_sequence[idx])
+
+                q.execute.side_effect = _exec
+                return q
+
+            t.select.side_effect = _select
+        return t
+
+    sb.table.side_effect = _table
+    return sb, selected_cols
+
+
+def test_online_orders_uses_order_source_name_and_excludes_offline_and_cancelled():
+    rows = [
+        {"total_price": 100.0, "order_source_name": "web", "cancelled_at": None},
+        {"total_price": 200.0, "order_source_name": None, "cancelled_at": None},
+        {"total_price": 300.0, "order_source_name": "pos", "cancelled_at": None},
+        {"total_price": 400.0, "order_source_name": "shopify_draft_order", "cancelled_at": None},
+        {"total_price": 500.0, "order_source_name": "web", "cancelled_at": "2026-12-10T12:00:00Z"},
+    ]
+    sb, selected_cols = _mock_sb_orders([rows])
+
+    out = ai_auto_insights._online_orders(sb, "client-1", "2026-12-01T00:00:00+00:00")
+
+    assert len(selected_cols) == 1
+    assert "order_source_name" in selected_cols[0]
+    assert ", source_name" not in selected_cols[0]
+    assert [r["total_price"] for r in out] == [100.0, 200.0]
+
+
+def test_all_four_order_based_rule_checks_execute_cleanly():
+    now = datetime(2026, 12, 11, 7, 30, 0, tzinfo=timezone.utc)
+    # 1. Revenue anomaly: yesterday = 100, prev 4 days = 1000 each -> drop 90%
+    yday_rows = [{"total_price": 100.0, "order_source_name": "web", "cancelled_at": None, "created_at": "2026-12-10T10:00:00Z"}]
+    week_rows = [
+        {"total_price": 1000.0, "order_source_name": "web", "cancelled_at": None, "created_at": f"2026-12-0{d}T10:00:00Z"}
+        for d in (6, 7, 8, 9)
+    ]
+    sb_rev, cols_rev = _mock_sb_orders([yday_rows, week_rows])
+    ins_rev = ai_auto_insights._check_revenue_anomaly(sb_rev, "c1", now)
+    assert ins_rev is not None and ins_rev["data"]["rule_key"] == "revenue_anomaly"
+    assert all("order_source_name" in c for c in cols_rev)
+
+    # 2. CAPI coverage: 2/6 sent = 33% -> critical
+    capi_rows = [
+        {"total_price": 100.0, "order_source_name": "web", "cancelled_at": None, "capi_sent": i < 2}
+        for i in range(6)
+    ]
+    sb_capi, _ = _mock_sb_orders([capi_rows])
+    ins_capi = ai_auto_insights._check_capi_coverage(sb_capi, "c1", now)
+    assert ins_capi is not None and ins_capi["data"]["rule_key"] == "capi_coverage"
+
+    # 3. GCLID coverage: 1/6 google orders with gclid = 17% -> warning
+    gclid_rows = [
+        {
+            "total_price": 100.0,
+            "order_source_name": "web",
+            "cancelled_at": None,
+            "utm_source": "google",
+            "google_match_type": "gclid" if i == 0 else "enhanced_only",
+        }
+        for i in range(6)
+    ]
+    sb_gclid, _ = _mock_sb_orders([gclid_rows])
+    ins_gclid = ai_auto_insights._check_gclid_coverage(sb_gclid, "c1", now)
+    assert ins_gclid is not None and ins_gclid["data"]["rule_key"] == "gclid_coverage"
+
+    # 4. Retention: 0/12 returning -> critical
+    ret_rows = [
+        {"total_price": 100.0, "order_source_name": "web", "cancelled_at": None, "is_first_purchase": True}
+        for _ in range(12)
+    ]
+    sb_ret, _ = _mock_sb_orders([ret_rows])
+    ins_ret = ai_auto_insights._check_retention(sb_ret, "c1", now)
+    assert ins_ret is not None and ins_ret["data"]["rule_key"] == "retention_low"
