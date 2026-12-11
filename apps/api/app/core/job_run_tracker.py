@@ -47,9 +47,11 @@ def run_tracked_job(
 
     status = "SUCCEEDED"
     error_text: Optional[str] = None
+    warning_text: Optional[str] = None
     rows_count: Optional[int] = None
     clients_count: Optional[int] = None
     errors_count = 0
+    warnings_count = 0
 
     try:
         res = fn()
@@ -58,6 +60,10 @@ def run_tracked_job(
                 rows_count = int(res["rows"])
             if "clients" in res and res["clients"] is not None:
                 clients_count = int(res["clients"])
+            raw_warnings = res.get("warnings")
+            if isinstance(raw_warnings, list) and raw_warnings:
+                warnings_count = len(raw_warnings)
+                warning_text = "WARNINGS: " + "; ".join(str(w)[:120] for w in raw_warnings[:5])
             raw_errors = res.get("errors")
             if isinstance(raw_errors, list):
                 errors_count = len(raw_errors)
@@ -88,6 +94,8 @@ def run_tracked_job(
         meta_parts.append(f"rows={rows_count}")
     if errors_count:
         meta_parts.append(f"errors={errors_count}")
+    if warnings_count:
+        meta_parts.append(f"warnings={warnings_count}")
 
     logger.info(
         "core_job_runs: job=%s run_key=%s status=%s %s",
@@ -97,9 +105,11 @@ def run_tracked_job(
         " ".join(meta_parts),
     )
 
+    detail_parts = [p for p in (error_text, warning_text) if p]
+    detail_joined = " | ".join(detail_parts)
     persisted_error: Optional[str] = None
-    if status == "FAILED" or error_text:
-        persisted_error = f"{' '.join(meta_parts)} | {error_text}"[:500] if error_text else " ".join(meta_parts)[:500]
+    if status == "FAILED" or detail_joined:
+        persisted_error = f"{' '.join(meta_parts)} | {detail_joined}"[:500] if detail_joined else " ".join(meta_parts)[:500]
 
     try:
         sb.table("core_job_runs").update({
@@ -118,5 +128,6 @@ def run_tracked_job(
         "clients":     clients_count,
         "rows":        rows_count,
         "errors":      errors_count,
+        "warnings":    warnings_count,
         "error":       persisted_error,
     }

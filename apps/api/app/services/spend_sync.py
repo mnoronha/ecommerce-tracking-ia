@@ -310,6 +310,27 @@ def _upsert_spend(client_id: str, channel: str, target_date: date, metrics: dict
 # ── Scheduler entry point ─────────────────────────────────────────────────────
 
 DEFAULT_DAILY_LOOKBACK_DAYS = 3
+_OPTIONAL_SPEND_CHANNELS = frozenset({"tiktok_ads", "pinterest_ads"})
+
+
+def _active_optional_channel_pairs(sb, lookback_days: int = 90) -> set[tuple[str, str]]:
+    """Return `(client_id, channel)` pairs for optional channels (TikTok/Pinterest) that have real recent spend history."""
+    cutoff = (datetime.now(timezone.utc).date() - timedelta(days=lookback_days)).isoformat()
+    try:
+        res = (
+            sb.table("ad_spend")
+            .select("client_id, channel")
+            .in_("channel", list(_OPTIONAL_SPEND_CHANNELS))
+            .gte("date", cutoff)
+            .execute()
+        )
+        return {
+            (str(r["client_id"]), str(r["channel"]))
+            for r in (res.data or [])
+            if r.get("client_id") and r.get("channel")
+        }
+    except Exception:
+        return set()
 
 
 def run_daily_spend_sync(lookback_days: int = DEFAULT_DAILY_LOOKBACK_DAYS) -> dict:
@@ -317,6 +338,8 @@ def run_daily_spend_sync(lookback_days: int = DEFAULT_DAILY_LOOKBACK_DAYS) -> di
     Pull rolling `D-lookback_days .. D-1` ad spend (default 3 days) for every active
     client and upsert idempotently into `ad_spend`. Rolling 3-day window automatically
     self-heals single-day outages (e.g. DB/API maintenance windows) without extra jobs.
+    Inactive optional channels (TikTok/Pinterest without recent spend history) record
+    warnings rather than fatal errors so the job stays `SUCCEEDED`.
     Called daily at 06:00 UTC.
     """
     days_n = max(1, int(lookback_days))
@@ -339,15 +362,20 @@ def run_daily_spend_sync(lookback_days: int = DEFAULT_DAILY_LOOKBACK_DAYS) -> di
         )
     except Exception as exc:
         logger.error("spend_sync: clients query failed: %s", exc)
-        return {"clients": 0, "rows": 0, "days": days_n, "errors": [f"clients_query: {type(exc).__name__}"]}
+        return {"clients": 0, "rows": 0, "days": days_n, "errors": [f"clients_query: {type(exc).__name__}"], "warnings": []}
 
+    active_optional = _active_optional_channel_pairs(sb)
     rows_written = 0
     errors: list[str] = []
+    warnings: list[str] = []
     client_rows = clients.data or []
 
     for c in client_rows:
         crypto.decrypt_client_secrets(c)
         pixel = c.get("client_id") or c.get("pixel_id") or c["id"]
+        cid = str(c["id"])
+        # Short-circuit inactive optional channels after 1st failed date to avoid 3x noise
+        failed_inactive_optional: set[str] = set()
 
         for target_date in target_dates:
             # ── Meta Ads ──────────────────────────────────────────────────
@@ -380,8 +408,12 @@ def run_daily_spend_sync(lookback_days: int = DEFAULT_DAILY_LOOKBACK_DAYS) -> di
                 else:
                     errors.append(f"{pixel}/google_ads/{target_date}")
 
-            # ── TikTok ────────────────────────────────────────────────────
-            if c.get("tiktok_advertiser_id") and c.get("tiktok_access_token"):
+            # ── TikTok (optional channel) ─────────────────────────────────
+            if (
+                c.get("tiktok_advertiser_id")
+                and c.get("tiktok_access_token")
+                and "tiktok_ads" not in failed_inactive_optional
+            ):
                 metrics = _fetch_tiktok_spend(
                     advertiser_id=c["tiktok_advertiser_id"],
                     access_token=c["tiktok_access_token"],
@@ -391,11 +423,20 @@ def run_daily_spend_sync(lookback_days: int = DEFAULT_DAILY_LOOKBACK_DAYS) -> di
                     _upsert_spend(c["id"], "tiktok_ads", target_date, metrics)
                     rows_written += 1
                     logger.info("spend_sync: tiktok_ads %s %s → R$%.2f", pixel, target_date, metrics["spend"])
-                else:
+                elif (cid, "tiktok_ads") in active_optional:
                     errors.append(f"{pixel}/tiktok_ads/{target_date}")
+                else:
+                    failed_inactive_optional.add("tiktok_ads")
+                    msg = f"{pixel}/tiktok_ads (inactive channel skipped)"
+                    warnings.append(msg)
+                    logger.warning("spend_sync: %s", msg)
 
-            # ── Pinterest ─────────────────────────────────────────────────
-            if c.get("pinterest_ad_account_id") and c.get("pinterest_access_token"):
+            # ── Pinterest (optional channel) ──────────────────────────────
+            if (
+                c.get("pinterest_ad_account_id")
+                and c.get("pinterest_access_token")
+                and "pinterest_ads" not in failed_inactive_optional
+            ):
                 metrics = _fetch_pinterest_spend(
                     ad_account_id=c["pinterest_ad_account_id"],
                     access_token=c["pinterest_access_token"],
@@ -405,10 +446,21 @@ def run_daily_spend_sync(lookback_days: int = DEFAULT_DAILY_LOOKBACK_DAYS) -> di
                     _upsert_spend(c["id"], "pinterest_ads", target_date, metrics)
                     rows_written += 1
                     logger.info("spend_sync: pinterest_ads %s %s → R$%.2f", pixel, target_date, metrics["spend"])
-                else:
+                elif (cid, "pinterest_ads") in active_optional:
                     errors.append(f"{pixel}/pinterest_ads/{target_date}")
+                else:
+                    failed_inactive_optional.add("pinterest_ads")
+                    msg = f"{pixel}/pinterest_ads (inactive channel skipped)"
+                    warnings.append(msg)
+                    logger.warning("spend_sync: %s", msg)
 
-    return {"clients": len(client_rows), "rows": rows_written, "days": days_n, "errors": errors}
+    return {
+        "clients": len(client_rows),
+        "rows": rows_written,
+        "days": days_n,
+        "errors": errors,
+        "warnings": warnings,
+    }
 
 
 def run_overnight_spend_gap_backfill(
