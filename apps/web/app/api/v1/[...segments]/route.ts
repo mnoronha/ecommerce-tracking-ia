@@ -93,6 +93,8 @@ export async function GET(
 
   const upstream = new URL(`/agency/v1/${path}`, _BASE)
   req.nextUrl.searchParams.forEach((v, k) => upstream.searchParams.set(k, v))
+  // Never trust browser-supplied `audience` param; server derives it strictly from session role.
+  upstream.searchParams.delete('audience')
 
   if (callerKind === 'portal') {
     applyPortalV1QueryGuards(segments, upstream.searchParams)

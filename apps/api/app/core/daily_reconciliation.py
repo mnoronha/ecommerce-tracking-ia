@@ -669,3 +669,148 @@ def evaluate_data_health_rules(client_uuid: str, client_id: str, *, sb=None) -> 
             resolved += 1
 
     return {"created": created, "updated": updated, "resolved": resolved, "fired": len(fired)}
+
+
+# ── Per-Client Portal Rollout Flag (OFF by default) ───────────────────────────
+
+PORTAL_REVENUE_V2_DATA_HEALTH_FLAG = "portal_revenue_v2_data_health_enabled"
+
+
+def is_portal_revenue_v2_data_health_enabled(client_truth: Optional[dict]) -> bool:
+    """Return True ONLY when the agency explicitly opted this client's portal into
+    Receita v2 + Data Health (`core_client_truth.client_truth.portal_revenue_v2_data_health_enabled`).
+    Defaults strictly to False for every client.
+    """
+    if not isinstance(client_truth, dict):
+        return False
+    return client_truth.get(PORTAL_REVENUE_V2_DATA_HEALTH_FLAG) is True
+
+
+def apply_portal_revenue_audience_filter(
+    raw_metrics: list[dict],
+    *,
+    audience: str,
+    portal_flag_enabled: bool,
+    v1_fallback: Optional[float] = None,
+) -> list[dict]:
+    """Enforce audience separation for `GET /agency/v1/clients/{client_id}/metrics`:
+
+    - Agency view (`audience == 'agency'`) or opted-in portal (`portal_flag_enabled=True`):
+      receives canonical Receita v2 (`revenue_business`) and MER v2 (`mer`).
+    - Default client portal (`audience == 'portal'` and `portal_flag_enabled=False`):
+      keeps the client's legacy Receita v1 (`revenue_business_v1` or `v1_fallback`)
+      and recomputes `mer` on v1 so portal numbers do not jump before client notice.
+      Auxiliary `revenue_business_v1` / `revenue_business_v2` keys are stripped.
+    """
+    if audience != "portal" or portal_flag_enabled:
+        return list(raw_metrics)
+
+    by_key = {m.get("metric_key"): m for m in raw_metrics if isinstance(m, dict)}
+    v1_entry = by_key.get("revenue_business_v1")
+    v1_val = v1_entry.get("value") if isinstance(v1_entry, dict) else None
+    if v1_val is None and v1_fallback is not None:
+        v1_val = float(v1_fallback)
+
+    spend_entry = by_key.get("total_spend")
+    total_spend = spend_entry.get("value") if isinstance(spend_entry, dict) else None
+
+    out: list[dict] = []
+    for m in raw_metrics:
+        if not isinstance(m, dict):
+            continue
+        k = m.get("metric_key")
+        if k in ("revenue_business_v1", "revenue_business_v2"):
+            continue
+        cloned = dict(m)
+        if k == "revenue_business" and v1_val is not None:
+            cloned["value"] = round(float(v1_val), 2)
+        elif k == "mer" and v1_val is not None and total_spend is not None and float(total_spend) > 0:
+            cloned["value"] = round(float(v1_val) / float(total_spend), 4)
+        out.append(cloned)
+    return out
+
+
+def load_client_data_health_view(
+    client_uuid: str,
+    client_id: str,
+    *,
+    days: int = 30,
+    channel_scope: str = "online",
+    portal_flag_enabled: bool = False,
+    sb=None,
+) -> dict[str, Any]:
+    """Assemble the agency (or opted-in portal) Data Health + Receita v2 contract."""
+    db = sb or get_supabase()
+    today = datetime.now(timezone.utc).date()
+    start_date = (today - timedelta(days=max(1, int(days)))).isoformat()
+
+    sources = (
+        db.table("core_data_sources")
+        .select(
+            "source_system, source_key, source_state, health_state, sla_hours, "
+            "completeness_30d, missing_days_30d, last_data_at, last_attempt_at, last_error"
+        )
+        .eq("client_id", client_id)
+        .order("source_system")
+        .execute()
+    ).data or []
+
+    recon_rows = (
+        db.table("core_daily_reconciliation")
+        .select(
+            "date, channel_scope, revenue_metric_version, orders_count, cancelled_orders_count, "
+            "gross_sales, discounts_total, refunds_total, shipping_total, tax_total, "
+            "net_merchandise_revenue_v2, legacy_revenue_v1, ad_spend_total, ad_spend_google, "
+            "ad_spend_meta, mer_v2, mer_v1, ga4_purchases, ga4_revenue, "
+            "webhooks_received, webhooks_rejected, tracking_capture_rate, "
+            "reconciliation_status, notes"
+        )
+        .eq("client_id", client_uuid)
+        .eq("channel_scope", channel_scope)
+        .gte("date", start_date)
+        .order("date", desc=True)
+        .execute()
+    ).data or []
+
+    has_pos_scope = any(
+        isinstance(r.get("notes"), dict) and r["notes"].get("mer_scope_note")
+        for r in recon_rows
+    )
+    partially_paid_orders = sum(
+        int((r.get("notes") or {}).get("partially_paid_orders_count") or 0)
+        for r in recon_rows
+        if isinstance(r.get("notes"), dict)
+    )
+    partially_paid_amount = round(
+        sum(
+            float((r.get("notes") or {}).get("partially_paid_amount") or 0.0)
+            for r in recon_rows
+            if isinstance(r.get("notes"), dict)
+        ),
+        2,
+    )
+    total_v2 = round(sum(float(r.get("net_merchandise_revenue_v2") or 0.0) for r in recon_rows), 2)
+    total_v1 = round(sum(float(r.get("legacy_revenue_v1") or 0.0) for r in recon_rows), 2)
+    total_spend = round(sum(float(r.get("ad_spend_total") or 0.0) for r in recon_rows), 2)
+
+    return {
+        "client_id": client_id,
+        "channel_scope": channel_scope,
+        "days": int(days),
+        "revenue_metric_version": "v2",
+        "portal_revenue_v2_data_health_enabled": bool(portal_flag_enabled),
+        "revenue_definition_note": REVENUE_DEFINITION_NOTE_V2,
+        "mer_scope_note": MER_ONLINE_INCLUDES_PHYSICAL_NOTE if (has_pos_scope and channel_scope == "online") else None,
+        "summary": {
+            "net_merchandise_revenue_v2": total_v2,
+            "legacy_revenue_v1": total_v1,
+            "ad_spend_total": total_spend,
+            "mer_v2": round(total_v2 / total_spend, 4) if total_spend > 0 else None,
+            "mer_v1": round(total_v1 / total_spend, 4) if total_spend > 0 else None,
+            "partially_paid_label": "pendente de pagamento",
+            "partially_paid_orders_count": partially_paid_orders,
+            "partially_paid_amount": partially_paid_amount,
+        },
+        "sources": sources,
+        "daily_reconciliation": recon_rows,
+    }

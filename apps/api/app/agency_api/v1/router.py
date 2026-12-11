@@ -766,6 +766,46 @@ def get_pipeline_health(
 
 # ── GET /clients/{client_id}/metrics ─────────────────────────────────────────
 
+def _load_latest_client_truth(slug: str) -> dict:
+    """Load latest `client_truth` JSONB for `slug` (returns {} on absence/error)."""
+    try:
+        res = (
+            _get_db().table("core_client_truth")
+            .select("client_truth")
+            .eq("client_id", slug)
+            .order("valid_from", desc=True)
+            .limit(1)
+            .execute()
+        )
+        if res.data and isinstance(res.data[0].get("client_truth"), dict):
+            return res.data[0]["client_truth"]
+    except Exception as exc:
+        logger.debug("_load_latest_client_truth(%s): %s", slug, exc)
+    return {}
+
+
+def _sum_reconciliation_v1_revenue(client_uuid: Optional[str], start: date, end: date) -> Optional[float]:
+    """Sum `core_daily_reconciliation.legacy_revenue_v1` across `[start, end]` as fallback for pre-v1 snapshots."""
+    if not client_uuid:
+        return None
+    try:
+        rows = (
+            _get_db().table("core_daily_reconciliation")
+            .select("legacy_revenue_v1")
+            .eq("client_id", client_uuid)
+            .eq("channel_scope", "online")
+            .gte("date", start.isoformat())
+            .lte("date", end.isoformat())
+            .execute()
+        ).data or []
+        vals = [float(r["legacy_revenue_v1"]) for r in rows if r.get("legacy_revenue_v1") is not None]
+        if vals:
+            return round(sum(vals), 2)
+    except Exception:
+        pass
+    return None
+
+
 @router.get(
     "/clients/{client_id}/metrics",
     summary="Metric contract — live or certified view",
@@ -776,6 +816,7 @@ def get_metrics(
     period: Optional[str] = Query(None, description="YYYY-MM-DD:YYYY-MM-DD"),
     grain: Optional[str] = Query("day"),
     view: Optional[str] = Query("live", pattern="^(live|certified)$"),
+    audience: str = Query("agency", pattern="^(agency|portal)$"),
     _auth: Annotated[AuthContext, Depends(SCOPE_READ_ANY)] = None,
 ) -> MetricContract:
     view_str = view or "live"
@@ -889,6 +930,28 @@ def get_metrics(
     except ValueError:
         pass
 
+    if audience == "portal":
+        from ...core.daily_reconciliation import (
+            apply_portal_revenue_audience_filter,
+            is_portal_revenue_v2_data_health_enabled,
+        )
+        client_truth = _load_latest_client_truth(slug)
+        portal_v2_on = is_portal_revenue_v2_data_health_enabled(client_truth)
+        if not portal_v2_on:
+            has_v1_in_snap = any(
+                isinstance(m, dict) and m.get("metric_key") == "revenue_business_v1" and m.get("value") is not None
+                for m in raw_metrics
+            )
+            v1_fb = None if has_v1_in_snap else _sum_reconciliation_v1_revenue(
+                client_meta.get("id"), snap_start, snap_end
+            )
+            raw_metrics = apply_portal_revenue_audience_filter(
+                raw_metrics,
+                audience="portal",
+                portal_flag_enabled=False,
+                v1_fallback=v1_fb,
+            )
+
     metrics = [
         MetricValue(
             metric_key=m["metric_key"],
@@ -923,6 +986,104 @@ def get_metrics(
         metrics=metrics,
         health=health_out,
     )
+
+
+# ── GET /clients/{client_id}/data-health & PATCH /portal-flags ───────────────
+
+@router.get(
+    "/clients/{client_id}/data-health",
+    summary="Data Health + Receita v2 (agency view; portal gated by per-client flag)",
+)
+def get_client_data_health(
+    client_id: str,
+    days: int = Query(30, ge=1, le=90),
+    channel_scope: str = Query("online", pattern="^(online|pos|all)$"),
+    audience: str = Query("agency", pattern="^(agency|portal)$"),
+    _auth: Annotated[AuthContext, Depends(SCOPE_READ_ANY)] = None,
+) -> dict:
+    from ...core.daily_reconciliation import (
+        is_portal_revenue_v2_data_health_enabled,
+        load_client_data_health_view,
+    )
+
+    client_meta = _load_client_meta(client_id)
+    if not client_meta:
+        raise HTTPException(404, f"client not found: {client_id!r}")
+
+    slug = client_meta.get("client_id") or client_id
+    client_truth = _load_latest_client_truth(slug)
+    portal_flag = is_portal_revenue_v2_data_health_enabled(client_truth)
+
+    if audience == "portal" and not portal_flag:
+        raise HTTPException(403, "data_health_portal_disabled")
+
+    return load_client_data_health_view(
+        client_uuid=str(client_meta["id"]),
+        client_id=slug,
+        days=days,
+        channel_scope=channel_scope,
+        portal_flag_enabled=portal_flag,
+        sb=_get_db(),
+    )
+
+
+@router.patch(
+    "/clients/{client_id}/portal-flags",
+    summary="Toggle per-client portal rollout flags (agency admin only)",
+)
+def update_client_portal_flags(
+    client_id: str,
+    payload: dict,
+    _auth: Annotated[AuthContext, Depends(SCOPE_ADMIN_ONLY)] = None,
+) -> dict:
+    from ...core.daily_reconciliation import PORTAL_REVENUE_V2_DATA_HEALTH_FLAG
+
+    client_meta = _load_client_meta(client_id)
+    if not client_meta:
+        raise HTTPException(404, f"client not found: {client_id!r}")
+
+    if PORTAL_REVENUE_V2_DATA_HEALTH_FLAG not in payload or not isinstance(
+        payload[PORTAL_REVENUE_V2_DATA_HEALTH_FLAG], bool
+    ):
+        raise HTTPException(
+            422,
+            f"boolean field {PORTAL_REVENUE_V2_DATA_HEALTH_FLAG!r} is required",
+        )
+
+    slug = client_meta.get("client_id") or client_id
+    new_val = bool(payload[PORTAL_REVENUE_V2_DATA_HEALTH_FLAG])
+    db = _get_db()
+    latest_res = (
+        db.table("core_client_truth")
+        .select("client_version, client_truth, target_version, target_truth, conversion_map_version")
+        .eq("client_id", slug)
+        .order("valid_from", desc=True)
+        .limit(1)
+        .execute()
+    )
+    latest = latest_res.data[0] if latest_res.data else {}
+    updated_truth = dict(latest.get("client_truth") or {})
+    updated_truth[PORTAL_REVENUE_V2_DATA_HEALTH_FLAG] = new_val
+    next_version = int(latest.get("client_version") or 0) + 1
+    db.table("core_client_truth").insert({
+        "client_id": slug,
+        "client_version": next_version,
+        "client_truth": updated_truth,
+        "target_version": int(latest.get("target_version") or 1),
+        "target_truth": latest.get("target_truth") or {},
+        "conversion_map_version": int(latest.get("conversion_map_version") or 1),
+        "write_meta": {
+            "source": "portal_flags_patch",
+            "flag": PORTAL_REVENUE_V2_DATA_HEALTH_FLAG,
+            "value": new_val,
+        },
+    }).execute()
+
+    return {
+        "client_id": slug,
+        "client_version": next_version,
+        PORTAL_REVENUE_V2_DATA_HEALTH_FLAG: new_val,
+    }
 
 
 # ── GET /clients/{client_id}/entity-performance ──────────────────────────────

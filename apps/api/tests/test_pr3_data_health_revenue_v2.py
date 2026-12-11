@@ -208,3 +208,76 @@ def test_rules_dh01_tr01_rv01_distinguish_lgpd_consent_from_failures_and_block_m
     assert "RV-01:lk-uuid:phantom_null_orders" in fps
     assert "RV-01:lk-uuid:refund_spike" in fps
     assert "RV-01:lk-uuid:mer_uncertified_spend_gap" in fps
+
+
+def test_portal_revenue_v2_and_data_health_flag_defaults_off_and_is_per_client():
+    import importlib
+    from unittest.mock import patch
+    import pytest
+    from fastapi import HTTPException
+    v1_router = importlib.import_module("app.agency_api.v1.router")
+    from app.core.daily_reconciliation import (
+        PORTAL_REVENUE_V2_DATA_HEALTH_FLAG,
+        apply_portal_revenue_audience_filter,
+        is_portal_revenue_v2_data_health_enabled,
+    )
+
+    # Flag strictly defaults to False when missing, None, False, or non-bool
+    assert is_portal_revenue_v2_data_health_enabled(None) is False
+    assert is_portal_revenue_v2_data_health_enabled({}) is False
+    assert is_portal_revenue_v2_data_health_enabled({PORTAL_REVENUE_V2_DATA_HEALTH_FLAG: False}) is False
+    assert is_portal_revenue_v2_data_health_enabled({PORTAL_REVENUE_V2_DATA_HEALTH_FLAG: "true"}) is False
+    assert is_portal_revenue_v2_data_health_enabled({PORTAL_REVENUE_V2_DATA_HEALTH_FLAG: True}) is True
+
+    raw_metrics = [
+        {"metric_key": "revenue_business", "value": 900.0, "unit": "BRL", "value_status": "OK"},
+        {"metric_key": "revenue_business_v1", "value": 1000.0, "unit": "BRL", "value_status": "OK"},
+        {"metric_key": "total_spend", "value": 200.0, "unit": "BRL", "value_status": "OK"},
+        {"metric_key": "mer", "value": 4.5, "unit": "x", "value_status": "OK"},
+    ]
+
+    # Agency ALWAYS sees v2 (900 / 200 = 4.5)
+    ag_metrics = apply_portal_revenue_audience_filter(raw_metrics, audience="agency", portal_flag_enabled=False)
+    ag_by_k = {m["metric_key"]: m["value"] for m in ag_metrics}
+    assert ag_by_k["revenue_business"] == 900.0
+    assert ag_by_k["mer"] == 4.5
+
+    # Portal with flag OFF (default) stays on legacy v1 (1000 / 200 = 5.0) and hides v1/v2 aux keys
+    portal_off = apply_portal_revenue_audience_filter(raw_metrics, audience="portal", portal_flag_enabled=False)
+    off_by_k = {m["metric_key"]: m["value"] for m in portal_off}
+    assert off_by_k["revenue_business"] == 1000.0
+    assert off_by_k["mer"] == 5.0
+    assert "revenue_business_v1" not in off_by_k
+
+    # Portal with per-client flag ON receives v2 (900 / 200 = 4.5)
+    portal_on = apply_portal_revenue_audience_filter(raw_metrics, audience="portal", portal_flag_enabled=True)
+    on_by_k = {m["metric_key"]: m["value"] for m in portal_on}
+    assert on_by_k["revenue_business"] == 900.0
+    assert on_by_k["mer"] == 4.5
+
+    # Endpoint /data-health: 403 for portal when flag OFF, 200 for agency, 200 for portal when flag ON
+    fake_meta = {"id": "00000000-0000-0000-0000-000000000001", "client_id": "lk-sneakers"}
+    fake_payload = {"client_id": "lk-sneakers", "revenue_metric_version": "v2", "sources": [], "daily_reconciliation": []}
+
+    with patch.object(v1_router, "_load_client_meta", return_value=fake_meta), \
+         patch.object(v1_router, "_load_latest_client_truth", return_value={}), \
+         patch.object(v1_router, "_get_db", return_value=None), \
+         patch("app.core.daily_reconciliation.load_client_data_health_view", return_value=fake_payload):
+        # Portal blocked by default
+        with pytest.raises(HTTPException) as exc_info:
+            v1_router.get_client_data_health("lk-sneakers", days=30, channel_scope="online", audience="portal")
+        assert exc_info.value.status_code == 403
+        assert exc_info.value.detail == "data_health_portal_disabled"
+
+        # Agency allowed even with portal flag OFF
+        res_ag = v1_router.get_client_data_health("lk-sneakers", days=30, channel_scope="online", audience="agency")
+        assert res_ag["revenue_metric_version"] == "v2"
+
+    # When agency turns flag ON for this client, portal gets 200
+    with patch.object(v1_router, "_load_client_meta", return_value=fake_meta), \
+         patch.object(v1_router, "_load_latest_client_truth", return_value={PORTAL_REVENUE_V2_DATA_HEALTH_FLAG: True}), \
+         patch.object(v1_router, "_get_db", return_value=None), \
+         patch("app.core.daily_reconciliation.load_client_data_health_view", return_value=fake_payload):
+        res_portal_on = v1_router.get_client_data_health("lk-sneakers", days=30, channel_scope="online", audience="portal")
+        assert res_portal_on["revenue_metric_version"] == "v2"
+

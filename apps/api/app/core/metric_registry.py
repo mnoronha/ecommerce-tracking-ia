@@ -39,6 +39,11 @@ METRIC_REGISTRY: dict[str, MetricDef] = {
         source_system="shopify", unit="BRL", aggregation="sum",
         zero_semantics="no_sales", currency="BRL",
     ),
+    "revenue_business_v1": MetricDef(
+        key="revenue_business_v1", domain=MetricDomain.BUSINESS,
+        source_system="shopify", unit="BRL", aggregation="sum",
+        zero_semantics="no_sales", currency="BRL",
+    ),
     "orders_count": MetricDef(
         key="orders_count", domain=MetricDomain.BUSINESS,
         source_system="shopify", unit="orders", aggregation="count",

@@ -593,7 +593,7 @@ def run_pipeline(
             client_uuid=str(client_uuid),
             client_id=client_id,
             target_dates=trailing_dates,
-            client_timezone=client_timezone,
+            client_timezone=tz,
         )
     except Exception as exc_recon:
         logger.debug("pipeline: daily_reconciliation skipped for %s: %s", client_id, exc_recon)

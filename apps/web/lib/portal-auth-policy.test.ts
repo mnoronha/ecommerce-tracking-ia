@@ -138,10 +138,16 @@ test('forces status=PUBLISHED server-side for portal report queries and filters 
   applyPortalV1QueryGuards(['clients', 'dipua-qe5p', 'reports'], legacyParams)
   assert.equal(legacyParams.get('status'), 'PUBLISHED')
 
-  // Non-report queries are not mutated
-  const metricsParams = new URLSearchParams({ period: '7d' })
+  // Metrics & data-health force audience=portal server-side (preventing ?audience=agency spoofing)
+  const metricsParams = new URLSearchParams({ period: '7d', audience: 'agency' })
   applyPortalV1QueryGuards(['clients', 'dipua-qe5p', 'metrics'], metricsParams)
   assert.equal(metricsParams.get('status'), null)
+  assert.equal(metricsParams.get('audience'), 'portal')
+
+  const dhParams = new URLSearchParams({ days: '30', audience: 'agency' })
+  applyPortalV1QueryGuards(['clients', 'dipua-qe5p', 'data-health'], dhParams)
+  assert.equal(dhParams.get('audience'), 'portal')
+  assert.equal(isPortalV1GetAllowed(['clients', 'dipua-qe5p', 'data-health'], 'dipua-qe5p'), true)
 
   // Task response filtering strips INTERNAL_ONLY tasks
   const filteredTasks = filterPortalV1ResponseBody(['clients', 'dipua-qe5p', 'tasks'], [
