@@ -22,6 +22,7 @@ Zero orders in a period = 0 revenue (valid state, not absence).
 from __future__ import annotations
 
 import logging
+import os
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
@@ -30,6 +31,41 @@ from ...core.dqg import CollectionResult
 from ...database import get_supabase
 
 logger = logging.getLogger(__name__)
+
+REVENUE_DEFINITION_NOTE_V2 = (
+    "Receita líquida de mercadoria (v2): pedidos pagos e parcialmente reembolsados, "
+    "sem cancelados, frete, impostos, descontos nem reembolsos. "
+    "Pedidos partially_paid aparecem separados como 'pendente de pagamento'."
+)
+
+MER_ONLINE_INCLUDES_PHYSICAL_NOTE = (
+    "MER online divide a receita líquida online pelo investimento total de mídia, "
+    "inclusive campanhas que geram fluxo para a loja física."
+)
+
+
+def revenue_net_merch_v2_enabled() -> bool:
+    raw = os.getenv("REVENUE_NET_MERCH_ENABLED", "true").strip().lower()
+    return raw not in ("0", "false", "off", "no")
+
+
+def compute_order_net_merchandise_v2(row: dict, refunded_amount: float = 0.0) -> float:
+    """Canonical v2 net merchandise revenue per eligible order (`paid` / `partially_refunded`, not cancelled).
+
+    Formula: `MAX(0, MIN(current_subtotal_price, subtotal_price - refunded_amount))`
+    Excludes shipping, tax, discounts, edits/removals (`current_subtotal_price`) and refunds.
+    Falls back cleanly to `MAX(0, total_price - refunded_amount)` on legacy pre-096 rows
+    where both `subtotal_price` and `current_subtotal_price` are NULL.
+    """
+    ref = max(0.0, float(refunded_amount or 0.0))
+    sub_raw = row.get("subtotal_price")
+    curr_raw = row.get("current_subtotal_price")
+    if sub_raw is not None or curr_raw is not None:
+        sub = float(sub_raw if sub_raw is not None else curr_raw)
+        curr = float(curr_raw if curr_raw is not None else sub)
+        return round(max(0.0, min(curr, sub - ref)), 2)
+    total = float(row.get("total_price") or 0.0)
+    return round(max(0.0, total - min(ref, max(total, 0.0))), 2)
 
 # Sources that are NOT online digital sales — excluded from digital business revenue.
 # Checked against BOTH `order_source_name` (Shopify `source_name`, migration 089)
@@ -143,7 +179,9 @@ def _fetch_candidate_orders(
     buf_end_iso = (end_utc + timedelta(days=1)).isoformat()
 
     cols_v2 = (
-        "id, total_price, currency, platform_source, order_source_name, "
+        "id, total_price, subtotal_price, total_discounts, total_shipping, total_tax, "
+        "current_subtotal_price, current_total_price, "
+        "currency, platform_source, order_source_name, "
         "financial_status, paid_at, created_at, cancelled_at"
     )
     try:
@@ -161,9 +199,7 @@ def _fetch_candidate_orders(
         return resp.data or []
     except Exception as exc:
         err = str(exc).lower()
-        if not any(col in err for col in ("order_source_name", "paid_at", "cancelled_at", "42703", "or_")):
-            # If the mock/query object doesn't support .or_() or .in_() (e.g. legacy unit test),
-            # try the simpler query shape before giving up.
+        if not any(col in err for col in ("order_source_name", "paid_at", "cancelled_at", "subtotal_price", "42703", "or_")):
             if "attributeerror" not in type(exc).__name__.lower():
                 logger.debug("core/business: v2 query fallback triggered: %s", exc)
 
@@ -292,8 +328,11 @@ def collect_business(
     refunds_by_order = _fetch_refunds_by_order(sb, client_uuid, order_ids)
 
     gross_revenue = 0.0
-    net_revenue = 0.0
+    net_revenue_v2 = 0.0
+    legacy_revenue_v1 = 0.0
     total_refunds_deducted = 0.0
+    shipping_total = 0.0
+    discounts_total = 0.0
 
     for row in in_window_online:
         oid = str(row.get("id") or "")
@@ -302,12 +341,19 @@ def collect_business(
         deducted = min(max(refunded, 0.0), max(total, 0.0))
         gross_revenue += total
         total_refunds_deducted += deducted
-        net_revenue += max(0.0, total - deducted)
+        shipping_total += float(row.get("total_shipping") or 0.0)
+        discounts_total += float(row.get("total_discounts") or 0.0)
+        net_revenue_v2 += compute_order_net_merchandise_v2(row, refunded)
+        if (row.get("financial_status") or "").strip().lower() == "paid" and total > 0:
+            legacy_revenue_v1 += total
 
     count = len(in_window_online)
+    use_v2 = revenue_net_merch_v2_enabled()
+    canonical_revenue = net_revenue_v2 if use_v2 else max(0.0, gross_revenue - total_refunds_deducted)
 
     logger.info(
-        "core/business: client=%s period=%s..%s tz=%s orders=%d gross=%.2f refunds=%.2f net=%.2f "
+        "core/business: client=%s period=%s..%s tz=%s orders=%d gross=%.2f refunds=%.2f "
+        "net_v2=%.2f legacy_v1=%.2f shipping=%.2f metric_version=%s "
         "(excl_pos=%d excl_cancelled=%d excl_tz=%d paid_at_rows=%d)",
         client_id,
         period_start.isoformat(),
@@ -316,7 +362,10 @@ def collect_business(
         count,
         gross_revenue,
         total_refunds_deducted,
-        net_revenue,
+        net_revenue_v2,
+        legacy_revenue_v1,
+        shipping_total,
+        "v2" if use_v2 else "v1",
         excluded_pos,
         excluded_cancelled,
         excluded_outside_tz,
@@ -333,8 +382,13 @@ def collect_business(
         period_end=period_end,
         rows=in_window_online,
         aggregates={
-            "revenue_business": round(net_revenue, 2),
-            "orders_count":     float(count),
+            "revenue_business":    round(canonical_revenue, 2),
+            "revenue_business_v2": round(net_revenue_v2, 2),
+            "revenue_business_v1": round(legacy_revenue_v1, 2),
+            "shipping_total":      round(shipping_total, 2),
+            "discounts_total":     round(discounts_total, 2),
+            "refunds_total":       round(total_refunds_deducted, 2),
+            "orders_count":        float(count),
         },
         collected_at=collected_at,
     )

@@ -14,6 +14,7 @@
 
 export const PORTAL_V1_CLIENT_GET_SUBPATHS: ReadonlySet<string> = new Set([
   'metrics',
+  'data-health',
   'truth',
   'health',
   'changes',
@@ -93,6 +94,15 @@ export function applyPortalV1QueryGuards(
 
   if (isCanonicalReportList || isLegacyClientReports) {
     upstreamParams.set('status', 'PUBLISHED')
+  }
+
+  const isClientMetricsOrDataHealth =
+    segments.length === 3 &&
+    segments[0] === 'clients' &&
+    (segments[2] === 'metrics' || segments[2] === 'data-health')
+
+  if (isClientMetricsOrDataHealth) {
+    upstreamParams.set('audience', 'portal')
   }
 }
 

@@ -326,11 +326,20 @@ def evaluate_operational_alerts(client_id: str) -> dict:
     created  = sum(1 for fp in current_fingerprints if fp not in existing_open)
     updated  = sum(1 for fp in current_fingerprints if fp in existing_open)
 
+    # PR 3: Evaluate deterministic DH-01 / TR-01 / RV-01 rules (best-effort)
+    dh_summary: dict = {}
+    if client_uuid:
+        try:
+            from .daily_reconciliation import evaluate_data_health_rules
+            dh_summary = evaluate_data_health_rules(client_uuid, client_id, sb=sb)
+        except Exception as exc_dh:
+            logger.debug("alert_evaluator: data_health_rules skipped %s: %s", client_id, exc_dh)
+
     logger.info(
-        "alert_evaluator: %s created=%d updated=%d resolved=%d",
-        client_id, created, updated, resolved,
+        "alert_evaluator: %s created=%d updated=%d resolved=%d dh=%s",
+        client_id, created, updated, resolved, dh_summary or "skipped",
     )
-    return {"created": created, "updated": updated, "resolved": resolved}
+    return {"created": created, "updated": updated, "resolved": resolved, "data_health": dh_summary}
 
 
 # ── System-wide evaluation ────────────────────────────────────────────────────
