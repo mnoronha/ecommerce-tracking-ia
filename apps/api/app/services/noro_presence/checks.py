@@ -1557,9 +1557,9 @@ def _check_gbp(slug: str, vertical: str, today: date, *, reviews: bool) -> Check
     access_token = os.getenv(prefix + "_TOKEN")
     if not location or not access_token:
         reason = (
-            "Sem integração autorizada de avaliações (Google Business Profile / reviews)."
+            "acesso ao Perfil da Empresa pendente (avaliações)."
             if reviews
-            else "Sem integração autorizada com o Perfil da Empresa no Google (GBP)."
+            else "acesso ao Perfil da Empresa pendente"
         )
         return _unknown(check_id, reason)
 
