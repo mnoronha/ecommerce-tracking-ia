@@ -16,7 +16,7 @@ from ..agency_api.v1.auth import AuthContext, SCOPE_ADMIN_ONLY
 from ..config import settings
 from ..core.pii import email_hash
 from ..core.security_audit import record_admin_audit
-from ..database import get_supabase
+from ..database import get_supabase, supabase_service_headers
 
 logger = logging.getLogger(__name__)
 router = APIRouter(
@@ -29,11 +29,7 @@ _AUTH_ADMIN_URL = ""  # preenchido dinamicamente via settings.SUPABASE_URL
 
 
 def _auth_headers() -> dict:
-    return {
-        "Authorization": f"Bearer {settings.SUPABASE_SERVICE_KEY}",
-        "apikey": settings.SUPABASE_SERVICE_KEY,
-        "Content-Type": "application/json",
-    }
+    return supabase_service_headers(content_type="application/json")
 
 
 def _admin_url(path: str) -> str:
