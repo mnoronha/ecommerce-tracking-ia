@@ -175,6 +175,33 @@ def _run_meta_ad_window_metrics_retention() -> dict:
     )
 
 
+def _run_google_ads_search_terms_daily() -> dict:
+    from .job_run_tracker import run_tracked_job
+    from ..services import google_ads_search_terms
+    return run_tracked_job(
+        "google_ads_search_terms_daily",
+        google_ads_search_terms.run_daily_search_terms_all_clients,
+    )
+
+
+def _run_google_ads_pmax_search_categories() -> dict:
+    from .job_run_tracker import run_tracked_job
+    from ..services import google_ads_search_terms
+    return run_tracked_job(
+        "google_ads_pmax_search_categories",
+        google_ads_search_terms.run_pmax_categories_all_clients,
+    )
+
+
+def _run_google_ads_search_terms_retention() -> dict:
+    from .job_run_tracker import run_tracked_job
+    from ..services import google_ads_search_terms
+    return run_tracked_job(
+        "google_ads_search_terms_retention",
+        google_ads_search_terms.purge_old_search_terms,
+    )
+
+
 def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundScheduler, dict]:
     """
     Build and configure the APScheduler instance with all Noro Platform jobs.
@@ -437,6 +464,37 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
         hour=11,
         minute=0,
         id="morning_briefing_brt",
+        max_instances=1,
+        misfire_grace_time=3600,
+    )
+
+    # Read-only Google Ads Search Terms (Search/Shopping daily + PMax 2x/wk + 90d retention)
+    scheduler.add_job(
+        _run_google_ads_search_terms_daily,
+        "cron",
+        hour=7,
+        minute=0,
+        id="google_ads_search_terms_daily",
+        max_instances=1,
+        misfire_grace_time=3600,
+    )
+    scheduler.add_job(
+        _run_google_ads_pmax_search_categories,
+        "cron",
+        day_of_week="mon,thu",
+        hour=7,
+        minute=10,
+        id="google_ads_pmax_search_categories",
+        max_instances=1,
+        misfire_grace_time=3600,
+    )
+    scheduler.add_job(
+        _run_google_ads_search_terms_retention,
+        "cron",
+        day_of_week="sat",
+        hour=2,
+        minute=30,
+        id="google_ads_search_terms_retention",
         max_instances=1,
         misfire_grace_time=3600,
     )
