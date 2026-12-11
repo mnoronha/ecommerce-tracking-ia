@@ -192,6 +192,289 @@ def _parse_next_link(link_header: str) -> Optional[str]:
 
 
 _RECONCILE_LOOKBACK_DAYS = 7
+_BATCH_CHUNK_SIZE = 100
+_PREFETCH_SELECT_COLS = (
+    "id, platform_order_id, platform_source, financial_status, paid_at, cancelled_at, "
+    "order_source_name, total_price, subtotal_price, total_discounts, total_shipping, "
+    "total_tax, current_subtotal_price, current_total_price"
+)
+_CANCELLED_OR_REVERSED_STATUSES = frozenset({"voided", "refunded"})
+_PAID_OR_PARTIAL_STATUSES = frozenset({"paid", "partially_refunded"})
+
+
+def _opt_money(raw) -> Optional[float]:
+    if raw is None or raw == "":
+        return None
+    try:
+        return round(float(raw), 2)
+    except (TypeError, ValueError):
+        return None
+
+
+def _money_changed(old_val, new_val: Optional[float]) -> bool:
+    if new_val is None:
+        return False
+    if old_val is None:
+        return True
+    try:
+        return abs(float(old_val) - float(new_val)) > 0.005
+    except (TypeError, ValueError):
+        return True
+
+
+def _fetch_existing_orders_map(sb, client_uuid: str, platform_order_ids: list[str]) -> dict[str, dict]:
+    """Batch-fetch existing `orders` rows for a page of Shopify order IDs (1–2 queries/page)."""
+    if not platform_order_ids:
+        return {}
+    out: dict[str, dict] = {}
+    for i in range(0, len(platform_order_ids), 200):
+        chunk = platform_order_ids[i : i + 200]
+        res = (
+            sb.table("orders")
+            .select(_PREFETCH_SELECT_COLS)
+            .eq("client_id", client_uuid)
+            .in_("platform_order_id", chunk)
+            .execute()
+        )
+        for row in (res.data or []):
+            pid = str(row.get("platform_order_id") or "").strip()
+            if pid:
+                out[pid] = row
+    return out
+
+
+def _fetch_existing_refunds_map(sb, client_uuid: str, order_uuids: list[str]) -> dict[str, set[str]]:
+    """Batch-fetch existing `platform_refund_id`s for existing orders carrying inline `refunds[]`."""
+    if not order_uuids:
+        return {}
+    out: dict[str, set[str]] = {}
+    for i in range(0, len(order_uuids), 200):
+        chunk = order_uuids[i : i + 200]
+        res = (
+            sb.table("refunds")
+            .select("order_id, platform_refund_id")
+            .eq("client_id", client_uuid)
+            .in_("order_id", chunk)
+            .execute()
+        )
+        for row in (res.data or []):
+            oid = str(row.get("order_id") or "").strip()
+            rid = str(row.get("platform_refund_id") or "").strip()
+            if oid and rid:
+                out.setdefault(oid, set()).add(rid)
+    return out
+
+
+def _extract_shopify_refunds(
+    client_uuid: str,
+    order_uuid: str,
+    original_total: float,
+    currency: str,
+    raw_refunds: list[dict],
+    existing_refund_ids: set[str],
+) -> tuple[list[dict], float]:
+    """Extract missing `public.refunds` insert rows and cumulative refund total (exact match to writer.sync_order_refunds)."""
+    to_insert: list[dict] = []
+    cumulative_refund = 0.0
+    seen = set(existing_refund_ids)
+    for ref in raw_refunds:
+        if not isinstance(ref, dict):
+            continue
+        rid = str(ref.get("id") or "").strip() or None
+        txs = ref.get("transactions") or []
+        amount = 0.0
+        ref_currency = currency or "BRL"
+        for tx in txs:
+            if not isinstance(tx, dict):
+                continue
+            if tx.get("kind") == "refund" and tx.get("status") == "success":
+                try:
+                    amount += float(tx.get("amount") or 0)
+                except (ValueError, TypeError):
+                    pass
+                ref_currency = tx.get("currency") or ref_currency
+        if amount <= 0:
+            for li in (ref.get("refund_line_items") or []):
+                if not isinstance(li, dict):
+                    continue
+                try:
+                    amount += float(li.get("subtotal") or 0) + float(li.get("total_tax") or 0)
+                except (ValueError, TypeError):
+                    pass
+        if amount <= 0:
+            continue
+        cumulative_refund += amount
+        if rid and rid in seen:
+            continue
+        to_insert.append({
+            "client_id":          client_uuid,
+            "order_id":           order_uuid,
+            "platform_refund_id": rid,
+            "amount":             round(amount, 2),
+            "currency":           ref_currency,
+            "reason":             (ref.get("note") or None),
+            "is_partial":         original_total > 0 and amount < original_total,
+        })
+        if rid:
+            seen.add(rid)
+    return to_insert, cumulative_refund
+
+
+def _build_existing_order_reconcile_row(
+    client_uuid: str,
+    order: dict,
+    existing: dict,
+    existing_refund_ids: set[str],
+) -> tuple[Optional[dict], list[dict], bool]:
+    """Compute exact reconciled upsert row + missing refunds for an ALREADY-stored order.
+
+    Preserves 100% of `writer.write_order` + `writer.sync_order_refunds` semantics.
+    Returns `(upsert_row_or_None_if_unchanged, refund_rows_to_insert, transitioned_to_paid)`.
+    """
+    pid = str(order.get("id") or "").strip()
+    order_uuid = str(existing["id"])
+    incoming_status = (order.get("financial_status") or "").strip().lower() or None
+    existing_status_norm = (existing.get("financial_status") or "").strip().lower() or None
+    incoming_outstanding = _opt_money(order.get("total_outstanding"))
+    incoming_cancelled_at = order.get("cancelled_at") or None
+    effective_cancelled_at = existing.get("cancelled_at") or incoming_cancelled_at
+
+    if effective_cancelled_at:
+        effective_status = (
+            "refunded"
+            if incoming_status == "refunded"
+            else (
+                existing_status_norm
+                if existing_status_norm in _CANCELLED_OR_REVERSED_STATUSES
+                else "voided"
+            )
+        )
+    elif existing_status_norm in _CANCELLED_OR_REVERSED_STATUSES:
+        effective_status = existing_status_norm
+    elif incoming_status == "partially_paid":
+        effective_status = "partially_paid"
+    elif existing_status_norm in _PAID_OR_PARTIAL_STATUSES and incoming_status not in (
+        _PAID_OR_PARTIAL_STATUSES | _CANCELLED_OR_REVERSED_STATUSES
+    ):
+        effective_status = existing_status_norm
+    else:
+        effective_status = incoming_status
+
+    incoming_total = _opt_money(order.get("total_price"))
+    original_total = incoming_total if incoming_total is not None else float(existing.get("total_price") or 0)
+    currency = (order.get("currency") or "BRL").upper()
+
+    raw_refunds = order.get("refunds") or []
+    refund_rows, cumulative_refund = (
+        _extract_shopify_refunds(
+            client_uuid, order_uuid, original_total, currency, raw_refunds, existing_refund_ids
+        )
+        if isinstance(raw_refunds, list) and raw_refunds
+        else ([], 0.0)
+    )
+
+    # Apply the exact same refund status promotion rule as writer.sync_order_refunds
+    if cumulative_refund > 0:
+        is_full_refund = original_total > 0 and cumulative_refund >= original_total - 0.01
+        if is_full_refund:
+            effective_status = "refunded"
+        elif not writer._blocks_partial_refund_promotion(effective_status, incoming_outstanding):
+            effective_status = "partially_refunded"
+
+    incoming_src = writer._normalize_source_name(order.get("source_name"))
+    existing_src = writer._normalize_source_name(existing.get("order_source_name"))
+    effective_src = incoming_src or existing_src
+
+    incoming_paid_at = None
+    if effective_status in ("paid", "partially_refunded", "refunded"):
+        incoming_paid_at = order.get("processed_at") or order.get("created_at")
+    effective_paid_at = existing.get("paid_at") or incoming_paid_at
+
+    raw_ship = ((order.get("total_shipping_price_set") or {}).get("shop_money") or {}).get("amount")
+    fin_cols = {
+        "total_price":            incoming_total,
+        "subtotal_price":         _opt_money(order.get("subtotal_price")),
+        "total_discounts":        _opt_money(order.get("total_discounts")),
+        "total_shipping":         _opt_money(raw_ship),
+        "total_tax":              _opt_money(order.get("total_tax")),
+        "current_subtotal_price": _opt_money(order.get("current_subtotal_price")),
+        "current_total_price":    _opt_money(order.get("current_total_price")),
+    }
+
+    changed = (
+        effective_status != existing_status_norm
+        or (effective_cancelled_at is not None and not existing.get("cancelled_at"))
+        or (effective_paid_at is not None and not existing.get("paid_at"))
+        or (effective_src is not None and effective_src != existing_src)
+        or any(_money_changed(existing.get(col), val) for col, val in fin_cols.items())
+    )
+
+    transitioned_to_paid = existing_status_norm != "paid" and effective_status == "paid"
+
+    if not changed:
+        return None, refund_rows, transitioned_to_paid
+
+    # Fixed key set across all rows in batch (required by PostgREST bulk upsert)
+    upsert_row = {
+        "id":                     order_uuid,
+        "client_id":              client_uuid,
+        "platform_order_id":      pid,
+        "platform_source":        existing.get("platform_source") or "shopify",
+        "financial_status":       effective_status,
+        "paid_at":                effective_paid_at,
+        "cancelled_at":           effective_cancelled_at,
+        "order_source_name":      effective_src,
+        "total_price":            fin_cols["total_price"] if fin_cols["total_price"] is not None else existing.get("total_price"),
+        "subtotal_price":         fin_cols["subtotal_price"] if fin_cols["subtotal_price"] is not None else existing.get("subtotal_price"),
+        "total_discounts":        fin_cols["total_discounts"] if fin_cols["total_discounts"] is not None else existing.get("total_discounts"),
+        "total_shipping":         fin_cols["total_shipping"] if fin_cols["total_shipping"] is not None else existing.get("total_shipping"),
+        "total_tax":              fin_cols["total_tax"] if fin_cols["total_tax"] is not None else existing.get("total_tax"),
+        "current_subtotal_price": fin_cols["current_subtotal_price"] if fin_cols["current_subtotal_price"] is not None else existing.get("current_subtotal_price"),
+        "current_total_price":    fin_cols["current_total_price"] if fin_cols["current_total_price"] is not None else existing.get("current_total_price"),
+    }
+    return upsert_row, refund_rows, transitioned_to_paid
+
+
+def _flush_order_batch(sb, rows: list[dict]) -> tuple[int, int]:
+    """Bulk-upsert reconciled existing orders in chunks of `_BATCH_CHUNK_SIZE`."""
+    updated = 0
+    errors = 0
+    for i in range(0, len(rows), _BATCH_CHUNK_SIZE):
+        chunk = rows[i : i + _BATCH_CHUNK_SIZE]
+        try:
+            sb.table("orders").upsert(chunk, on_conflict="client_id,platform_order_id").execute()
+            updated += len(chunk)
+        except Exception as exc:
+            logger.warning("shopify_sync: batch orders upsert failed (size=%d): %s — falling back per row", len(chunk), exc)
+            for row in chunk:
+                try:
+                    sb.table("orders").upsert(row, on_conflict="client_id,platform_order_id").execute()
+                    updated += 1
+                except Exception as exc_row:
+                    logger.warning("shopify_sync: row upsert failed order=%s: %s", row.get("platform_order_id"), exc_row)
+                    errors += 1
+    return updated, errors
+
+
+def _flush_refund_batch(sb, rows: list[dict]) -> tuple[int, int]:
+    """Bulk-insert missing refunds in chunks of `_BATCH_CHUNK_SIZE`."""
+    inserted = 0
+    errors = 0
+    for i in range(0, len(rows), _BATCH_CHUNK_SIZE):
+        chunk = rows[i : i + _BATCH_CHUNK_SIZE]
+        try:
+            sb.table("refunds").insert(chunk).execute()
+            inserted += len(chunk)
+        except Exception as exc:
+            logger.warning("shopify_sync: batch refunds insert failed (size=%d): %s — falling back per row", len(chunk), exc)
+            for row in chunk:
+                try:
+                    sb.table("refunds").insert(row).execute()
+                    inserted += 1
+                except Exception as exc_row:
+                    logger.warning("shopify_sync: refund insert failed order=%s: %s", row.get("order_id"), exc_row)
+                    errors += 1
+    return inserted, errors
 
 
 def _topic_for_shopify_order(order: dict) -> str:
@@ -268,7 +551,10 @@ def sync_client(
                 since_dt = rolling_floor
 
     adapter           = ShopifyAdapter()
+    sb                = get_supabase()
     imported          = 0
+    updated_batch     = 0
+    skipped_unchanged = 0
     cancelled_updated = 0
     refunds_synced    = 0
     errors            = 0
@@ -314,21 +600,79 @@ def sync_client(
                 break
 
             orders = resp.json().get("orders", [])
+            page_pids = [str(o.get("id") or "").strip() for o in orders if o.get("id") is not None]
+            try:
+                existing_by_pid = _fetch_existing_orders_map(sb, client_uuid, page_pids)
+            except Exception as exc_pref:
+                logger.warning("shopify_sync: prefetch orders failed (%s) — falling back to per-order mode", exc_pref)
+                existing_by_pid = {}
+
+            existing_uuids_with_refunds = [
+                str(existing_by_pid[str(o["id"])]["id"])
+                for o in orders
+                if o.get("id") is not None
+                and str(o["id"]) in existing_by_pid
+                and isinstance(o.get("refunds"), list)
+                and len(o.get("refunds") or []) > 0
+            ]
+            try:
+                existing_refunds_by_oid = _fetch_existing_refunds_map(sb, client_uuid, existing_uuids_with_refunds)
+            except Exception as exc_refp:
+                logger.warning("shopify_sync: prefetch refunds failed (%s)", exc_refp)
+                existing_refunds_by_oid = {}
+
+            order_upsert_batch: list[dict] = []
+            refund_insert_batch: list[dict] = []
+
             for order in orders:
                 try:
-                    topic = _topic_for_shopify_order(order)
+                    pid = str(order.get("id") or "").strip()
                     fin = (order.get("financial_status") or "").strip().lower()
                     src = (order.get("source_name") or "").strip().lower()
                     is_cancelled = bool(order.get("cancelled_at")) or fin in ("voided", "refunded")
                     raw_refunds = order.get("refunds") or []
 
+                    existing = existing_by_pid.get(pid) if pid else None
+                    if existing is not None:
+                        # Fast batched reconciliation path for already-stored orders
+                        order_uuid = str(existing["id"])
+                        upsert_row, new_refunds, transitioned_to_paid = _build_existing_order_reconcile_row(
+                            client_uuid,
+                            order,
+                            existing,
+                            existing_refunds_by_oid.get(order_uuid, set()),
+                        )
+                        if upsert_row is not None:
+                            order_upsert_batch.append(upsert_row)
+                            if is_cancelled:
+                                cancelled_updated += 1
+                        else:
+                            skipped_unchanged += 1
+                        if new_refunds:
+                            refund_insert_batch.extend(new_refunds)
+                        if (
+                            transitioned_to_paid
+                            and ga4_mid
+                            and ga4_secret
+                            and not order.get("cancelled_at")
+                            and src not in _OFFLINE_SOURCE_NAMES
+                        ):
+                            topic = _topic_for_shopify_order(order)
+                            event = adapter.normalize(
+                                payload=order,
+                                client_id=client_uuid,
+                                headers={"x-shopify-topic": topic},
+                            )
+                            _dispatch_ga4_purchase(order, event, ga4_mid, ga4_secret)
+                        continue
+
+                    # Brand-new order: full writer + profitability + tracking + GA4 path
+                    topic = _topic_for_shopify_order(order)
                     event = adapter.normalize(
                         payload=order,
                         client_id=client_uuid,
                         headers={"x-shopify-topic": topic},
                     )
-                    # write_order persists order_source_name, paid_at, cancelled_at,
-                    # financial_status AND syncs inline refunds[] idempotently.
                     order_uuid = writer.write_order(client_uuid, None, event)
                     imported += 1
 
@@ -358,6 +702,15 @@ def sync_client(
                     )
                     errors += 1
 
+            if order_upsert_batch:
+                batch_ok, batch_err = _flush_order_batch(sb, order_upsert_batch)
+                updated_batch += batch_ok
+                errors += batch_err
+            if refund_insert_batch:
+                ref_ok, ref_err = _flush_refund_batch(sb, refund_insert_batch)
+                refunds_synced += ref_ok
+                errors += ref_err
+
             next_url = _parse_next_link(resp.headers.get("Link", ""))
             if next_url and page_pause_seconds > 0:
                 import time
@@ -367,22 +720,26 @@ def sync_client(
             logger.error("shopify_sync: page fetch error for client %s: %s", client_uuid, exc)
             break
 
+    total_touched = imported + updated_batch
     # Persist last sync timestamp only on successful run
-    if update_last_sync_at and (imported > 0 or errors == 0):
+    if update_last_sync_at and (total_touched > 0 or skipped_unchanged > 0 or errors == 0):
         try:
-            get_supabase().table("clients").update({
+            sb.table("clients").update({
                 "shopify_last_sync_at": datetime.now(timezone.utc).isoformat(),
             }).eq("id", client_uuid).execute()
         except Exception as exc:
             logger.warning("shopify_sync: failed to update last_sync_at: %s", exc)
 
     logger.info(
-        "shopify_sync: client %s — imported=%d cancelled=%d refunds=%d errors=%d since=%s",
-        client_uuid, imported, cancelled_updated, refunds_synced, errors,
+        "shopify_sync: client %s — new=%d updated=%d unchanged=%d cancelled=%d refunds=%d errors=%d since=%s",
+        client_uuid, imported, updated_batch, skipped_unchanged, cancelled_updated, refunds_synced, errors,
         since_dt.isoformat() if since_dt else "all-time",
     )
     return {
-        "imported":          imported,
+        "imported":          total_touched,
+        "new_orders":        imported,
+        "updated_orders":    updated_batch,
+        "skipped_unchanged": skipped_unchanged,
         "cancelled_updated": cancelled_updated,
         "refunds_synced":    refunds_synced,
         "errors":            errors,
