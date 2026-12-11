@@ -31,3 +31,12 @@ Itens registrados durante auditorias e validações em produção, mantidos fora
     - `meta_ad_attributions`: `581` linhas legadas (`14` anúncios, `2026-06-04` a `2026-07-31`, último sync em `2026-07-31`) com `client_id IS NULL`.
     - `ad_creatives`: `993` linhas legadas (`2026-07-10` a `2026-07-31`) com `client_id IS NULL`.
   - Ação futura (com ensaio em `ROLLBACK` e autorização escrita): confirmar ausência de referências por FK/relatórios, mover essas linhas para o schema privado `archive` (sem `DELETE` direto) e avaliar restrição `NOT NULL` em `client_id` após arquivamento.
+
+---
+
+## Integrações / OAuth
+
+- **[2026-12-11 · Prioridade Baixa · Sem urgência] Renomear app da Meta usado no OAuth (`noro-whats` → `Noro Platform`):**
+  - No teste do fluxo OAuth da Meta (`/api/meta/oauth/start`), a tela de consentimento da Meta exibe atualmente o nome **`noro-whats`**.
+  - Ação futura (manual no painel **Meta for Developers** → App Settings → Basic → Display Name): renomear o aplicativo para **`Noro Platform`** (sem alterar App ID/Secret nem URLs de callback).
+
