@@ -6,6 +6,7 @@ import Link from 'next/link'
 import { supabase } from '@/lib/supabase'
 import { ShoppingBag, Users, TrendingUp, Activity, RefreshCw, Percent, CheckCircle, Sparkles, AlertTriangle, Lightbulb, BarChart2, Loader2, Target, Globe, UserX, DollarSign } from 'lucide-react'
 import IntegrationsHealth from '@/components/IntegrationsHealth'
+import DataHealthRevenueBlock from '@/components/DataHealthRevenueBlock'
 import { useDatePeriod, periodLabelLong, periodToQuery } from '@/lib/use-date-range'
 import { useClientConfig } from '@/lib/use-client-config'
 import {
@@ -1855,6 +1856,8 @@ export default function DashboardPage() {
         {activeTab === 'overview' && <>
 
         {CLIENT_PIXEL_ID && <IntegrationsHealth pixelId={CLIENT_PIXEL_ID} contractedChannels={channelsReady ? ch : undefined} />}
+
+        {CLIENT_PIXEL_ID && <DataHealthRevenueBlock clientId={CLIENT_PIXEL_ID} />}
 
         {pacing && pacing.monthly_revenue_goal && (
           <PacingWidget pacing={pacing} />
