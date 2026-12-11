@@ -81,18 +81,24 @@ def _window(year: int, month: int):
 
 
 def _fetch_orders(sb, client_id: str, start: str, end: str, online_only: bool = False) -> list[dict]:
-    q = (
-        sb.table("orders")
-        .select("total_price, financial_status, is_first_purchase, utm_source, utm_medium, created_at, platform_order_id")
-        .eq("client_id", client_id)
-        .eq("financial_status", "paid")
-        .gt("total_price", 0)
-        .gte("created_at", start)
-        .lt("created_at", end)
-    )
-    if online_only:
-        q = q.not_.in_("utm_source", _OFFLINE_SOURCES)
-    return q.execute().data or []
+    from ..database import paginate_query
+
+    def _build():
+        q = (
+            sb.table("orders")
+            .select("total_price, financial_status, is_first_purchase, utm_source, utm_medium, created_at, platform_order_id")
+            .eq("client_id", client_id)
+            .eq("financial_status", "paid")
+            .gt("total_price", 0)
+            .gte("created_at", start)
+            .lt("created_at", end)
+            .order("id")
+        )
+        if online_only:
+            q = q.not_.in_("utm_source", _OFFLINE_SOURCES)
+        return q
+
+    return paginate_query(_build)
 
 
 def _fetch_spend(sb, client_id: str, start_date: str, end_date: str) -> dict:
@@ -117,20 +123,26 @@ def _fetch_spend(sb, client_id: str, start_date: str, end_date: str) -> dict:
 
 
 def _fetch_top_products(sb, client_id: str, start: str, end: str, limit=10, online_only: bool = False) -> list[dict]:
-    q = (
-        sb.table("orders")
-        .select("order_items(name, quantity, line_total)")
-        .eq("client_id", client_id)
-        .eq("financial_status", "paid")
-        .gt("total_price", 0)
-        .gte("created_at", start)
-        .lt("created_at", end)
-    )
-    if online_only:
-        q = q.not_.in_("utm_source", _OFFLINE_SOURCES)
-    r = q.execute()
+    from ..database import paginate_query
+
+    def _build():
+        q = (
+            sb.table("orders")
+            .select("order_items(name, quantity, line_total)")
+            .eq("client_id", client_id)
+            .eq("financial_status", "paid")
+            .gt("total_price", 0)
+            .gte("created_at", start)
+            .lt("created_at", end)
+            .order("id")
+        )
+        if online_only:
+            q = q.not_.in_("utm_source", _OFFLINE_SOURCES)
+        return q
+
+    orders = paginate_query(_build)
     prod: dict = {}
-    for o in (r.data or []):
+    for o in orders:
         for it in (o.get("order_items") or []):
             # Strip size suffix for grouping (e.g. "Nike Air Jordan ... - 44" → group by base name)
             raw_name = (it.get("name") or "Produto sem nome").strip()
@@ -147,20 +159,26 @@ def _fetch_top_products(sb, client_id: str, start: str, end: str, limit=10, onli
 
 
 def _fetch_daily_revenue(sb, client_id: str, start: str, end: str, online_only: bool = False) -> list[dict]:
-    q = (
-        sb.table("orders")
-        .select("total_price, created_at")
-        .eq("client_id", client_id)
-        .eq("financial_status", "paid")
-        .gt("total_price", 0)
-        .gte("created_at", start)
-        .lt("created_at", end)
-    )
-    if online_only:
-        q = q.not_.in_("utm_source", _OFFLINE_SOURCES)
-    r = q.execute()
+    from ..database import paginate_query
+
+    def _build():
+        q = (
+            sb.table("orders")
+            .select("total_price, created_at")
+            .eq("client_id", client_id)
+            .eq("financial_status", "paid")
+            .gt("total_price", 0)
+            .gte("created_at", start)
+            .lt("created_at", end)
+            .order("id")
+        )
+        if online_only:
+            q = q.not_.in_("utm_source", _OFFLINE_SOURCES)
+        return q
+
+    orders = paginate_query(_build)
     daily: dict[str, float] = {}
-    for o in (r.data or []):
+    for o in orders:
         # Convert UTC to BRT (UTC-3) for date bucketing
         dt  = datetime.fromisoformat(o["created_at"].replace("Z", "+00:00"))
         brt = dt - timedelta(hours=3)

@@ -29,7 +29,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Optional
 
-from ..database import get_supabase
+from ..database import get_supabase, paginate_query
 from .commercial_calendar import (
     build_commercial_calendar_warning,
     compute_pre_event_baseline,
@@ -670,14 +670,16 @@ def diagnose_client_revenue_variance(
     google_changes = 0
     meta_changes = 0
     try:
-        chg_rows = (
-            db.table("core_change_log")
-            .select("channel")
-            .eq("client_id", client_id)
-            .gte("detected_at", f"{curr_start.isoformat()}T00:00:00Z")
-            .lte("detected_at", f"{curr_end.isoformat()}T23:59:59Z")
-            .execute()
-        ).data or []
+        chg_rows = paginate_query(
+            lambda: (
+                db.table("core_change_log")
+                .select("channel")
+                .eq("client_id", client_id)
+                .gte("detected_at", f"{curr_start.isoformat()}T00:00:00Z")
+                .lte("detected_at", f"{curr_end.isoformat()}T23:59:59Z")
+                .order("id")
+            )
+        )
         for r in chg_rows:
             ch = str(r.get("channel") or "").lower()
             if "google" in ch:

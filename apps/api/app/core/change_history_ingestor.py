@@ -96,17 +96,22 @@ def _dedup_and_insert(sb, rows: list[dict]) -> tuple[int, int, list[dict]]:
 
         existing_ids: set[str] = set()
         if ext_ids:
+            from ..database import paginate_query
+
             try:
-                res = (
-                    sb.table("core_change_log")
-                    .select("external_change_id")
-                    .eq("client_id", client_id)
-                    .eq("channel", channel)
-                    .in_("external_change_id", ext_ids)
-                    .execute()
-                )
-                for r in (res.data or []):
-                    existing_ids.add(r["external_change_id"])
+                for chunk_idx in range(0, len(ext_ids), 200):
+                    chunk = ext_ids[chunk_idx : chunk_idx + 200]
+                    rows = paginate_query(
+                        lambda _c=chunk: (
+                            sb.table("core_change_log")
+                            .select("external_change_id")
+                            .eq("client_id", client_id)
+                            .eq("channel", channel)
+                            .in_("external_change_id", _c)
+                        )
+                    )
+                    for r in rows:
+                        existing_ids.add(r["external_change_id"])
             except Exception as exc:
                 logger.warning("change_history: dedup check failed: %s", exc)
 

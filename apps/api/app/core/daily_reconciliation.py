@@ -25,7 +25,7 @@ import logging
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
-from ..database import get_supabase
+from ..database import get_supabase, paginate_query
 from .collectors.business import (
     ELIGIBLE_FINANCIAL_STATUSES,
     MER_ONLINE_INCLUDES_PHYSICAL_NOTE,
@@ -318,19 +318,20 @@ def materialize_daily_reconciliation(
     # Fetch orders (all statuses so we also track cancelled & partially_paid separately)
     orders_rows: list[dict] = []
     try:
-        res = (
-            db.table("orders")
-            .select(
-                "id, total_price, subtotal_price, total_discounts, total_shipping, total_tax, "
-                "current_subtotal_price, current_total_price, order_source_name, platform_source, "
-                "financial_status, paid_at, created_at, cancelled_at"
+        orders_rows = paginate_query(
+            lambda: (
+                db.table("orders")
+                .select(
+                    "id, total_price, subtotal_price, total_discounts, total_shipping, total_tax, "
+                    "current_subtotal_price, current_total_price, order_source_name, platform_source, "
+                    "financial_status, paid_at, created_at, cancelled_at"
+                )
+                .eq("client_id", client_uuid)
+                .gte("created_at", buf_start)
+                .lte("created_at", buf_end)
+                .order("id")
             )
-            .eq("client_id", client_uuid)
-            .gte("created_at", buf_start)
-            .lte("created_at", buf_end)
-            .execute()
         )
-        orders_rows = res.data or []
     except Exception as exc:
         logger.warning("daily_reconciliation: orders query failed %s: %s", client_id, exc)
         return {"rows_written": 0, "error": str(exc)}
@@ -340,27 +341,31 @@ def materialize_daily_reconciliation(
 
     spend_rows: list[dict] = []
     try:
-        spend_rows = (
-            db.table("ad_spend")
-            .select("channel, date, spend, conversions, conversion_value")
-            .eq("client_id", client_uuid)
-            .gte("date", start_d.isoformat())
-            .lte("date", end_d.isoformat())
-            .execute()
-        ).data or []
+        spend_rows = paginate_query(
+            lambda: (
+                db.table("ad_spend")
+                .select("channel, date, spend, conversions, conversion_value")
+                .eq("client_id", client_uuid)
+                .gte("date", start_d.isoformat())
+                .lte("date", end_d.isoformat())
+            ),
+            order_by="date",
+        )
     except Exception as exc:
         logger.warning("daily_reconciliation: ad_spend query failed %s: %s", client_id, exc)
 
     webhook_rows: list[dict] = []
     try:
-        webhook_rows = (
-            db.table("webhook_deliveries")
-            .select("status, received_at")
-            .eq("client_id", client_uuid)
-            .gte("received_at", start_utc.isoformat())
-            .lte("received_at", end_utc.isoformat())
-            .execute()
-        ).data or []
+        webhook_rows = paginate_query(
+            lambda: (
+                db.table("webhook_deliveries")
+                .select("status, received_at")
+                .eq("client_id", client_uuid)
+                .gte("received_at", start_utc.isoformat())
+                .lte("received_at", end_utc.isoformat())
+                .order("id")
+            )
+        )
     except Exception as exc:
         logger.debug("daily_reconciliation: webhook_deliveries query warning %s: %s", client_id, exc)
 

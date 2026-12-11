@@ -221,19 +221,23 @@ def _probe_prev_month_day_coverage(
             return None, None, None
 
     try:
+        from ..database import paginate_query
+
         tz = ZoneInfo(tz_name)
         start_utc = datetime.combine(prev_start, datetime.min.time(), tzinfo=tz).astimezone(timezone.utc)
         end_utc = datetime.combine(prev_end, datetime.max.time(), tzinfo=tz).astimezone(timezone.utc)
-        ord_res = (
-            sb.table("orders")
-            .select("created_at,paid_at")
-            .eq("client_id", client_uuid)
-            .gte("created_at", start_utc.isoformat())
-            .lte("created_at", end_utc.isoformat())
-            .execute()
+        ord_rows = paginate_query(
+            lambda: (
+                sb.table("orders")
+                .select("created_at,paid_at")
+                .eq("client_id", client_uuid)
+                .gte("created_at", start_utc.isoformat())
+                .lte("created_at", end_utc.isoformat())
+                .order("id")
+            )
         )
         days: set[date] = set()
-        for r in (ord_res.data or []):
+        for r in ord_rows:
             if not isinstance(r, dict):
                 continue
             raw_ts = r.get("paid_at") or r.get("created_at")

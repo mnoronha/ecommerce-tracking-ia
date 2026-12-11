@@ -229,16 +229,19 @@ def evaluate_target_pacing(client_id: str) -> dict:
     # ── 4. Load MTD business revenue from orders ──────────────────────────────
     mtd_revenue: Optional[float] = None
     try:
-        orders_res = (
-            sb.table("orders")
-            .select("total_price")
-            .eq("client_id", client_uuid)
-            .in_("financial_status", ["paid", "partially_refunded"])
-            .gte("created_at", first_day_of_month.isoformat())
-            .lt("created_at", today.isoformat())
-            .execute()
+        from ..database import paginate_query
+
+        orders = paginate_query(
+            lambda: (
+                sb.table("orders")
+                .select("total_price")
+                .eq("client_id", client_uuid)
+                .in_("financial_status", ["paid", "partially_refunded"])
+                .gte("created_at", first_day_of_month.isoformat())
+                .lt("created_at", today.isoformat())
+                .order("id")
+            )
         )
-        orders = orders_res.data or []
         if orders:
             mtd_revenue = sum(float(o.get("total_price") or 0) for o in orders)
     except Exception as exc:

@@ -5477,17 +5477,21 @@ def get_pacing_contract(
     # MTD revenue from orders
     mtd_revenue: Optional[float] = None
     try:
-        ord_res = (
-            sb.table("orders")
-            .select("total_price")
-            .eq("client_id", client_uuid)
-            .in_("financial_status", ["paid", "partially_refunded"])
-            .gte("created_at", first_day.isoformat())
-            .lt("created_at", today.isoformat())
-            .execute()
+        from ...database import paginate_query
+
+        ord_rows = paginate_query(
+            lambda: (
+                sb.table("orders")
+                .select("total_price")
+                .eq("client_id", client_uuid)
+                .in_("financial_status", ["paid", "partially_refunded"])
+                .gte("created_at", first_day.isoformat())
+                .lt("created_at", today.isoformat())
+                .order("id")
+            )
         )
-        if ord_res.data:
-            mtd_revenue = sum(float(o.get("total_price") or 0) for o in ord_res.data)
+        if ord_rows:
+            mtd_revenue = sum(float(o.get("total_price") or 0) for o in ord_rows)
     except Exception:
         pass
 

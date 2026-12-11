@@ -673,15 +673,19 @@ def get_products(
 
 
 def get_top_issues(client_id: str, snapshot_date: str, limit: int = 20) -> list[dict]:
+    from ..database import paginate_query
+
     sb = get_supabase()
-    issues = (
-        sb.table("merchant_product_issues")
-        .select("code,severity,description,product_id,documentation_url,resolution")
-        .eq("client_id", client_id)
-        .eq("snapshot_date", snapshot_date)
-        .eq("is_resolved", False)
-        .execute()
-    ).data or []
+    issues = paginate_query(
+        lambda: (
+            sb.table("merchant_product_issues")
+            .select("code,severity,description,product_id,documentation_url,resolution")
+            .eq("client_id", client_id)
+            .eq("snapshot_date", snapshot_date)
+            .eq("is_resolved", False)
+            .order("id")
+        )
+    )
 
     grouped: dict[str, dict] = {}
     for i in issues:
@@ -704,14 +708,18 @@ def get_top_issues(client_id: str, snapshot_date: str, limit: int = 20) -> list[
 
 
 def get_price_summary(client_id: str, snapshot_date: str) -> dict:
+    from ..database import paginate_query
+
     sb = get_supabase()
-    rows = (
-        sb.table("merchant_price_benchmarks")
-        .select("product_id,product_price,benchmark_price,price_difference_pct,competitive_status")
-        .eq("client_id", client_id)
-        .eq("snapshot_date", snapshot_date)
-        .execute()
-    ).data or []
+    rows = paginate_query(
+        lambda: (
+            sb.table("merchant_price_benchmarks")
+            .select("product_id,product_price,benchmark_price,price_difference_pct,competitive_status")
+            .eq("client_id", client_id)
+            .eq("snapshot_date", snapshot_date)
+            .order("id")
+        )
+    )
 
     total        = len(rows)
     competitive  = sum(1 for r in rows if r.get("competitive_status") == "competitive")

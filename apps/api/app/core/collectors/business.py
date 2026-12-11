@@ -28,7 +28,7 @@ from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
 from ...core.dqg import CollectionResult
-from ...database import get_supabase
+from ...database import get_supabase, paginate_query
 
 logger = logging.getLogger(__name__)
 
@@ -185,18 +185,18 @@ def _fetch_candidate_orders(
         "financial_status, paid_at, created_at, cancelled_at"
     )
     try:
-        resp = (
-            sb.table("orders")
-            .select(cols_v2)
-            .eq("client_id", client_uuid)
-            .in_("financial_status", sorted(ELIGIBLE_FINANCIAL_STATUSES))
-            .or_(
-                f"and(paid_at.gte.{start_iso},paid_at.lte.{end_iso}),"
-                f"and(paid_at.is.null,created_at.gte.{buf_start_iso},created_at.lte.{buf_end_iso})"
+        return paginate_query(
+            lambda: (
+                sb.table("orders")
+                .select(cols_v2)
+                .eq("client_id", client_uuid)
+                .in_("financial_status", sorted(ELIGIBLE_FINANCIAL_STATUSES))
+                .or_(
+                    f"and(paid_at.gte.{start_iso},paid_at.lte.{end_iso}),"
+                    f"and(paid_at.is.null,created_at.gte.{buf_start_iso},created_at.lte.{buf_end_iso})"
+                )
             )
-            .execute()
         )
-        return resp.data or []
     except Exception as exc:
         err = str(exc).lower()
         if not any(col in err for col in ("order_source_name", "paid_at", "cancelled_at", "subtotal_price", "42703", "or_")):
@@ -204,16 +204,16 @@ def _fetch_candidate_orders(
                 logger.debug("core/business: v2 query fallback triggered: %s", exc)
 
     # Fallback path for pre-089 DB schemas or simplified mocks
-    resp = (
-        sb.table("orders")
-        .select("id, total_price, currency, platform_source, financial_status, created_at")
-        .eq("client_id", client_uuid)
-        .eq("financial_status", "paid")
-        .gte("created_at", buf_start_iso)
-        .lte("created_at", buf_end_iso)
-        .execute()
+    return paginate_query(
+        lambda: (
+            sb.table("orders")
+            .select("id, total_price, currency, platform_source, financial_status, created_at")
+            .eq("client_id", client_uuid)
+            .eq("financial_status", "paid")
+            .gte("created_at", buf_start_iso)
+            .lte("created_at", buf_end_iso)
+        )
     )
-    return resp.data or []
 
 
 def _fetch_refunds_by_order(
