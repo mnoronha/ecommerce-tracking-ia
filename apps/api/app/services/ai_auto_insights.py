@@ -8,6 +8,7 @@ Detecta 5 tipos de anomalia com dados reais do Supabase.
 import logging
 from datetime import datetime, timedelta, timezone
 
+from ..core import send_guard
 from ..database import get_supabase
 
 logger = logging.getLogger(__name__)
@@ -138,6 +139,10 @@ def _check_revenue_anomaly(sb, client_uuid: str, now: datetime) -> dict | None:
 
 def _check_capi_coverage(sb, client_uuid: str, now: datetime) -> dict | None:
     """Menos de 85% dos pedidos com capi_sent=true nos últimos 7 dias."""
+    if send_guard.sends_blocked(client_uuid, channel="meta_capi", sb=sb):
+        logger.debug("capi_coverage suppressed for %s (CONVERSION_SENDS_DISABLED active)", client_uuid)
+        return None
+
     start  = (now - timedelta(days=7)).isoformat()
     orders = _online_orders(sb, client_uuid, start)
     total  = len(orders)
@@ -174,6 +179,10 @@ def _check_capi_coverage(sb, client_uuid: str, now: datetime) -> dict | None:
 
 def _check_gclid_coverage(sb, client_uuid: str, now: datetime) -> dict | None:
     """Menos de 40% dos pedidos Google com gclid capturado nos últimos 7 dias."""
+    if send_guard.sends_blocked(client_uuid, channel="google_ads", sb=sb):
+        logger.debug("gclid_coverage suppressed for %s (CONVERSION_SENDS_DISABLED active)", client_uuid)
+        return None
+
     start  = (now - timedelta(days=7)).isoformat()
     orders = _online_orders(sb, client_uuid, start)
 
@@ -247,8 +256,8 @@ def _check_campaign_waste(sb, client_uuid: str, now: datetime) -> dict | None:
     start = (now - timedelta(days=7)).date().isoformat()
     try:
         rows = (
-            sb.table("ad_spend")
-            .select("campaign_name, channel, spend, conversions")
+            sb.table("ad_campaigns")
+            .select("campaign_name, platform, spend, conversions")
             .eq("client_id", client_uuid)
             .gte("date", start)
             .execute()
@@ -259,7 +268,7 @@ def _check_campaign_waste(sb, client_uuid: str, now: datetime) -> dict | None:
     by_campaign: dict[str, dict] = {}
     for row in (rows.data or []):
         name    = row.get("campaign_name") or "Sem nome"
-        channel = row.get("channel") or ""
+        channel = row.get("platform") or ""
         key     = f"{channel}:{name}"
         if key not in by_campaign:
             by_campaign[key] = {"name": name, "channel": channel, "spend": 0.0, "conversions": 0}
