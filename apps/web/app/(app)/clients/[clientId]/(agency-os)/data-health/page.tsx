@@ -38,6 +38,32 @@ interface PipelineHealthOut {
   checked_at:      string
 }
 
+interface RevenueVarianceOut {
+  client_id: string
+  days: number
+  periods: {
+    baseline: { start: string; end: string }
+    current: { start: string; end: string }
+  }
+  decomposition: {
+    status: string
+    reason?: string | null
+    baseline?: { sessions: number; orders: number; revenue: number; conversion_rate: number; aov: number }
+    current?: { sessions: number; orders: number; revenue: number; conversion_rate: number; aov: number }
+    delta_total?: number | null
+    delta_pct?: number | null
+    contributions?: { sessions: number; conversion_rate: number; aov: number } | null
+    dominant_driver?: string | null
+  }
+  hypotheses: Array<{
+    driver: string
+    category: string
+    confidence: string
+    summary: string
+  }>
+  ga4_consent_note?: string | null
+}
+
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 const STATUS_ICON: Record<string, React.ElementType> = {
@@ -108,15 +134,17 @@ export default async function DataHealthPage({
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
 
-  // Fetch from Agency API directly (server component)
+  // Fetch from Agency API directly (server component — agency-only route)
   let health: DataHealthOut | null = null
   let pipeline: PipelineHealthOut | null = null
+  let variance: RevenueVarianceOut | null = null
   let errorMsg: string | null = null
 
   try {
-    ;[health, pipeline] = await Promise.all([
+    ;[health, pipeline, variance] = await Promise.all([
       agencyApiFetch<DataHealthOut>(`clients/${clientId}/health`),
       agencyApiFetch<PipelineHealthOut>(`clients/${clientId}/pipeline-health`),
+      agencyApiFetch<RevenueVarianceOut>(`clients/${clientId}/revenue-variance?days=7`).catch(() => null),
     ])
   } catch (err) {
     if (err instanceof AgencyApiError && err.status === 404) {
@@ -156,6 +184,89 @@ export default async function DataHealthPage({
         <div className="rounded-xl border border-yellow-500/20 bg-yellow-500/5 p-5 text-sm text-yellow-300 mb-6">
           {errorMsg}
         </div>
+      )}
+
+      {/* Revenue Variance Diagnosis (Shapley S x CR x AOV — Agency-only) */}
+      {variance && (
+        <section className="mb-8 rounded-xl border border-[#2a2f3e] bg-[#1a1f2e] p-5 space-y-4">
+          <div className="flex items-start justify-between gap-4 flex-wrap">
+            <div>
+              <h2 className="text-sm font-semibold text-white">
+                Diagnóstico de Variação de Receita (Shapley · últimos {variance.days}d vs {variance.days}d anteriores)
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {variance.periods.baseline.start}..{variance.periods.baseline.end} → {variance.periods.current.start}..{variance.periods.current.end}
+              </p>
+            </div>
+            {variance.decomposition.dominant_driver && (
+              <span className="text-[11px] font-medium px-2.5 py-1 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
+                Principal driver: {
+                  variance.decomposition.dominant_driver === 'sessions' ? 'Sessões'
+                  : variance.decomposition.dominant_driver === 'conversion_rate' ? 'Conversão (pedidos/sessão)'
+                  : variance.decomposition.dominant_driver === 'aov' ? 'Ticket Médio'
+                  : 'Estável'
+                }
+              </span>
+            )}
+          </div>
+
+          {variance.ga4_consent_note && (
+            <div className="rounded-lg border border-amber-500/25 bg-amber-500/5 px-3.5 py-2.5 text-xs text-amber-200">
+              <strong>Nota sobre consentimento GA4 (LGPD):</strong> {variance.ga4_consent_note}
+            </div>
+          )}
+
+          {variance.decomposition.status === 'OK' && variance.decomposition.contributions ? (
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              <div className="rounded-lg bg-[#0f1117] border border-[#2a2f3e] p-3.5">
+                <p className="text-[11px] text-slate-500 uppercase">Variação Total</p>
+                <p className={`text-lg font-bold mt-1 ${(variance.decomposition.delta_total ?? 0) >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                  {(variance.decomposition.delta_total ?? 0) >= 0 ? '+' : ''}
+                  R$ {(variance.decomposition.delta_total ?? 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                </p>
+                {variance.decomposition.delta_pct !== null && variance.decomposition.delta_pct !== undefined && (
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    {variance.decomposition.delta_pct >= 0 ? '+' : ''}{variance.decomposition.delta_pct.toFixed(1)}%
+                  </p>
+                )}
+              </div>
+              {(
+                [
+                  ['Sessões', variance.decomposition.contributions.sessions],
+                  ['Conversão', variance.decomposition.contributions.conversion_rate],
+                  ['Ticket Médio', variance.decomposition.contributions.aov],
+                ] as Array<[string, number]>
+              ).map(([label, val]) => (
+                <div key={label} className="rounded-lg bg-[#0f1117] border border-[#2a2f3e] p-3.5">
+                  <p className="text-[11px] text-slate-500 uppercase">Efeito {label}</p>
+                  <p className={`text-base font-semibold mt-1 ${val >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                    {val >= 0 ? '+' : ''}R$ {val.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                  </p>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-slate-400">
+              Dados insuficientes para decomposição Shapley neste período ({variance.decomposition.reason || 'sem sessões GA4 ou receita'}).
+            </p>
+          )}
+
+          {variance.hypotheses.length > 0 && (
+            <div className="space-y-1.5 pt-1">
+              <p className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Hipóteses Determinísticas</p>
+              <ul className="space-y-1.5">
+                {variance.hypotheses.map((h, idx) => (
+                  <li key={idx} className="text-xs text-slate-300 flex items-start gap-2">
+                    <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 uppercase shrink-0">
+                      {h.category}
+                    </span>
+                    <span>{h.summary}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </section>
       )}
 
       {/* Pipeline summary */}
