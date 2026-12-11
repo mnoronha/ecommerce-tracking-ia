@@ -131,17 +131,20 @@ def _upsert_performance(client_id: str, target_date: date, records: list[dict]) 
 # ── Snapshots ─────────────────────────────────────────────────────────────────
 
 def _build_snapshot(client_id: str, target_date: date) -> None:
+    from ..database import paginate_query
+
     sb  = get_supabase()
     iso = target_date.isoformat()
 
-    # Pull the day's rows from DB (just inserted)
-    rows = (
-        sb.table("search_console_performance")
-        .select("impressions,clicks,ctr,position,query,page,search_appearance")
-        .eq("client_id", client_id)
-        .eq("date", iso)
-        .execute()
-    ).data or []
+    # Pull the day's rows from DB (just inserted) — paginated beyond PostgREST's 1,000-row cap
+    rows = paginate_query(
+        lambda: (
+            sb.table("search_console_performance")
+            .select("impressions,clicks,ctr,position,query,page,search_appearance")
+            .eq("client_id", client_id)
+            .eq("date", iso)
+        )
+    )
 
     if not rows:
         return
@@ -169,13 +172,14 @@ def _build_snapshot(client_id: str, target_date: date) -> None:
 
     # 7-day comparison (same non-appearance filter to avoid double-counting)
     d7 = (target_date - timedelta(days=7)).isoformat()
-    prev_rows = (
-        sb.table("search_console_performance")
-        .select("impressions,clicks,position,query,page")
-        .eq("client_id", client_id)
-        .eq("date", d7)
-        .execute()
-    ).data or []
+    prev_rows = paginate_query(
+        lambda: (
+            sb.table("search_console_performance")
+            .select("impressions,clicks,position,query,page")
+            .eq("client_id", client_id)
+            .eq("date", d7)
+        )
+    )
     prev_base = [r for r in prev_rows if r.get("query") or r.get("page")]
     prev_kpi = prev_base if prev_base else prev_rows
 
@@ -217,18 +221,21 @@ def _build_snapshot(client_id: str, target_date: date) -> None:
 # ── Opportunity queries ───────────────────────────────────────────────────────
 
 def _identify_opportunities(client_id: str) -> int:
+    from ..database import paginate_query
+
     sb  = get_supabase()
     cutoff = (date.today() - timedelta(days=30)).isoformat()
 
-    rows = (
-        sb.table("search_console_performance")
-        .select("query,page,impressions,clicks,ctr,position")
-        .eq("client_id", client_id)
-        .gte("date", cutoff)
-        .not_.is_("query", "null")
-        .neq("query", "")
-        .execute()
-    ).data or []
+    rows = paginate_query(
+        lambda: (
+            sb.table("search_console_performance")
+            .select("query,page,impressions,clicks,ctr,position")
+            .eq("client_id", client_id)
+            .gte("date", cutoff)
+            .not_.is_("query", "null")
+            .neq("query", "")
+        )
+    )
 
     # Aggregate by query
     agg: dict[str, dict] = {}
@@ -320,14 +327,17 @@ def _update_piece_performance(client_id: str, target_date: date) -> None:
             continue
 
         # Get all rows for this URL on target_date
-        perf_rows = (
-            sb.table("search_console_performance")
-            .select("query,impressions,clicks,ctr,position,search_appearance")
-            .eq("client_id", client_id)
-            .eq("date", iso)
-            .eq("page", url)
-            .execute()
-        ).data or []
+        from ..database import paginate_query
+
+        perf_rows = paginate_query(
+            lambda _url=url: (
+                sb.table("search_console_performance")
+                .select("query,impressions,clicks,ctr,position,search_appearance")
+                .eq("client_id", client_id)
+                .eq("date", iso)
+                .eq("page", _url)
+            )
+        )
 
         if not perf_rows:
             continue

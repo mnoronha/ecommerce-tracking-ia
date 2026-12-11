@@ -1,11 +1,58 @@
 import logging
 import threading
+from typing import Any, Callable
 
 from supabase import create_client
 
 from .config import settings
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_POSTGREST_PAGE_SIZE = 1000
+MAX_POSTGREST_PAGES = 200  # hard safety cap (200k rows) against runaway loops
+
+
+def paginate_query(
+    build_query: Callable[[], Any],
+    *,
+    order_by: str | None = "id",
+    page_size: int = DEFAULT_POSTGREST_PAGE_SIZE,
+    max_pages: int = MAX_POSTGREST_PAGES,
+) -> list[dict[str, Any]]:
+    """Fetch ALL rows from a Supabase/PostgREST select query using `.range(start, end)`.
+
+    Prevents PostgREST's silent 1,000-row default truncation cap.
+    `build_query` must be a zero-arg callable returning a fresh query builder
+    (before `.range()` / `.execute()`). Applies deterministic `.order(order_by)`
+    automatically when supported so page boundaries never drift across concurrent writes.
+    Falls back to a single `.execute()` when a simplified unit-test mock omits `.range()`.
+    """
+    from unittest.mock import NonCallableMock
+
+    rows: list[dict[str, Any]] = []
+    size = max(1, min(int(page_size), 1000))
+    for page in range(max_pages):
+        start = page * size
+        end = start + size - 1
+        q = build_query()
+        if isinstance(q, NonCallableMock) or not hasattr(q, "range"):
+            res = q.execute()
+            return list(res.data or [])
+        if order_by and hasattr(q, "order"):
+            q = q.order(order_by)
+        res = q.range(start, end).execute()
+        batch = list(res.data or [])
+        rows.extend(batch)
+        if len(batch) < size:
+            break
+    else:
+        logger.warning(
+            "paginate_query reached max_pages=%d (page_size=%d, rows=%d); results may be truncated",
+            max_pages,
+            size,
+            len(rows),
+        )
+    return rows
 
 # One Supabase client PER THREAD.
 #

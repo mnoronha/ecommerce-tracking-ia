@@ -175,30 +175,32 @@ def _load_core_orders_and_refunds(
     buf_min = (start_utc - timedelta(days=1)).isoformat()
     buf_max = (end_utc + timedelta(days=1)).isoformat()
 
+    from ..database import paginate_query
+
     cols_v2 = (
         "id, platform_order_id, platform_order_number, platform_source, "
         "order_source_name, financial_status, total_price, paid_at, created_at, cancelled_at"
     )
     try:
-        ores = (
-            db.table("orders")
-            .select(cols_v2)
-            .eq("client_id", client_uuid)
-            .gte("created_at", buf_min)
-            .lte("created_at", buf_max)
-            .execute()
+        orders = paginate_query(
+            lambda: (
+                db.table("orders")
+                .select(cols_v2)
+                .eq("client_id", client_uuid)
+                .gte("created_at", buf_min)
+                .lte("created_at", buf_max)
+            )
         )
-        orders = ores.data or []
     except Exception:
-        ores = (
-            db.table("orders")
-            .select("id, platform_order_id, platform_order_number, platform_source, financial_status, total_price, created_at")
-            .eq("client_id", client_uuid)
-            .gte("created_at", buf_min)
-            .lte("created_at", buf_max)
-            .execute()
+        orders = paginate_query(
+            lambda: (
+                db.table("orders")
+                .select("id, platform_order_id, platform_order_number, platform_source, financial_status, total_price, created_at")
+                .eq("client_id", client_uuid)
+                .gte("created_at", buf_min)
+                .lte("created_at", buf_max)
+            )
         )
-        orders = ores.data or []
 
     order_uuids = [str(o["id"]) for o in orders if o.get("id")]
     refunds_by_order_uuid: dict[str, float] = {}

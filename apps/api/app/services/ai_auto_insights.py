@@ -63,22 +63,27 @@ def _save_rule_insight(sb, client_uuid: str, ins: dict) -> bool:
 
 
 def _online_orders(sb, client_uuid: str, start: str, end: str | None = None) -> list[dict]:
-    q = (
-        sb.table("orders")
-        .select(
-            "total_price, utm_source, order_source_name, cancelled_at, "
-            "capi_sent, google_match_type, created_at, is_first_purchase"
+    from ..database import paginate_query
+
+    def _build():
+        q = (
+            sb.table("orders")
+            .select(
+                "total_price, utm_source, order_source_name, cancelled_at, "
+                "capi_sent, google_match_type, created_at, is_first_purchase"
+            )
+            .eq("client_id", client_uuid)
+            .eq("financial_status", "paid")
+            .gt("total_price", 0)
+            .gte("created_at", start)
         )
-        .eq("client_id", client_uuid)
-        .eq("financial_status", "paid")
-        .gt("total_price", 0)
-        .gte("created_at", start)
-    )
-    if end:
-        q = q.lt("created_at", end)
-    rows = q.execute()
+        if end:
+            q = q.lt("created_at", end)
+        return q
+
+    rows = paginate_query(_build)
     return [
-        r for r in (rows.data or [])
+        r for r in rows
         if not r.get("cancelled_at")
         and str(r.get("order_source_name") or "").lower() not in _OFFLINE_SOURCE_NAMES
     ]
@@ -253,20 +258,23 @@ def _check_retention(sb, client_uuid: str, now: datetime) -> dict | None:
 
 def _check_campaign_waste(sb, client_uuid: str, now: datetime) -> dict | None:
     """Campanha com gasto >= R$300 e zero conversões nos últimos 7 dias."""
+    from ..database import paginate_query
+
     start = (now - timedelta(days=7)).date().isoformat()
     try:
-        rows = (
-            sb.table("ad_campaigns")
-            .select("campaign_name, platform, spend, conversions")
-            .eq("client_id", client_uuid)
-            .gte("date", start)
-            .execute()
+        rows = paginate_query(
+            lambda: (
+                sb.table("ad_campaigns")
+                .select("campaign_name, platform, spend, conversions")
+                .eq("client_id", client_uuid)
+                .gte("date", start)
+            )
         )
     except Exception:
         return None
 
     by_campaign: dict[str, dict] = {}
-    for row in (rows.data or []):
+    for row in rows:
         name    = row.get("campaign_name") or "Sem nome"
         channel = row.get("platform") or ""
         key     = f"{channel}:{name}"
