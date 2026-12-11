@@ -151,6 +151,30 @@ def _run_webhook_deliveries_retention_nightly() -> dict:
     )
 
 
+def _run_meta_attribution_sync_night() -> dict:
+    from .job_run_tracker import run_tracked_job
+    return run_tracked_job(
+        "meta_attribution_sync_night",
+        meta_attribution_sync.run_nightly_sync_with_windows,
+    )
+
+
+def _run_meta_attribution_sync_daily() -> dict:
+    from .job_run_tracker import run_tracked_job
+    return run_tracked_job(
+        "meta_attribution_sync",
+        meta_attribution_sync.run_daily_sync_all_clients,
+    )
+
+
+def _run_meta_ad_window_metrics_retention() -> dict:
+    from .job_run_tracker import run_tracked_job
+    return run_tracked_job(
+        "meta_ad_window_metrics_retention",
+        meta_attribution_sync.purge_old_window_metrics,
+    )
+
+
 def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundScheduler, dict]:
     """
     Build and configure the APScheduler instance with all Noro Platform jobs.
@@ -209,8 +233,34 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
         id="integrations_health_hourly",
         max_instances=1,
     )
-    scheduler.add_job(meta_attribution_sync.run_daily_sync_all_clients, "cron", hour=9, minute=0, id="meta_attribution_sync_night")
-    scheduler.add_job(meta_attribution_sync.run_daily_sync_all_clients, "cron", hour=14, minute=0, id="meta_attribution_sync")
+    scheduler.add_job(
+        _run_meta_attribution_sync_night,
+        "cron",
+        hour=9,
+        minute=0,
+        id="meta_attribution_sync_night",
+        max_instances=1,
+        misfire_grace_time=3600,
+    )
+    scheduler.add_job(
+        _run_meta_attribution_sync_daily,
+        "cron",
+        hour=14,
+        minute=0,
+        id="meta_attribution_sync",
+        max_instances=1,
+        misfire_grace_time=3600,
+    )
+    scheduler.add_job(
+        _run_meta_ad_window_metrics_retention,
+        "cron",
+        day_of_week="sat",
+        hour=2,
+        minute=20,
+        id="meta_ad_window_metrics_retention",
+        max_instances=1,
+        misfire_grace_time=3600,
+    )
     scheduler.add_job(ltv_predictor.run_daily_for_all_clients, "cron", hour=5, minute=0, id="ltv_stats_refresh")
     scheduler.add_job(creative_sync.run_daily_for_all_clients, "cron", hour=10, minute=0, id="creative_sync")
     scheduler.add_job(creative_intelligence.run_weekly_for_all_clients, "cron", day_of_week="tue", hour=11, minute=0, id="creative_intelligence")

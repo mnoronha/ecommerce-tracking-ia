@@ -17,6 +17,7 @@ Docs:
 import logging
 from datetime import datetime, timezone
 from typing import Optional
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 
@@ -25,17 +26,26 @@ from ..services import crypto
 
 logger = logging.getLogger(__name__)
 
-_GRAPH = "https://graph.facebook.com/v19.0"
+_GRAPH = "https://graph.facebook.com/v22.0"
+
+
+def _strip_access_token_from_url(url: str) -> str:
+    parts = urlsplit(url)
+    if not parts.query:
+        return url
+    filtered = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != "access_token"]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(filtered), parts.fragment))
 
 
 def _fetch_ads_with_creatives(account_id: str, access_token: str) -> list[dict]:
     """
     Fetch active ads + their nested creative metadata in a single Graph call.
     Limits to ACTIVE / PAUSED (excludes deleted) and last 365d to keep payload
-    bounded. Paginates.
+    bounded. Paginates using Authorization: Bearer header (never in URL).
     """
     clean = account_id.removeprefix("act_")
-    url = f"{_GRAPH}/act_{clean}/ads"
+    url: Optional[str] = f"{_GRAPH}/act_{clean}/ads"
+    headers = {"Authorization": f"Bearer {access_token}"}
     params: Optional[dict] = {
         "limit":  100,
         "fields": (
@@ -43,13 +53,12 @@ def _fetch_ads_with_creatives(account_id: str, access_token: str) -> list[dict]:
             "creative{id,thumbnail_url,image_url,video_id,body,title,call_to_action_type}"
         ),
         "filtering": '[{"field":"effective_status","operator":"IN","value":["ACTIVE","PAUSED"]}]',
-        "access_token": access_token,
     }
 
     rows: list[dict] = []
     while url:
         try:
-            resp = httpx.get(url, params=params, timeout=45.0)
+            resp = httpx.get(url, params=params, headers=headers, timeout=45.0)
             if resp.status_code != 200:
                 logger.warning("creative_sync HTTP %s: %s", resp.status_code, resp.text[:300])
                 return rows
@@ -57,7 +66,7 @@ def _fetch_ads_with_creatives(account_id: str, access_token: str) -> list[dict]:
             rows.extend(body.get("data", []))
             paging = (body.get("paging") or {}).get("next")
             if paging:
-                url, params = paging, None
+                url, params = _strip_access_token_from_url(paging), None
             else:
                 url = None
         except Exception as exc:
