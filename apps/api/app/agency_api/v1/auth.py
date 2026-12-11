@@ -140,13 +140,12 @@ async def _fetch_pixel_ids_for_email(email: str) -> list[str]:
     if not settings.SUPABASE_URL or not settings.SUPABASE_SERVICE_KEY:
         return []
     try:
+        from ...database import supabase_service_headers
+
         async with httpx.AsyncClient(timeout=3.0) as client:
             resp = await client.get(
                 f"{settings.SUPABASE_URL}/rest/v1/client_users",
-                headers={
-                    "apikey": settings.SUPABASE_SERVICE_KEY,
-                    "Authorization": f"Bearer {settings.SUPABASE_SERVICE_KEY}",
-                },
+                headers=supabase_service_headers(),
                 params={"select": "pixel_id", "email": f"eq.{email}"},
             )
             resp.raise_for_status()
@@ -164,13 +163,12 @@ async def _fetch_agency_member_role(user_id: str) -> str | None:
     if not user_id or not settings.SUPABASE_URL or not settings.SUPABASE_SERVICE_KEY:
         return None
     try:
+        from ...database import supabase_service_headers
+
         async with httpx.AsyncClient(timeout=3.0) as client:
             resp = await client.get(
                 f"{settings.SUPABASE_URL}/rest/v1/agency_members",
-                headers={
-                    "apikey": settings.SUPABASE_SERVICE_KEY,
-                    "Authorization": f"Bearer {settings.SUPABASE_SERVICE_KEY}",
-                },
+                headers=supabase_service_headers(),
                 params={
                     "select": "role",
                     "user_id": f"eq.{user_id}",

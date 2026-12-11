@@ -385,18 +385,51 @@ export function hasUnsafePathSegments(segments: string[]): boolean {
 
 // ── HMAC-signed OAuth state helpers ───────────────────────────────────────────
 
-function getOAuthStateSecret(): string {
+let _warnedMissingOAuthStateSecret = false
+
+function getOAuthStateSigningSecret(): string {
+  const dedicated = (process.env.OAUTH_STATE_SECRET || '').trim()
+  if (dedicated) return dedicated
+  if (!_warnedMissingOAuthStateSecret) {
+    _warnedMissingOAuthStateSecret = true
+    console.warn(
+      '[bff-auth] OAUTH_STATE_SECRET is not set; falling back temporarily to legacy secret. Configure OAUTH_STATE_SECRET before rotating Supabase keys.',
+    )
+  }
   return (
-    process.env.OAUTH_STATE_SECRET ||
-    process.env.AGENCY_API_PLATFORM_KEY ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    (process.env.AGENCY_API_PLATFORM_KEY || '').trim() ||
+    (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim() ||
     ''
   )
 }
 
+/**
+ * Return ordered, deduplicated verification secrets so in-flight OAuth states
+ * signed just before rotating `OAUTH_STATE_SECRET` or `SUPABASE_SERVICE_ROLE_KEY`
+ * still verify cleanly without breaking active user flows.
+ */
+function getOAuthStateVerificationSecrets(): string[] {
+  const candidates = [
+    process.env.OAUTH_STATE_SECRET,
+    process.env.OAUTH_STATE_SECRET_PREVIOUS,
+    process.env.AGENCY_API_PLATFORM_KEY,
+    process.env.SUPABASE_SERVICE_ROLE_KEY,
+  ]
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const raw of candidates) {
+    const val = (raw || '').trim()
+    if (val && !seen.has(val)) {
+      seen.add(val)
+      out.push(val)
+    }
+  }
+  return out
+}
+
 export function signOAuthState(payload: { c: string; n: string; r: 'settings' | 'onboarding' }): string {
   const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url')
-  const secret = getOAuthStateSecret()
+  const secret = getOAuthStateSigningSecret()
   if (!secret) {
     throw new Error('OAuth state signing secret is not configured')
   }
@@ -412,13 +445,16 @@ export function verifyOAuthState(
   const [encoded, providedSig] = parts
   if (!encoded || !providedSig) return null
 
-  const secret = getOAuthStateSecret()
-  if (!secret) return null
+  const secrets = getOAuthStateVerificationSecrets()
+  if (secrets.length === 0) return null
 
-  const expectedSig = createHmac('sha256', secret).update(encoded).digest('base64url')
-  const a = Buffer.from(providedSig)
-  const b = Buffer.from(expectedSig)
-  if (a.length !== b.length || !timingSafeEqual(a, b)) {
+  const providedBuf = Buffer.from(providedSig)
+  const matched = secrets.some((secret) => {
+    const expectedSig = createHmac('sha256', secret).update(encoded).digest('base64url')
+    const expectedBuf = Buffer.from(expectedSig)
+    return providedBuf.length === expectedBuf.length && timingSafeEqual(providedBuf, expectedBuf)
+  })
+  if (!matched) {
     return null
   }
 

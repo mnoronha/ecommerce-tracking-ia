@@ -20,6 +20,28 @@ _local = threading.local()
 _DB_TIMEOUT_S = 20
 
 
+def supabase_service_headers(
+    key: str | None = None,
+    *,
+    content_type: str | None = None,
+) -> dict[str, str]:
+    """Build HTTP headers for direct Supabase REST / Auth Admin calls.
+
+    - New `sb_secret_*` opaque keys MUST be sent via the `apikey` header only
+      (never as `Authorization: Bearer`, since they are not JWTs).
+    - Legacy `service_role` JWT keys (`eyJ...`) still require `Authorization: Bearer`
+      alongside `apikey` so PostgREST/GoTrue authenticate as `service_role` during
+      the zero-downtime transition window.
+    """
+    service_key = (key if key is not None else settings.SUPABASE_SERVICE_KEY) or ""
+    headers: dict[str, str] = {"apikey": service_key}
+    if service_key and not service_key.startswith("sb_secret_"):
+        headers["Authorization"] = f"Bearer {service_key}"
+    if content_type:
+        headers["Content-Type"] = content_type
+    return headers
+
+
 def _new_client():
     if not settings.SUPABASE_URL or not settings.SUPABASE_SERVICE_KEY:
         raise RuntimeError(
