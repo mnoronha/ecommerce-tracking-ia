@@ -1086,6 +1086,33 @@ def update_client_portal_flags(
     }
 
 
+@router.get(
+    "/clients/{client_id}/revenue-variance",
+    summary="Shapley revenue variance decomposition (S x CR x AOV) — agency-only",
+)
+def get_client_revenue_variance(
+    client_id: str,
+    days: int = Query(7, ge=1, le=60),
+    _auth: Annotated[AuthContext, Depends(SCOPE_READ_ANY)] = None,
+) -> dict:
+    if _auth and _auth.scope == "client_viewer":
+        raise HTTPException(403, "revenue_variance_agency_only")
+
+    client_meta = _load_client_meta(client_id)
+    if not client_meta:
+        raise HTTPException(404, f"client not found: {client_id!r}")
+
+    from ...core.revenue_variance import diagnose_client_revenue_variance
+
+    slug = client_meta.get("client_id") or client_id
+    return diagnose_client_revenue_variance(
+        client_uuid=str(client_meta["id"]),
+        client_id=slug,
+        days=days,
+        sb=_get_db(),
+    )
+
+
 # ── GET /clients/{client_id}/entity-performance ──────────────────────────────
 
 @router.get(
