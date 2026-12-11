@@ -1093,6 +1093,7 @@ def update_client_portal_flags(
 def get_client_revenue_variance(
     client_id: str,
     days: int = Query(7, ge=1, le=60),
+    compare_mode: str = Query("previous_period", pattern="^(previous_period|pre_event|yoy)$"),
     _auth: Annotated[AuthContext, Depends(SCOPE_READ_ANY)] = None,
 ) -> dict:
     if _auth and _auth.scope == "client_viewer":
@@ -1109,6 +1110,7 @@ def get_client_revenue_variance(
         client_uuid=str(client_meta["id"]),
         client_id=slug,
         days=days,
+        compare_mode=compare_mode,
         sb=_get_db(),
     )
 
