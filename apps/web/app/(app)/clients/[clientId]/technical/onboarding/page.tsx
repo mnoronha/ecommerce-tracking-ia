@@ -40,6 +40,9 @@ export default function OnboardingPage() {
   const [vertical, setVertical] = useState('')
   const [seeding,  setSeeding]  = useState(false)
   const [seedDone, setSeedDone] = useState(false)
+  const [seedError, setSeedError] = useState('')
+  const [templates, setTemplates] = useState<{id: string; prompt_text: string}[]>([])
+  const [templateIds, setTemplateIds] = useState<string[]>([])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -53,6 +56,23 @@ export default function OnboardingPage() {
   }, [clientId])
 
   useEffect(() => { load() }, [load])
+
+  useEffect(() => {
+    setSeedDone(false)
+    setSeedError('')
+    setTemplateIds([])
+    setTemplates([])
+    if (vertical !== 'supplements') return
+    const controller = new AbortController()
+    fetch(`/api/client-proxy/technical/${clientId}/prompt-templates?vertical=supplements`, { signal: controller.signal })
+      .then(r => {
+        if (!r.ok) throw new Error()
+        return r.json()
+      })
+      .then(data => { if (!controller.signal.aborted) setTemplates(data) })
+      .catch(() => { if (!controller.signal.aborted) setSeedError('Não foi possível carregar os templates.') })
+    return () => controller.abort()
+  }, [clientId, vertical])
 
   async function complete(stepId: string) {
     if (!ob) return
@@ -77,12 +97,16 @@ export default function OnboardingPage() {
     if (!vertical) return
     setSeeding(true)
     try {
-      await fetch(`/api/client-proxy/technical/${clientId}/prompts/seed`, {
+      setSeedError('')
+      const response = await fetch(`/api/client-proxy/technical/${clientId}/prompts/seed`, {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify({ vertical }),
+        body:    JSON.stringify({ vertical, ...(vertical === 'supplements' ? { template_ids: templateIds } : {}) }),
       })
+      if (!response.ok) throw new Error()
       setSeedDone(true)
+    } catch {
+      setSeedError('Não foi possível importar os prompts selecionados.')
     } finally { setSeeding(false) }
   }
 
@@ -174,8 +198,22 @@ export default function OnboardingPage() {
                           </button>
                         ))}
                       </div>
+                      {vertical === 'supplements' && templates.length > 0 && (
+                        <fieldset className="max-h-56 space-y-2 overflow-y-auto text-sm">
+                          <legend>Selecione as perguntas aprovadas para este cliente</legend>
+                          {templates.map(template => (
+                            <label key={template.id} className="flex items-start gap-2">
+                              <input type="checkbox" checked={templateIds.includes(template.id)}
+                                onChange={e => setTemplateIds(ids => e.target.checked
+                                  ? [...ids, template.id] : ids.filter(id => id !== template.id))} />
+                              {template.prompt_text}
+                            </label>
+                          ))}
+                        </fieldset>
+                      )}
+                      {seedError && <p role="alert" className="text-xs text-red-400">{seedError}</p>}
                       {vertical && (
-                        <button onClick={seedPrompts} disabled={seeding || seedDone}
+                        <button onClick={seedPrompts} disabled={seeding || seedDone || (vertical === 'supplements' && !templateIds.length)}
                           className="text-xs px-4 py-2 bg-[#1a1f2e] border border-[#2a2f3e] rounded-lg text-slate-300 hover:text-white disabled:opacity-50 flex items-center gap-2 transition-colors">
                           {seeding ? <Loader2 size={11} className="animate-spin" /> :
                            seedDone ? <CheckCircle size={11} className="text-emerald-400" /> : null}

@@ -6,7 +6,7 @@ import logging
 import re
 from typing import Optional
 
-from ..database import get_supabase
+from ..database import get_supabase, paginate_query
 
 logger = logging.getLogger(__name__)
 
@@ -212,12 +212,14 @@ def ensure_clinica_templates_seeded() -> dict:
 
 def get_templates(vertical: Optional[str] = None, intent: Optional[str] = None) -> list[dict]:
     sb = get_supabase()
-    q  = sb.table("ai_presence_prompt_templates").select("*").eq("is_active", True)
-    if vertical:
-        q = q.eq("vertical", vertical)
-    if intent:
-        q = q.eq("intent", intent)
-    return (q.order("category").execute()).data or []
+    def build():
+        q = sb.table("ai_presence_prompt_templates").select("*").eq("is_active", True)
+        if vertical:
+            q = q.eq("vertical", vertical)
+        if intent:
+            q = q.eq("intent", intent)
+        return q
+    return sorted(paginate_query(build), key=lambda row: row.get("category") or "")
 
 
 def get_for_client_vertical(client_id: str) -> list[dict]:
@@ -234,32 +236,42 @@ def get_for_client_vertical(client_id: str) -> list[dict]:
     return get_templates(vertical=vertical)
 
 
-def seed_prompts_for_client(client_id: str, vertical: str) -> dict:
+def seed_prompts_for_client(client_id: str, vertical: str, *, template_ids: list[str] | None = None) -> dict:
     """
     Takes templates from the given vertical and seeds ai_visibility_prompts
     for the client if they don't already exist.
     Returns counts of created/existing prompts.
     """
     sb        = get_supabase()
-    templates = get_templates(vertical=vertical)
+    if vertical == "supplements" and not template_ids:
+        return {"created": 0, "existing": 0, "error": "explicit_supplements_template_ids_required"}
+    if template_ids is None:
+        templates = get_templates(vertical=vertical)
+    else:
+        selected = set(template_ids)
+        templates = paginate_query(lambda: sb.table("ai_presence_prompt_templates")
+                                   .select("id,prompt_text,category,intent")
+                                   .eq("vertical", vertical).eq("is_active", True)
+                                   .in_("id", sorted(selected)))
+        if {str(row["id"]) for row in templates} != selected:
+            return {"created": 0, "existing": 0, "error": "invalid_template_selection"}
+        if vertical == "supplements" and any(not is_anvisa_compliant_prompt(row["prompt_text"]) for row in templates):
+            return {"created": 0, "existing": 0, "error": "selected_template_requires_regulatory_review"}
     if not templates:
         return {"created": 0, "existing": 0, "error": f"No templates found for vertical '{vertical}'"}
 
     # Get existing prompts
-    existing_rows = (
+    existing_rows = paginate_query(lambda: (
         sb.table("ai_visibility_prompts")
         .select("prompt_text")
         .eq("client_id", client_id)
-        .execute()
-    ).data or []
+    ))
     existing_texts = {r["prompt_text"].strip().lower() for r in existing_rows}
 
     to_insert = []
     for t in templates:
         text = t["prompt_text"].strip()
         if vertical == "clinica" and not is_cfm_compliant_prompt(text):
-            continue
-        if vertical == "supplements" and not is_anvisa_compliant_prompt(text):
             continue
         if text.lower() not in existing_texts:
             to_insert.append({

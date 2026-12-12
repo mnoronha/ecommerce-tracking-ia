@@ -25,7 +25,8 @@ import logging
 from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from uuid import UUID
 
 from ..agency_api.v1.auth import AuthContext, SCOPE_ADMIN_ONLY, SCOPE_INTERNAL_OPERATOR
 from ..core.security_audit import record_admin_audit
@@ -315,12 +316,24 @@ def list_templates(
 
 class SeedPromptsBody(BaseModel):
     vertical: str
+    template_ids: list[UUID] | None = Field(default=None, min_length=1, max_length=50)
+
+
+@router.get("/{pixel_id}/prompt-templates", summary="Lista templates para seleção no onboarding")
+def list_client_templates(pixel_id: str, vertical: str = Query(...)):
+    _get_client(pixel_id)
+    return pt_svc.get_templates(vertical=vertical)
 
 
 @router.post("/{pixel_id}/prompts/seed", summary="Seed de prompts a partir de vertical")
 def seed_prompts(pixel_id: str, body: SeedPromptsBody):
     client = _get_client(pixel_id)
-    result = pt_svc.seed_prompts_for_client(client["id"], body.vertical)
+    result = pt_svc.seed_prompts_for_client(
+        client["id"], body.vertical,
+        template_ids=[str(value) for value in body.template_ids] if body.template_ids else None,
+    )
+    if result.get("error"):
+        raise HTTPException(status_code=422, detail=result["error"])
     # Update onboarding vertical
     pt_svc.upsert_onboarding(client["id"], vertical=body.vertical)
     return result

@@ -1187,7 +1187,7 @@ def check_schema_product(domain: Optional[str], vertical: str) -> CheckResult:
         nodes = [
             node
             for doc in documents
-            for node in [doc, *doc.get("@graph", [])]
+            for node in [doc, *(doc["@graph"] if isinstance(doc.get("@graph"), list) else [])]
             if isinstance(node, dict)
         ]
         product_nodes = [
@@ -1277,7 +1277,7 @@ def check_schema_product(domain: Optional[str], vertical: str) -> CheckResult:
 
     if has_duplicates:
         has_jm = any(d.get("has_judgeme_marker") for d in duplicate_product_urls)
-        source_hint = " (conflito típico entre app de avaliações Judge.me e tema da loja)" if has_jm else ""
+        source_hint = " App Judge.me presente na página em parte da amostra." if has_jm else ""
         findings.append(
             FindingSpec(
                 check_id="schema.product",
@@ -1286,12 +1286,12 @@ def check_schema_product(domain: Optional[str], vertical: str) -> CheckResult:
                 owner="DEVELOPER",
                 summary=(
                     f"JSON-LD `@type: Product` duplicado/conflitante em {len(duplicate_product_urls)}/{sampled} "
-                    f"páginas de produto amostradas em {domain}{source_hint}."
+                    f"páginas de produto amostradas em {domain}.{source_hint}"
                 ),
                 recommendation=(
                     "Consolidar os blocos JSON-LD em um único `@type: Product` canônico por página "
-                    "(unificando `@id`, `offers`, `gtin`/`sku` e `aggregateRating` do app de avaliações, "
-                    "desativando a emissão duplicada no Judge.me ou no tema)."
+                    "após verificar a origem de cada bloco. Revisar `@id`, `offers`, "
+                    "`gtin`/`sku` e `aggregateRating`."
                 ),
                 evidence={"check_id": "schema.product", **evidence},
                 confidence="HIGH",
