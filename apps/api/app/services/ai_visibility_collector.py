@@ -21,13 +21,14 @@ import json
 import logging
 import re
 import time
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from decimal import Decimal
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
 from ..config import settings
-from ..database import get_supabase
+from ..database import get_supabase, paginate_query
 from ..services import ai_visibility as svc
 from ..services.dataforseo_client import (
     LAYER1_ESTIMATED_UNIT_COST,
@@ -249,14 +250,14 @@ def _get_config(client_id: str) -> Optional[dict]:
 
 
 def _get_active_prompts(client_id: str) -> list[dict]:
-    return (
-        get_supabase()
+    sb = get_supabase()
+    return paginate_query(lambda: (
+        sb
         .table("ai_visibility_prompts")
         .select("id,prompt_text,category,intent")
         .eq("client_id", client_id)
         .eq("is_active", True)
-        .execute()
-    ).data or []
+    ))
 
 
 def _get_own_brand_and_domain(client_id: str) -> tuple[Optional[dict], Optional[str]]:
@@ -416,6 +417,36 @@ def _persist_layer1_observation(
 
 # ── Camada 1 Public API ───────────────────────────────────────────────────────
 
+def _claim_weekly_collection(sb, client_id: str, now: datetime) -> str | None:
+    """Fail closed on unresolved paid work and never retry a claimed weekly run."""
+    existing = paginate_query(lambda: sb.table("ai_visibility_imports").select("id")
+                              .eq("client_id", client_id).eq("source_type", "api_layer1")
+                              .eq("status", "pending"))
+    if existing:
+        return "unresolved_layer1_import"
+
+    local = now.astimezone(ZoneInfo("America/Sao_Paulo"))
+    week_start = (local - timedelta(days=local.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
+    charged = paginate_query(lambda: sb.table("dataforseo_usage_log").select("id")
+                             .eq("client_id", client_id).like("endpoint", "layer1:%")
+                             .gt("cost_usd", 0).gte("created_at", week_start.isoformat()))
+    if charged:
+        return "layer1_already_charged_this_week"
+
+    year, week, _ = local.isocalendar()
+    key = f"dataforseo_layer1:{client_id}:{year}-W{week:02d}"
+    try:
+        sb.table("core_job_runs").insert({
+            "run_key": key, "job_type": "dataforseo_layer1_weekly_claim", "status": "SUCCEEDED",
+            "started_at": now.isoformat(), "finished_at": now.isoformat(),
+        }).execute()
+    except Exception as exc:
+        if getattr(exc, "code", None) == "23505":
+            return "layer1_already_claimed_this_week"
+        return "layer1_claim_unavailable"
+    return None
+
+
 def collect_layer1_for_client(
     client_id: str,
     *,
@@ -424,6 +455,7 @@ def collect_layer1_for_client(
     wait_seconds: int = 180,
     poll_interval: int = 15,
     force: bool = False,
+    weekly: bool = False,
 ) -> dict[str, Any]:
     """
     Execute Camada 1 (Presença nas respostas) for a single client:
@@ -493,8 +525,17 @@ def collect_layer1_for_client(
         return {"error": str(exc), "client_id": client_id}
 
     effective_cap = min(effective_cap, live_balance)
-    if effective_cap <= 0:
-        return {"error": "insufficient_balance", "balance_usd": live_balance, "client_id": client_id}
+    if live_balance < est_cost or live_balance <= 0:
+        logger.warning("dataforseo layer1: insufficient balance for full run (required=%.6f available=%.6f)",
+                       est_cost, live_balance)
+        return {"error": "insufficient_balance", "balance_usd": live_balance,
+                "estimated_cost": est_cost, "client_id": client_id}
+    if effective_cap < est_cost or effective_cap <= 0:
+        return {"error": "budget_exceeded", "estimated_cost": est_cost, "client_id": client_id}
+    if weekly:
+        claim_error = _claim_weekly_collection(sb, client_id, datetime.now(timezone.utc))
+        if claim_error:
+            return {"error": claim_error, "client_id": client_id}
 
     today = date.today().isoformat()
     run_record = svc.create_import_record(
@@ -913,13 +954,13 @@ def collect_for_client(client_id: str, *, force: bool = False) -> dict:
 def run_weekly_for_all_clients() -> dict:
     """APScheduler entry point (Monday 03:00 BRT): overnight Layer 1 batch collection."""
     try:
-        configs = (
-            get_supabase()
+        sb = get_supabase()
+        configs = paginate_query(lambda: (
+            sb
             .table("dataforseo_configs")
             .select("client_id")
             .eq("is_enabled", True)
-            .execute()
-        ).data or []
+        ))
 
         if not configs:
             logger.info("dataforseo: no enabled clients, skipping weekly run")
@@ -930,7 +971,7 @@ def run_weekly_for_all_clients() -> dict:
         errors: list[str] = []
         for cfg in configs:
             try:
-                result = collect_layer1_for_client(cfg["client_id"])
+                result = collect_layer1_for_client(cfg["client_id"], weekly=True)
                 if result.get("error"):
                     errors.append(f"{cfg['client_id']}: {result['error']}")
                     logger.warning("dataforseo: client %s — %s", cfg["client_id"], result["error"])

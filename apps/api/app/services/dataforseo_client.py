@@ -159,6 +159,7 @@ class DataForSEOClient:
         if (
             location_code != 2076
             and tasks
+            and Decimal(str(envelope.get("cost") or "0")) == 0
             and all(t.get("status_code") == 40501 for t in tasks)
             and any("location_code" in (t.get("status_message") or "").lower() for t in tasks)
         ):

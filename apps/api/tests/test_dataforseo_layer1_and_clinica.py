@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -14,6 +15,45 @@ from app.services.prompt_templates import (
     VERTICAL_LABELS,
     is_cfm_compliant_prompt,
 )
+
+
+def test_layer1_preflight_does_not_submit_a_partial_round(monkeypatch):
+    dfs = MagicMock(spec=DataForSEOClient)
+    dfs.get_user_balance.return_value = Decimal("0.052971")
+    monkeypatch.setattr(collector, "get_supabase", MagicMock())
+    monkeypatch.setattr(collector, "_get_config", lambda _: {
+        "is_enabled": True, "llms_to_monitor": ["chatgpt", "gemini", "ai_mode", "perplexity"],
+    })
+    monkeypatch.setattr(collector, "_get_active_prompts", lambda _: [{"id": str(i)} for i in range(10)])
+    monkeypatch.setattr(collector, "_get_own_brand_and_domain", lambda _: (None, "example.com"))
+    monkeypatch.setattr(collector.svc, "create_import_record", MagicMock())
+    monkeypatch.setattr(collector, "DataForSEOClient", type("FakeDFS", (), {
+        "__new__": lambda cls: dfs,
+        "estimate_layer1_cost": staticmethod(DataForSEOClient.estimate_layer1_cost),
+    }))
+    result = collector.collect_layer1_for_client("client", weekly=True)
+    assert result["error"] == "insufficient_balance"
+    assert result["estimated_cost"] == 0.101
+    collector.svc.create_import_record.assert_not_called()
+    dfs.post_layer1_standard_batch.assert_not_called()
+    dfs.query_layer1_live.assert_not_called()
+
+
+def test_weekly_claim_blocks_pending_and_never_reopens_unique_claim(monkeypatch):
+    sb = MagicMock()
+    now = datetime(2026, 12, 14, 6, tzinfo=timezone.utc)
+    reads = MagicMock(side_effect=[[{"id": "existing"}], [], [], [], []])
+    monkeypatch.setattr(collector, "paginate_query", reads)
+    assert collector._claim_weekly_collection(sb, "client", now) == "unresolved_layer1_import"
+    sb.table.assert_not_called()
+    assert collector._claim_weekly_collection(sb, "client", now) is None
+
+    class DuplicateClaim(Exception):
+        code = "23505"
+
+    sb.table.return_value.insert.return_value.execute.side_effect = DuplicateClaim()
+    assert collector._claim_weekly_collection(sb, "client", now) == "layer1_already_claimed_this_week"
+    assert sb.table.return_value.insert.call_args.args[0]["run_key"] == "dataforseo_layer1:client:2026-W51"
 
 
 def test_clinica_templates_are_localized_in_jardins_sp_and_cfm_compliant():
