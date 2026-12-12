@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from ...database import get_supabase
+from .anvisa import apply_anvisa_guard, is_anvisa_regulated_client
 from .cfm import apply_cfm_guard
 from .checks import run_all_checks
 from .models import (
@@ -116,6 +117,7 @@ def reconcile_findings(
     check_results: list[CheckResult],
     check_run_ids: dict[str, str],
     now_iso: str,
+    is_anvisa_regulated: bool = False,
 ) -> dict[str, Any]:
     """
     Reconcile emitted findings against existing `presence_findings` for `client_id`.
@@ -145,6 +147,7 @@ def reconcile_findings(
         run_id = check_run_ids[res.check_id]
         for raw_finding in res.findings:
             guarded = apply_cfm_guard(raw_finding, vertical)
+            guarded = apply_anvisa_guard(guarded, is_anvisa_regulated=is_anvisa_regulated)
             fp = guarded.fingerprint_for(client_slug)
             emitted_by_fp[fp] = (guarded, run_id)
 
@@ -310,6 +313,23 @@ def run_presence_audit(
             ).data
             check_run_ids[r.check_id] = row[0]["id"]
 
+        anvisa_regulated = is_anvisa_regulated_client(client)
+        if not anvisa_regulated:
+            try:
+                ob_rows = (
+                    sb.table("client_onboarding")
+                    .select("vertical")
+                    .eq("client_id", client_id)
+                    .limit(1)
+                    .execute()
+                ).data or []
+                if ob_rows:
+                    anvisa_regulated = is_anvisa_regulated_client(
+                        client, onboarding_vertical=ob_rows[0].get("vertical")
+                    )
+            except Exception:
+                pass
+
         finding_summary = reconcile_findings(
             sb,
             client_id=client_id,
@@ -318,6 +338,7 @@ def run_presence_audit(
             check_results=results,
             check_run_ids=check_run_ids,
             now_iso=fetched_iso,
+            is_anvisa_regulated=anvisa_regulated,
         )
 
         scores = compute_scores(results)

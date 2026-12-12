@@ -18,7 +18,7 @@ const GET_ALLOWLIST: Record<string, ReadonlySet<string>> = {
   ga4:          new Set(['report', 'funnel', 'top-pages', 'sources', 'ai-traffic', 'audience']),
   journey:      new Set(['by-ad']),
   pacing:       new Set(['']),
-  technical:    new Set(['pipeline', 'schema/audit/latest', 'llms-txt', 'robots', 'pending', 'history', 'onboarding', 'time-logs']),
+  technical:    new Set(['pipeline', 'schema/audit/latest', 'llms-txt', 'robots', 'pending', 'history', 'onboarding', 'time-logs', 'prompt-templates']),
   presence:     new Set(['latest', 'report', 'export']),
   'search-console': new Set(['overview', 'snapshots', 'opportunities', 'opportunities-db', 'ai-overviews']),
 }

@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import time
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
@@ -25,6 +26,7 @@ from xml.etree import ElementTree
 import httpx
 
 from .. import core_web_vitals, crypto, ga4_reporting, merchant_center, robots_validator, schema_auditor
+from .anvisa import is_anvisa_regulated_client
 from .models import CHECK_CATALOG, CheckResult, FindingSpec
 
 logger = logging.getLogger(__name__)
@@ -587,6 +589,19 @@ def check_geo_appearance(sb, client: dict, vertical: str, today: date) -> CheckR
                 "Estruturar páginas informativas e educativas sobre especialidades, "
                 "procedimentos e localização nos Jardins (São Paulo), com revisão "
                 "regulatória do CFM obrigatória antes de qualquer publicação."
+            )
+        elif is_anvisa_regulated_client(client):
+            summary = (
+                f"Presença em consultas sem marca (categoria e comparação de suplementos/nutrição) em {pct}% "
+                f"({nb_mentioned}/{nb_total} respostas"
+                + (f"; Share of Voice {sov_pct}%" if sov_pct is not None else "")
+                + (f"; concorrentes mais citados: {top_comp_str}" if top_comp_str else "")
+                + ")."
+            )
+            recommendation = (
+                "Estruturar páginas informativas de categoria, linhas de produtos e comparação de lojas "
+                "com especificações técnicas, marcas e entrega (sem alegações de saúde ou efeito), "
+                "com revisão regulatória da Anvisa obrigatória antes de qualquer publicação."
             )
         else:
             summary = (
@@ -1153,11 +1168,18 @@ def check_schema_product(domain: Optional[str], vertical: str) -> CheckResult:
     sampled_urls: list[str] = []
     valid_urls: list[str] = []
     invalid_urls: list[str] = []
+    duplicate_product_urls: list[dict[str, Any]] = []
 
-    for url in dict.fromkeys(products):
+    for idx_u, url in enumerate(dict.fromkeys(products)):
         if len(sampled_urls) >= 3:
             break
+        if idx_u > 0:
+            time.sleep(0.8)
         html = schema_auditor._fetch_page(url)
+        if html is None:
+            # Gentle retry once in case of transient storefront rate limiting (HTTP 429)
+            time.sleep(1.5)
+            html = schema_auditor._fetch_page(url)
         if html is None:
             continue
         sampled_urls.append(url)
@@ -1165,14 +1187,17 @@ def check_schema_product(domain: Optional[str], vertical: str) -> CheckResult:
         nodes = [
             node
             for doc in documents
-            for node in [doc, *doc.get("@graph", [])]
+            for node in [doc, *(doc["@graph"] if isinstance(doc.get("@graph"), list) else [])]
             if isinstance(node, dict)
         ]
+        product_nodes = [
+            node
+            for node in nodes
+            if node.get("@type") == "Product"
+            or (isinstance(node.get("@type"), list) and "Product" in node.get("@type"))
+        ]
         is_valid = False
-        for node in nodes:
-            kind = node.get("@type")
-            if kind != "Product" and not (isinstance(kind, list) and "Product" in kind):
-                continue
+        for node in product_nodes:
             offers = node.get("offers", [])
             offers = offers if isinstance(offers, list) else [offers]
             if not schema_auditor._check_product_schema([{**node, "@type": "Product"}]) and any(
@@ -1189,6 +1214,19 @@ def check_schema_product(domain: Optional[str], vertical: str) -> CheckResult:
         else:
             invalid_urls.append(url)
 
+        if len(product_nodes) > 1:
+            ids = [str(n.get("@id") or "").strip() for n in product_nodes if n.get("@id")]
+            has_judgeme = bool(
+                re.search(r"judge\.me|jdgm", html, re.IGNORECASE)
+                or any("judge" in str(n).lower() for n in product_nodes)
+            )
+            duplicate_product_urls.append({
+                "url": url,
+                "product_nodes_count": len(product_nodes),
+                "distinct_ids": sorted(set(ids)),
+                "has_judgeme_marker": has_judgeme,
+            })
+
     if not sampled_urls:
         return _unknown(
             "schema.product",
@@ -1198,17 +1236,26 @@ def check_schema_product(domain: Optional[str], vertical: str) -> CheckResult:
 
     valid = len(valid_urls)
     sampled = len(sampled_urls)
-    status = "PASS" if valid == sampled else ("WARN" if valid > 0 else "FAIL")
+    has_duplicates = len(duplicate_product_urls) > 0
+    if valid == 0:
+        status = "FAIL"
+    elif valid < sampled or has_duplicates:
+        status = "WARN"
+    else:
+        status = "PASS"
+
     evidence = {
         "domain": domain,
         "sampled_count": sampled,
         "valid_count": valid,
         "valid_urls": valid_urls,
         "invalid_urls": invalid_urls,
+        "duplicate_product_count": len(duplicate_product_urls),
+        "duplicate_product_urls": duplicate_product_urls,
     }
 
     findings: list[FindingSpec] = []
-    if status in ("FAIL", "WARN"):
+    if valid < sampled:
         findings.append(
             FindingSpec(
                 check_id="schema.product",
@@ -1222,6 +1269,29 @@ def check_schema_product(domain: Optional[str], vertical: str) -> CheckResult:
                 recommendation=(
                     "Corrigir o template JSON-LD de produto para emitir `@type: Product` com "
                     "`offers` (`Offer`/`AggregateOffer`), `price`, `priceCurrency`, `availability` e `sku`/`gtin`."
+                ),
+                evidence={"check_id": "schema.product", **evidence},
+                confidence="HIGH",
+            )
+        )
+
+    if has_duplicates:
+        has_jm = any(d.get("has_judgeme_marker") for d in duplicate_product_urls)
+        source_hint = " App Judge.me presente na página em parte da amostra." if has_jm else ""
+        findings.append(
+            FindingSpec(
+                check_id="schema.product",
+                entity="duplicate_jsonld",
+                severity="MEDIUM",
+                owner="DEVELOPER",
+                summary=(
+                    f"JSON-LD `@type: Product` duplicado/conflitante em {len(duplicate_product_urls)}/{sampled} "
+                    f"páginas de produto amostradas em {domain}.{source_hint}"
+                ),
+                recommendation=(
+                    "Consolidar os blocos JSON-LD em um único `@type: Product` canônico por página "
+                    "após verificar a origem de cada bloco. Revisar `@id`, `offers`, "
+                    "`gtin`/`sku` e `aggregateRating`."
                 ),
                 evidence={"check_id": "schema.product", **evidence},
                 confidence="HIGH",
