@@ -263,7 +263,8 @@ def seed_prompts_for_client(client_id: str, vertical: str) -> dict:
                 "prompt_text": text,
                 "category":    t.get("category"),
                 "intent":      t.get("intent"),
-                "source":      "template",
+                "is_active":   True,
+                "notes":       f"template:{vertical}",
             })
 
     if to_insert:
