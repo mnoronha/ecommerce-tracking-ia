@@ -257,6 +257,10 @@ def seed_prompts_for_client(client_id: str, vertical: str) -> dict:
     to_insert = []
     for t in templates:
         text = t["prompt_text"].strip()
+        if vertical == "clinica" and not is_cfm_compliant_prompt(text):
+            continue
+        if vertical == "supplements" and not is_anvisa_compliant_prompt(text):
+            continue
         if text.lower() not in existing_texts:
             to_insert.append({
                 "client_id":   client_id,
