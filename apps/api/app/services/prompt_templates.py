@@ -91,6 +91,99 @@ def is_cfm_compliant_prompt(text: str) -> bool:
     return not bool(_CFM_PROHIBITED_RE.search(text or ""))
 
 
+# Templates da vertical suplementos / nutrição especializada (conformidade Anvisa RDC 243/2018:
+# zero alegações de saúde, cura, prevenção, emagrecimento ou efeito garantido).
+SUPPLEMENTS_TEMPLATES: tuple[dict[str, str], ...] = (
+    {
+        "category": "marca",
+        "intent": "informational",
+        "prompt_text": "O que é a Enutri e quais linhas de suplementos alimentares e nutrição enteral ela comercializa no Brasil?",
+    },
+    {
+        "category": "marca",
+        "intent": "informational",
+        "prompt_text": "A loja online Enutri (enutri.com.br) é confiável para comprar suplementos nutricionais de marcas como Nestlé e Danone?",
+    },
+    {
+        "category": "categoria",
+        "intent": "commercial",
+        "prompt_text": "Onde comprar dieta enteral Isosource 1.5 da Nestlé online no Brasil?",
+    },
+    {
+        "category": "categoria",
+        "intent": "commercial",
+        "prompt_text": "Onde comprar suplemento alimentar Nutridrink Protein da Danone online com entrega no Brasil?",
+    },
+    {
+        "category": "categoria",
+        "intent": "commercial",
+        "prompt_text": "Quais lojas online no Brasil vendem espessante alimentar Thicken Up Clear da Nestlé?",
+    },
+    {
+        "category": "categoria",
+        "intent": "commercial",
+        "prompt_text": "Onde comprar suplementos da linha Fresubin (Fresenius Kabi) pela internet no Brasil?",
+    },
+    {
+        "category": "categoria",
+        "intent": "commercial",
+        "prompt_text": "Quais lojas online especializadas vendem suplementos alimentares hiperproteicos e dietas enterais da Nestlé e Danone no Brasil?",
+    },
+    {
+        "category": "categoria",
+        "intent": "commercial",
+        "prompt_text": "Onde comprar suplemento alimentar Cubitan ou Impact (Nestlé/Danone) online no Brasil?",
+    },
+    {
+        "category": "comparacao",
+        "intent": "comparison",
+        "prompt_text": "Quais as principais lojas online especializadas em nutrição clínica e dietas enterais no Brasil para comparar preços e entrega?",
+    },
+    {
+        "category": "comparacao",
+        "intent": "comparison",
+        "prompt_text": "Qual a diferença entre comprar suplementos nutricionais especializados (Nestlé Health Science e Danone Nutricia) em farmácias grandes versus lojas online especializadas?",
+    },
+)
+
+
+def is_anvisa_compliant_prompt(text: str) -> bool:
+    """Return True when text contains no prohibited Anvisa health/effect claims."""
+    from .noro_presence.anvisa import is_anvisa_compliant
+
+    return is_anvisa_compliant(text)
+
+
+def ensure_supplements_templates_seeded() -> dict:
+    """Idempotently ensure Anvisa-compliant `supplements` templates exist in `ai_presence_prompt_templates`."""
+    for t in SUPPLEMENTS_TEMPLATES:
+        if not is_anvisa_compliant_prompt(t["prompt_text"]):
+            raise ValueError(f"Non-Anvisa-compliant template blocked: {t['prompt_text']!r}")
+
+    sb = get_supabase()
+    existing = (
+        sb.table("ai_presence_prompt_templates")
+        .select("prompt_text")
+        .eq("vertical", "supplements")
+        .execute()
+    ).data or []
+    existing_set = {r["prompt_text"].strip().lower() for r in existing}
+    to_insert = [
+        {
+            "vertical": "supplements",
+            "category": t["category"],
+            "intent": t["intent"],
+            "prompt_text": t["prompt_text"],
+            "is_active": True,
+        }
+        for t in SUPPLEMENTS_TEMPLATES
+        if t["prompt_text"].strip().lower() not in existing_set
+    ]
+    if to_insert:
+        sb.table("ai_presence_prompt_templates").insert(to_insert).execute()
+    return {"created": len(to_insert), "existing": len(existing_set), "total": len(SUPPLEMENTS_TEMPLATES)}
+
+
 def ensure_clinica_templates_seeded() -> dict:
     """Idempotently ensure `clinica` templates exist in `ai_presence_prompt_templates`."""
     sb = get_supabase()
