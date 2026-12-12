@@ -215,7 +215,10 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
             "last_status": "error" if event.exception else "ok",
         }
 
-    scheduler = BackgroundScheduler(timezone=timezone.utc)
+    scheduler = BackgroundScheduler(
+        timezone=timezone.utc,
+        job_defaults={"misfire_grace_time": 300, "coalesce": True},
+    )
     _register_scheduler(scheduler, runs)
     scheduler.add_listener(_record_job_run, EVENT_JOB_EXECUTED | EVENT_JOB_ERROR)
 
@@ -230,7 +233,6 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
             minutes=30,
             id="canonical_delivery",
             max_instances=1,
-            misfire_grace_time=1800,
         )
     else:
         scheduler.add_job(
@@ -267,7 +269,6 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
         minute=0,
         id="meta_attribution_sync_night",
         max_instances=1,
-        misfire_grace_time=3600,
     )
     scheduler.add_job(
         _run_meta_attribution_sync_daily,
@@ -276,7 +277,6 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
         minute=0,
         id="meta_attribution_sync",
         max_instances=1,
-        misfire_grace_time=3600,
     )
     scheduler.add_job(
         _run_meta_ad_window_metrics_retention,
@@ -286,7 +286,6 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
         minute=20,
         id="meta_ad_window_metrics_retention",
         max_instances=1,
-        misfire_grace_time=3600,
     )
     scheduler.add_job(ltv_predictor.run_daily_for_all_clients, "cron", hour=5, minute=0, id="ltv_stats_refresh")
     scheduler.add_job(creative_sync.run_daily_for_all_clients, "cron", hour=10, minute=0, id="creative_sync")
@@ -299,7 +298,6 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
         minute=0,
         id="spend_sync_daily",
         max_instances=1,
-        misfire_grace_time=3600,
     )
     # Overnight batched hygiene & backfill jobs — spaced away from Sunday 04:00 UTC
     # (`tracking_events_retention_weekly`), Monday 03:00/04:15 UTC (AI Presence),
@@ -311,7 +309,6 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
         minute=0,
         id="webhook_deliveries_retention_nightly",
         max_instances=1,
-        misfire_grace_time=3600,
     )
     scheduler.add_job(
         _run_spend_gap_backfill_nightly,
@@ -320,7 +317,6 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
         minute=30,
         id="spend_gap_backfill_nightly",
         max_instances=1,
-        misfire_grace_time=3600,
     )
     scheduler.add_job(
         _run_shopify_nightly_reconcile,
@@ -329,7 +325,6 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
         minute=40,
         id="shopify_nightly_reconcile_30d",
         max_instances=1,
-        misfire_grace_time=3600,
     )
     scheduler.add_job(_run_search_console_daily_sync, "cron", hour=5, minute=30, id="search_console_daily_sync")
     scheduler.add_job(metrics_cache.run_daily_metrics_cache, "cron", hour=6, minute=30, id="metrics_cache_daily")
@@ -345,7 +340,6 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
         minute=0,
         id="tracking_events_retention_weekly",
         max_instances=1,
-        misfire_grace_time=7200,
     )
     scheduler.add_job(crypto.encrypt_existing_credentials, "cron", hour=7, minute=0, id="credentials_encrypt")
     scheduler.add_job(run_core_pipeline_all_clients, "cron", hour=7, minute=15, id="core_pipeline_daily")
@@ -357,7 +351,6 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
             hours=1,
             id="canonical_weekly_review",
             max_instances=1,
-            misfire_grace_time=7200,
         )
     else:
         scheduler.add_job(
@@ -385,7 +378,6 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
             hours=1,
             id="canonical_monthly_review",
             max_instances=1,
-            misfire_grace_time=7200,
         )
     else:
         scheduler.add_job(
@@ -422,7 +414,6 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
         hours=1,
         id="outcome_evaluation",
         max_instances=1,
-        misfire_grace_time=3600,
     )
 
     scheduler.add_job(
@@ -431,7 +422,6 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
         minutes=10,
         id="ga4_dispatch_pending",
         max_instances=1,
-        misfire_grace_time=600,
     )
     scheduler.add_job(
         _run_change_history,
@@ -439,7 +429,6 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
         minutes=15,
         id="change_history_ingest",
         max_instances=1,
-        misfire_grace_time=900,
     )
     scheduler.add_job(
         _notion_sync_pending,
@@ -447,7 +436,6 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
         minutes=5,
         id="notion_sync_pending",
         max_instances=1,
-        misfire_grace_time=300,
     )
     scheduler.add_job(
         _notion_poll_updates,
@@ -455,7 +443,6 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
         minutes=5,
         id="notion_poll_updates",
         max_instances=1,
-        misfire_grace_time=300,
     )
     # Single daily Morning Briefing at 08:00 BRT (11:00 UTC), idempotent via core_telegram_outbox
     scheduler.add_job(
@@ -465,7 +452,6 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
         minute=0,
         id="morning_briefing_brt",
         max_instances=1,
-        misfire_grace_time=3600,
     )
 
     # Read-only Google Ads Search Terms (Search/Shopping daily + PMax 2x/wk + 90d retention)
@@ -476,7 +462,6 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
         minute=0,
         id="google_ads_search_terms_daily",
         max_instances=1,
-        misfire_grace_time=3600,
     )
     scheduler.add_job(
         _run_google_ads_pmax_search_categories,
@@ -486,7 +471,6 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
         minute=10,
         id="google_ads_pmax_search_categories",
         max_instances=1,
-        misfire_grace_time=3600,
     )
     scheduler.add_job(
         _run_google_ads_search_terms_retention,
@@ -496,7 +480,6 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
         minute=30,
         id="google_ads_search_terms_retention",
         max_instances=1,
-        misfire_grace_time=3600,
     )
 
     return scheduler, runs
