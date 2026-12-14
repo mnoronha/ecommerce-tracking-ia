@@ -250,7 +250,6 @@ _LEGACY_UNPAGINATED_ALLOWLIST = frozenset({
     ("app/routers/pinterest_ads.py", "pinterest_overview", "orders"),
     ("app/routers/shopify_revenue.py", "shopify_revenue", "order_items"),
     ("app/routers/tiktok_ads.py", "tiktok_overview", "orders"),
-    ("app/services/ai_analyst.py", "_collect_metrics", "orders"),
     ("app/services/alert_engine.py", "_eval_cpa_over_target", "orders"),
     ("app/services/alert_engine.py", "_eval_high_ticket_anomaly", "orders"),
     ("app/services/alert_engine.py", "_eval_revenue_drop", "orders"),

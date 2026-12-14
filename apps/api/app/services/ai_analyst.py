@@ -21,7 +21,7 @@ import anthropic
 
 from ..config import settings
 from ..core.model_router import select_model
-from ..database import get_supabase
+from ..database import get_supabase, paginate_query
 
 logger = logging.getLogger(__name__)
 
@@ -55,25 +55,25 @@ def _collect_metrics(client_uuid: str) -> dict:
         return (now - timedelta(days=days)).isoformat()
 
     # ── Pedidos 7d e 30d ──────────────────────────────────────────────────
-    orders_30 = sb.table("orders").select(
+    orders_30 = paginate_query(lambda: sb.table("orders").select(
         "total_price, financial_status, utm_source, utm_medium, utm_campaign, created_at, email_hash"
-    ).eq("client_id", client_uuid).gte("created_at", ago(30)).execute()
+    ).eq("client_id", client_uuid).gte("created_at", ago(30)))
 
-    orders_7 = [o for o in (orders_30.data or [])
+    orders_7 = [o for o in orders_30
                 if o["created_at"] >= ago(7)]
 
-    orders_prev_7 = sb.table("orders").select("total_price").eq(
+    orders_prev_7 = paginate_query(lambda: sb.table("orders").select("total_price").eq(
         "client_id", client_uuid
-    ).gte("created_at", ago(14)).lt("created_at", ago(7)).execute()
+    ).gte("created_at", ago(14)).lt("created_at", ago(7)))
 
-    orders_prev_30 = sb.table("orders").select("total_price").eq(
+    orders_prev_30 = paginate_query(lambda: sb.table("orders").select("total_price").eq(
         "client_id", client_uuid
-    ).gte("created_at", ago(60)).lt("created_at", ago(30)).execute()
+    ).gte("created_at", ago(60)).lt("created_at", ago(30)))
 
     # ── Eventos pixel 7d ──────────────────────────────────────────────────
-    events_7 = sb.table("tracking_events").select(
+    events_7 = paginate_query(lambda: sb.table("tracking_events").select(
         "event_type, visitor_id, product_name, utm_source"
-    ).eq("client_id", client_uuid).gte("created_at", ago(7)).execute()
+    ).eq("client_id", client_uuid).gte("created_at", ago(7)))
 
     # ── Visitantes ────────────────────────────────────────────────────────
     visitors_total = sb.table("visitors").select(
@@ -82,7 +82,7 @@ def _collect_metrics(client_uuid: str) -> dict:
 
     visitors_7 = sb.table("visitors").select(
         "id", count="exact", head=True
-    ).eq("client_id", client_uuid).gte("created_at", ago(7)).execute()
+    ).eq("client_id", client_uuid).gte("first_seen_at", ago(7)).execute()
 
     # ── Processa métricas ─────────────────────────────────────────────────
     def revenue(orders):
@@ -98,10 +98,10 @@ def _collect_metrics(client_uuid: str) -> dict:
         }
 
     o7  = orders_7
-    o30 = orders_30.data or []
-    op7 = orders_prev_7.data or []
-    op30 = orders_prev_30.data or []
-    ev7 = events_7.data or []
+    o30 = orders_30
+    op7 = orders_prev_7
+    op30 = orders_prev_30
+    ev7 = events_7
 
     rev7   = revenue(o7)
     rev30  = revenue(o30)
@@ -127,19 +127,22 @@ def _collect_metrics(client_uuid: str) -> dict:
         for months_ago in range(1, 4):
             c_start = (now - timedelta(days=30 * months_ago)).isoformat()
             c_end   = (now - timedelta(days=30 * (months_ago - 1))).isoformat()
-            first_buyers = sb.table("orders").select("email_hash", count="exact", head=False).eq(
+            first_buyers = paginate_query(lambda: sb.table("orders").select("email_hash").eq(
                 "client_id", client_uuid).eq("is_first_purchase", True).gte(
-                "created_at", c_start).lt("created_at", c_end).execute()
-            emails = list({o["email_hash"] for o in (first_buyers.data or []) if o.get("email_hash")})
-            returned = 0
-            if emails:
-                batch = emails[:200]
-                # Single query instead of N+1 individual lookups per email.
-                r = sb.table("orders").select("email_hash").eq(
-                    "client_id", client_uuid).eq(
-                    "is_first_purchase", False).in_(
-                    "email_hash", batch).execute()
-                returned = len({o["email_hash"] for o in (r.data or []) if o.get("email_hash")})
+                "created_at", c_start).lt("created_at", c_end))
+            emails = sorted({o["email_hash"] for o in first_buyers if o.get("email_hash")})
+            returning_emails = set()
+            for offset in range(0, len(emails), 200):
+                batch = emails[offset:offset + 200]
+                repeat_orders = paginate_query(lambda: (
+                    sb.table("orders")
+                    .select("email_hash")
+                    .eq("client_id", client_uuid)
+                    .eq("is_first_purchase", False)
+                    .in_("email_hash", batch)
+                ))
+                returning_emails.update(o["email_hash"] for o in repeat_orders if o.get("email_hash"))
+            returned = len(returning_emails)
             cohort_data.append({
                 "mes": f"M-{months_ago}",
                 "novos_compradores": len(emails),
