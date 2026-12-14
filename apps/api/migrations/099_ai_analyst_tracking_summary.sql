@@ -7,15 +7,15 @@ SECURITY INVOKER
 SET search_path = ''
 AS $$
     WITH events AS MATERIALIZED (
-        SELECT id, event_type, visitor_id, product_name
+        SELECT id, event_type, visitor_cookie_id, product_name
         FROM public.tracking_events
         WHERE client_id = p_client_id AND created_at >= p_since
     ), funnel AS (
         SELECT
-            count(DISTINCT nullif(visitor_id::text, '')) FILTER (WHERE event_type = 'pageview') AS pageviews,
-            count(DISTINCT nullif(visitor_id::text, '')) FILTER (WHERE event_type = 'view_product') AS product_views,
-            count(DISTINCT nullif(visitor_id::text, '')) FILTER (WHERE event_type = 'add_to_cart') AS add_to_cart,
-            count(DISTINCT nullif(visitor_id::text, '')) FILTER (WHERE event_type = 'begin_checkout') AS checkout
+            count(DISTINCT nullif(visitor_cookie_id, '')) FILTER (WHERE event_type = 'pageview') AS pageviews,
+            count(DISTINCT nullif(visitor_cookie_id, '')) FILTER (WHERE event_type = 'view_product') AS product_views,
+            count(DISTINCT nullif(visitor_cookie_id, '')) FILTER (WHERE event_type = 'add_to_cart') AS add_to_cart,
+            count(DISTINCT nullif(visitor_cookie_id, '')) FILTER (WHERE event_type = 'begin_checkout') AS checkout
         FROM events
     ), products AS (
         SELECT product_name AS name,
