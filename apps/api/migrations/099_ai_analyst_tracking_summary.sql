@@ -15,7 +15,8 @@ AS $$
             count(DISTINCT nullif(visitor_cookie_id, '')) FILTER (WHERE event_type = 'pageview') AS pageviews,
             count(DISTINCT nullif(visitor_cookie_id, '')) FILTER (WHERE event_type = 'view_product') AS product_views,
             count(DISTINCT nullif(visitor_cookie_id, '')) FILTER (WHERE event_type = 'add_to_cart') AS add_to_cart,
-            count(DISTINCT nullif(visitor_cookie_id, '')) FILTER (WHERE event_type = 'begin_checkout') AS checkout
+            count(DISTINCT nullif(visitor_cookie_id, '')) FILTER (WHERE event_type = 'begin_checkout') AS checkout,
+            count(DISTINCT nullif(visitor_cookie_id, '')) FILTER (WHERE event_type = 'purchase') AS purchase_visitors
         FROM events
     ), products AS (
         SELECT product_name AS name,
