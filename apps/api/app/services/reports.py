@@ -20,7 +20,7 @@ from datetime import datetime, date, timedelta, timezone
 from typing import Optional
 
 from ..config import settings
-from ..database import get_supabase
+from ..database import get_supabase, paginate_query
 from ..core.actions_loader import (
     load_executed_actions as _load_executed_actions,
     load_open_recommendations as _load_open_recommendations,
@@ -86,7 +86,7 @@ def delta_badge(pct: Optional[float]) -> str:
 
 def _money(sb, client_id: str, start: str, end: str) -> dict:
     """Paid revenue/orders/AOV + daily series for a window [start, end)."""
-    q = (
+    rows = paginate_query(lambda: (
         sb.table("orders")
         .select("total_price, created_at")
         .eq("client_id", client_id)
@@ -94,9 +94,8 @@ def _money(sb, client_id: str, start: str, end: str) -> dict:
         .gt("total_price", 0)
         .gte("created_at", start)
         .lt("created_at", end)
-        .execute()
-    )
-    rows = q.data or []
+    ))
+
     revenue = sum(float(o["total_price"]) for o in rows)
     count   = len(rows)
     daily: dict[str, float] = {}
@@ -134,7 +133,7 @@ def _spend_by_channel(sb, client_id: str, start_date: str, end_date: str) -> dic
 
 def _revenue_by_channel(sb, client_id: str, start: str, end: str) -> dict:
     """Attribute paid revenue/orders to an ad channel via utm_source."""
-    q = (
+    rows = paginate_query(lambda: (
         sb.table("orders")
         .select("utm_source, total_price")
         .eq("client_id", client_id)
@@ -142,10 +141,9 @@ def _revenue_by_channel(sb, client_id: str, start: str, end: str) -> dict:
         .gt("total_price", 0)
         .gte("created_at", start)
         .lt("created_at", end)
-        .execute()
-    )
+    ))
     out: dict[str, dict] = {}
-    for o in (q.data or []):
+    for o in rows:
         ch = _CHANNEL_FROM_SOURCE.get((o.get("utm_source") or "").lower())
         if not ch:
             continue
@@ -159,15 +157,14 @@ def _meta_revenue_from_attributions(sb, client_id: str, start_date: str, end_dat
     """Fallback: usa purchase_value da meta_ad_attributions quando não há orders
     atribuídos via utm_source (ex: clientes sem adapter de ecommerce)."""
     try:
-        q = (
+        rows = paginate_query(lambda: (
             sb.table("meta_ad_attributions")
             .select("purchases, purchase_value")
             .eq("client_id", client_id)
             .gte("date", start_date)
             .lte("date", end_date)
-            .execute()
-        )
-        rows = q.data or []
+        ))
+
         revenue = sum(float(r.get("purchase_value") or 0) for r in rows)
         orders  = sum(int(r.get("purchases") or 0) for r in rows)
         return {"revenue": round(revenue, 2), "orders": orders}
@@ -224,7 +221,7 @@ def _channel_detail(sb, client_id: str, start: str, end: str, start_date: str, e
 
 
 def _top_products(sb, client_id: str, start: str, end: str, limit: int = 8) -> list[dict]:
-    q = (
+    rows = paginate_query(lambda: (
         sb.table("orders")
         .select("order_items(name, quantity, line_total)")
         .eq("client_id", client_id)
@@ -232,10 +229,9 @@ def _top_products(sb, client_id: str, start: str, end: str, limit: int = 8) -> l
         .gt("total_price", 0)
         .gte("created_at", start)
         .lt("created_at", end)
-        .execute()
-    )
+    ))
     prod: dict[str, dict] = {}
-    for o in (q.data or []):
+    for o in rows:
         for it in (o.get("order_items") or []):
             name = it.get("name") or "Produto sem nome"
             agg  = prod.setdefault(name, {"name": name, "qty": 0, "revenue": 0.0})
@@ -248,7 +244,7 @@ def _top_products(sb, client_id: str, start: str, end: str, limit: int = 8) -> l
 
 
 def _new_vs_returning(sb, client_id: str, start: str, end: str) -> dict:
-    q = (
+    rows = paginate_query(lambda: (
         sb.table("orders")
         .select("is_first_purchase")
         .eq("client_id", client_id)
@@ -256,9 +252,8 @@ def _new_vs_returning(sb, client_id: str, start: str, end: str) -> dict:
         .gt("total_price", 0)
         .gte("created_at", start)
         .lt("created_at", end)
-        .execute()
-    )
-    rows = q.data or []
+    ))
+
     new = sum(1 for o in rows if o.get("is_first_purchase"))
     ret = sum(1 for o in rows if o.get("is_first_purchase") is False)
     total = new + ret
@@ -402,14 +397,13 @@ def _ga4_money_fallback(sb, client_id: str, start: str, end: str) -> Optional[di
 def _weekly_funnel(sb, client_id: str, start: str, end: str) -> dict:
     """Conta visitantes únicos por etapa do funil (7d) via tracking_events."""
     try:
-        rows = (
+        rows = paginate_query(lambda: (
             sb.table("tracking_events")
             .select("event_type, visitor_cookie_id")
             .eq("client_id", client_id)
             .gte("created_at", start)
             .lt("created_at", end)
-            .execute()
-        ).data or []
+        ))
 
         def uniq(t):
             return len({r["visitor_cookie_id"] for r in rows
@@ -429,15 +423,14 @@ def _weekly_funnel(sb, client_id: str, start: str, end: str) -> dict:
 def _top_campaigns_weekly(sb, client_id: str, start: str, end: str) -> list[dict]:
     """Top 5 campanhas da semana a partir de utm_source + utm_campaign nos pedidos pagos."""
     try:
-        rows = (
+        rows = paginate_query(lambda: (
             sb.table("orders")
             .select("utm_source, utm_campaign, total_price")
             .eq("client_id", client_id)
             .eq("financial_status", "paid")
             .gte("created_at", start)
             .lt("created_at", end)
-            .execute()
-        ).data or []
+        ))
 
         camp: dict = {}
         for o in rows:

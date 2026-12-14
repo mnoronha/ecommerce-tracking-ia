@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException
 
-from ..database import get_supabase
+from ..database import get_supabase, paginate_query
 from ..services import crypto, ga4_reporting
 
 from pydantic import BaseModel
@@ -249,15 +249,14 @@ def get_pacing(pixel_id: str):
     # Today vs MTD revenue (BRT boundaries → UTC for Supabase)
     today_start = now.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
 
-    mtd_orders = (
+    mtd_orders = paginate_query(lambda: (
         sb.table("orders")
         .select("total_price, gross_profit, created_at")
         .eq("client_id", c["id"])
         .eq("financial_status", "paid")
         .gt("total_price", 0)
         .gte("created_at", month_start.isoformat())
-        .execute()
-    ).data or []
+    ))
 
     mtd_revenue = sum(float(o.get("total_price") or 0) for o in mtd_orders)
     mtd_profit  = sum(float(o.get("gross_profit") or 0) for o in mtd_orders if o.get("gross_profit"))

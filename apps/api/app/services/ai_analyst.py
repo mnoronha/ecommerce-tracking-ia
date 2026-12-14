@@ -81,7 +81,7 @@ def _collect_metrics(client_uuid: str) -> dict:
 
     visitors_7 = sb.table("visitors").select(
         "id", count="exact", head=True
-    ).eq("client_id", client_uuid).gte("created_at", ago(7)).execute()
+    ).eq("client_id", client_uuid).gte("first_seen_at", ago(7)).execute()
 
     # ── Processa métricas ─────────────────────────────────────────────────
     def revenue(orders):
