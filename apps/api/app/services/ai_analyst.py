@@ -21,7 +21,7 @@ import anthropic
 
 from ..config import settings
 from ..core.model_router import select_model
-from ..database import get_supabase
+from ..database import get_supabase, paginate_query
 
 logger = logging.getLogger(__name__)
 
@@ -55,25 +55,24 @@ def _collect_metrics(client_uuid: str) -> dict:
         return (now - timedelta(days=days)).isoformat()
 
     # ── Pedidos 7d e 30d ──────────────────────────────────────────────────
-    orders_30 = sb.table("orders").select(
+    orders_30 = paginate_query(lambda: sb.table("orders").select(
         "total_price, financial_status, utm_source, utm_medium, utm_campaign, created_at, email_hash"
-    ).eq("client_id", client_uuid).gte("created_at", ago(30)).execute()
+    ).eq("client_id", client_uuid).gte("created_at", ago(30)))
 
-    orders_7 = [o for o in (orders_30.data or [])
+    orders_7 = [o for o in orders_30
                 if o["created_at"] >= ago(7)]
 
-    orders_prev_7 = sb.table("orders").select("total_price").eq(
+    orders_prev_7 = paginate_query(lambda: sb.table("orders").select("total_price").eq(
         "client_id", client_uuid
-    ).gte("created_at", ago(14)).lt("created_at", ago(7)).execute()
+    ).gte("created_at", ago(14)).lt("created_at", ago(7)))
 
-    orders_prev_30 = sb.table("orders").select("total_price").eq(
+    orders_prev_30 = paginate_query(lambda: sb.table("orders").select("total_price").eq(
         "client_id", client_uuid
-    ).gte("created_at", ago(60)).lt("created_at", ago(30)).execute()
+    ).gte("created_at", ago(60)).lt("created_at", ago(30)))
 
-    # ── Eventos pixel 7d ──────────────────────────────────────────────────
-    events_7 = sb.table("tracking_events").select(
-        "event_type, visitor_id, product_name, utm_source"
-    ).eq("client_id", client_uuid).gte("created_at", ago(7)).execute()
+    tracking = sb.rpc(
+        "ai_analyst_tracking_summary", {"p_client_id": client_uuid, "p_since": ago(7)}
+    ).execute().data
 
     # ── Visitantes ────────────────────────────────────────────────────────
     visitors_total = sb.table("visitors").select(
@@ -88,20 +87,10 @@ def _collect_metrics(client_uuid: str) -> dict:
     def revenue(orders):
         return round(sum(o.get("total_price", 0) for o in orders), 2)
 
-    def funnel(evts):
-        uniq = lambda t: len(set(e["visitor_id"] for e in evts if e["event_type"] == t and e.get("visitor_id")))
-        return {
-            "pageviews":     uniq("pageview"),
-            "product_views": uniq("view_product"),
-            "add_to_cart":   uniq("add_to_cart"),
-            "checkout":      uniq("begin_checkout"),
-        }
-
     o7  = orders_7
-    o30 = orders_30.data or []
-    op7 = orders_prev_7.data or []
-    op30 = orders_prev_30.data or []
-    ev7 = events_7.data or []
+    o30 = orders_30
+    op7 = orders_prev_7
+    op30 = orders_prev_30
 
     rev7   = revenue(o7)
     rev30  = revenue(o30)
@@ -127,19 +116,22 @@ def _collect_metrics(client_uuid: str) -> dict:
         for months_ago in range(1, 4):
             c_start = (now - timedelta(days=30 * months_ago)).isoformat()
             c_end   = (now - timedelta(days=30 * (months_ago - 1))).isoformat()
-            first_buyers = sb.table("orders").select("email_hash", count="exact", head=False).eq(
+            first_buyers = paginate_query(lambda: sb.table("orders").select("email_hash").eq(
                 "client_id", client_uuid).eq("is_first_purchase", True).gte(
-                "created_at", c_start).lt("created_at", c_end).execute()
-            emails = list({o["email_hash"] for o in (first_buyers.data or []) if o.get("email_hash")})
-            returned = 0
-            if emails:
-                batch = emails[:200]
-                # Single query instead of N+1 individual lookups per email.
-                r = sb.table("orders").select("email_hash").eq(
-                    "client_id", client_uuid).eq(
-                    "is_first_purchase", False).in_(
-                    "email_hash", batch).execute()
-                returned = len({o["email_hash"] for o in (r.data or []) if o.get("email_hash")})
+                "created_at", c_start).lt("created_at", c_end))
+            emails = sorted({o["email_hash"] for o in first_buyers if o.get("email_hash")})
+            returning_emails = set()
+            for offset in range(0, len(emails), 200):
+                batch = emails[offset:offset + 200]
+                repeat_orders = paginate_query(lambda: (
+                    sb.table("orders")
+                    .select("email_hash")
+                    .eq("client_id", client_uuid)
+                    .eq("is_first_purchase", False)
+                    .in_("email_hash", batch)
+                ))
+                returning_emails.update(o["email_hash"] for o in repeat_orders if o.get("email_hash"))
+            returned = len(returning_emails)
             cohort_data.append({
                 "mes": f"M-{months_ago}",
                 "novos_compradores": len(emails),
@@ -162,22 +154,7 @@ def _collect_metrics(client_uuid: str) -> dict:
             "ticket_medio": roas,
         })
 
-    # Top products (7d)
-    prod_map: dict = {}
-    for e in ev7:
-        name = e.get("product_name")
-        if not name:
-            continue
-        if name not in prod_map:
-            prod_map[name] = {"views": 0, "cart": 0}
-        if e["event_type"] == "view_product":
-            prod_map[name]["views"] += 1
-        elif e["event_type"] == "add_to_cart":
-            prod_map[name]["cart"] += 1
-
-    top_products = sorted(prod_map.items(), key=lambda x: x[1]["views"], reverse=True)[:5]
-
-    fn7 = funnel(ev7)
+    fn7 = tracking["funnel"]
     conv_rate = round((len(o7) / fn7["pageviews"] * 100), 2) if fn7["pageviews"] > 0 else 0
 
     return {
@@ -213,8 +190,8 @@ def _collect_metrics(client_uuid: str) -> dict:
             for k, v in top_campaigns
         ],
         "top_produtos_7d": [
-            {"produto": _sanitize(k), "views": v["views"], "carrinho": v["cart"]}
-            for k, v in top_products
+            {"produto": _sanitize(product["name"]), "views": product["views"], "carrinho": product["cart"]}
+            for product in tracking["top_products"]
         ],
         "cohort_retencao": cohort_data,
         "budget_intel_por_canal": budget_intel,
