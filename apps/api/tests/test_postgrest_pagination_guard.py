@@ -278,13 +278,6 @@ _LEGACY_UNPAGINATED_ALLOWLIST = frozenset({
     ("app/services/profitability.py", "backfill_items_from_events", "orders"),
     ("app/services/profitability.py", "recompute_all_orders", "order_items"),
     ("app/services/report_builder.py", "_fetch_meta_creatives", "ad_creatives"),
-    ("app/services/reports.py", "_meta_revenue_from_attributions", "meta_ad_attributions"),
-    ("app/services/reports.py", "_money", "orders"),
-    ("app/services/reports.py", "_new_vs_returning", "orders"),
-    ("app/services/reports.py", "_revenue_by_channel", "orders"),
-    ("app/services/reports.py", "_top_campaigns_weekly", "orders"),
-    ("app/services/reports.py", "_top_products", "orders"),
-    ("app/services/reports.py", "_weekly_funnel", "tracking_events"),
     ("app/services/shopify_sync.py", "_fetch_existing_orders_map", "orders"),
 })
 
