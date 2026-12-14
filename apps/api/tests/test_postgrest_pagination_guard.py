@@ -245,7 +245,6 @@ _LEGACY_UNPAGINATED_ALLOWLIST = frozenset({
     ("app/routers/journey.py", "by_declared_source", "orders"),
     ("app/routers/journey.py", "by_meta_attribution", "meta_ad_attributions"),
     ("app/routers/journey.py", "by_meta_attribution", "orders"),
-    ("app/routers/meta_ads.py", "get_roas", "orders"),
     ("app/routers/pinterest_ads.py", "pinterest_overview", "orders"),
     ("app/routers/shopify_revenue.py", "shopify_revenue", "order_items"),
     ("app/routers/tiktok_ads.py", "tiktok_overview", "orders"),
