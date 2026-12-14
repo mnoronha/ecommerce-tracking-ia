@@ -33,7 +33,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from ..database import get_supabase
+from ..database import get_supabase, paginate_query
 
 logger = logging.getLogger(__name__)
 
@@ -69,14 +69,13 @@ def compute_ltv_stats_for_client(client_uuid: str) -> dict:
     sb = get_supabase()
     cutoff = (datetime.now(timezone.utc) - timedelta(days=STATS_LOOKBACK_DAYS)).isoformat()
     try:
-        rows = (
+        rows = paginate_query(lambda: (
             sb.table("orders")
             .select("email:email_hash, utm_source, utm_medium, total_price, is_first_purchase, created_at")
             .eq("client_id", client_uuid)
             .gte("created_at", cutoff)
             .not_.is_("email_hash", "null")
-            .execute()
-        ).data or []
+        ))
     except Exception as exc:
         logger.warning("compute_ltv_stats: query failed for %s: %s", client_uuid, exc)
         return {}
