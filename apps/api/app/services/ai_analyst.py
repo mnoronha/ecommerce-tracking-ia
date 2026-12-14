@@ -70,10 +70,9 @@ def _collect_metrics(client_uuid: str) -> dict:
         "client_id", client_uuid
     ).gte("created_at", ago(60)).lt("created_at", ago(30)))
 
-    # ── Eventos pixel 7d ──────────────────────────────────────────────────
-    events_7 = paginate_query(lambda: sb.table("tracking_events").select(
-        "event_type, visitor_id, product_name, utm_source"
-    ).eq("client_id", client_uuid).gte("created_at", ago(7)))
+    tracking = sb.rpc(
+        "ai_analyst_tracking_summary", {"p_client_id": client_uuid, "p_since": ago(7)}
+    ).execute().data
 
     # ── Visitantes ────────────────────────────────────────────────────────
     visitors_total = sb.table("visitors").select(
@@ -82,26 +81,16 @@ def _collect_metrics(client_uuid: str) -> dict:
 
     visitors_7 = sb.table("visitors").select(
         "id", count="exact", head=True
-    ).eq("client_id", client_uuid).gte("first_seen_at", ago(7)).execute()
+    ).eq("client_id", client_uuid).gte("created_at", ago(7)).execute()
 
     # ── Processa métricas ─────────────────────────────────────────────────
     def revenue(orders):
         return round(sum(o.get("total_price", 0) for o in orders), 2)
 
-    def funnel(evts):
-        uniq = lambda t: len(set(e["visitor_id"] for e in evts if e["event_type"] == t and e.get("visitor_id")))
-        return {
-            "pageviews":     uniq("pageview"),
-            "product_views": uniq("view_product"),
-            "add_to_cart":   uniq("add_to_cart"),
-            "checkout":      uniq("begin_checkout"),
-        }
-
     o7  = orders_7
     o30 = orders_30
     op7 = orders_prev_7
     op30 = orders_prev_30
-    ev7 = events_7
 
     rev7   = revenue(o7)
     rev30  = revenue(o30)
@@ -165,22 +154,7 @@ def _collect_metrics(client_uuid: str) -> dict:
             "ticket_medio": roas,
         })
 
-    # Top products (7d)
-    prod_map: dict = {}
-    for e in ev7:
-        name = e.get("product_name")
-        if not name:
-            continue
-        if name not in prod_map:
-            prod_map[name] = {"views": 0, "cart": 0}
-        if e["event_type"] == "view_product":
-            prod_map[name]["views"] += 1
-        elif e["event_type"] == "add_to_cart":
-            prod_map[name]["cart"] += 1
-
-    top_products = sorted(prod_map.items(), key=lambda x: x[1]["views"], reverse=True)[:5]
-
-    fn7 = funnel(ev7)
+    fn7 = tracking["funnel"]
     conv_rate = round((len(o7) / fn7["pageviews"] * 100), 2) if fn7["pageviews"] > 0 else 0
 
     return {
@@ -216,8 +190,8 @@ def _collect_metrics(client_uuid: str) -> dict:
             for k, v in top_campaigns
         ],
         "top_produtos_7d": [
-            {"produto": _sanitize(k), "views": v["views"], "carrinho": v["cart"]}
-            for k, v in top_products
+            {"produto": _sanitize(product["name"]), "views": product["views"], "carrinho": product["cart"]}
+            for product in tracking["top_products"]
         ],
         "cohort_retencao": cohort_data,
         "budget_intel_por_canal": budget_intel,
