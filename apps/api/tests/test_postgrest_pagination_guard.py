@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from app.core.collectors.business import collect_business
 from app.core.daily_reconciliation import materialize_daily_reconciliation
 from app.database import paginate_query
+from app.services import ltv_predictor
 
 
 class _PaginatedTableMock:
@@ -81,6 +82,47 @@ class _FakeSB:
     def table(self, name: str):
         bucket = self.upserted.setdefault(name, [])
         return _PaginatedTableMock(self._tables.get(name, []), captured_upserts=bucket)
+
+
+def test_ltv_counts_buyers_past_postgrest_cap(monkeypatch):
+    rows = [
+        {"email": f"synthetic-{i}", "created_at": "2026-11-30T12:00:00+00:00"}
+        for i in range(1200)
+    ]
+    pages = []
+    writes = []
+
+    class Orders(_PaginatedTableMock):
+        @property
+        def not_(self):
+            return self
+
+        def is_(self, key, value):
+            assert (key, value) == ("email_hash", "null")
+            return self
+
+        def order(self, key):
+            assert key == "id"
+            return self
+
+        def range(self, start, end):
+            pages.append((start, end))
+            return super().range(start, end)
+
+    class Clients(_PaginatedTableMock):
+        def update(self, values):
+            writes.append(values)
+            return self
+
+    monkeypatch.setattr(
+        ltv_predictor, "get_supabase",
+        lambda: SimpleNamespace(table=lambda name: Orders(rows) if name == "orders" else Clients([])),
+    )
+    stats = ltv_predictor.compute_ltv_stats_for_client("test-client")
+
+    assert stats["direct"]["sample_size"] == 1200
+    assert pages == [(0, 999), (1000, 1999)]
+    assert writes[0]["ltv_stats"] == stats
 
 
 def test_paginate_query_fetches_all_rows_beyond_1000():
@@ -269,7 +311,6 @@ _LEGACY_UNPAGINATED_ALLOWLIST = frozenset({
     ("app/services/creative_intelligence.py", "_fetch_ad_performance", "meta_ad_attributions"),
     ("app/services/health_monitor.py", "_collect_orders_health", "orders"),
     ("app/services/health_monitor.py", "_collect_visitor_coverage", "visitors"),
-    ("app/services/ltv_predictor.py", "compute_ltv_stats_for_client", "orders"),
     ("app/services/meta_attribution_sync.py", "probabilistic_match", "meta_ad_attributions"),
     ("app/services/meta_attribution_sync.py", "probabilistic_match", "orders"),
     ("app/services/profitability.py", "backfill_items_from_events", "order_items"),
