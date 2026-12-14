@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException
 
-from ..database import get_supabase
+from ..database import get_supabase, paginate_query
 from ..services import crypto, meta_ads as meta_ads_svc
 
 logger = logging.getLogger(__name__)
@@ -67,15 +67,13 @@ def get_roas(pixel_id: str, days: int = 30):
     end_date   = f"{d_until}T23:59:59.999999"
 
     # ── Pedidos no período agrupados por utm_campaign ─────────────────────────
-    orders_result = (
+    orders = paginate_query(lambda: (
         sb.table("orders")
         .select("utm_campaign, utm_source, utm_medium, total_price, gross_profit, financial_status")
         .eq("client_id", client_uuid)
         .gte("created_at", start_date)
         .lte("created_at", end_date)
-        .execute()
-    )
-    orders = orders_result.data or []
+    ))
 
     campaign_map: dict[str, dict] = {}
     for o in orders:
@@ -503,7 +501,7 @@ def get_overview(
     creative_map = {r["ad_id"]: r for r in creative_rows if r.get("ad_id")}
 
     # Fetch server-side orders for reconciliation
-    order_rows = (
+    order_rows = paginate_query(lambda: (
         sb.table("orders")
         .select("utm_campaign, total_price")
         .eq("client_id", client_id)
@@ -511,9 +509,7 @@ def get_overview(
         .gt("total_price", 0)
         .gte("created_at", f"{d_start}T00:00:00+00:00")
         .lte("created_at", f"{d_end}T23:59:59+00:00")
-        .limit(5000)
-        .execute()
-    ).data or []
+    ))
 
     # Build server lookup by ALL utm_campaign values (ID numérico, nome exato, nome lower)
     server_by_key: dict = {}
@@ -591,7 +587,7 @@ def get_overview(
     funnel_end   = f"{d_end}T23:59:59+00:00"
 
     def _funnel_counts(start_ts: str, end_ts: str) -> dict:
-        rows = (
+        rows = paginate_query(lambda: (
             sb.table("tracking_events")
             .select("event_type")
             .eq("client_id", client_id)
@@ -599,9 +595,7 @@ def get_overview(
             .neq("device_type", "bot")
             .gte("created_at", start_ts)
             .lte("created_at", end_ts)
-            .limit(100000)
-            .execute()
-        ).data or []
+        ))
         counts: dict[str, int] = {}
         for r in rows:
             et = r.get("event_type") or ""
