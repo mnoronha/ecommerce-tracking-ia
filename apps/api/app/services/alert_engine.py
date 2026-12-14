@@ -34,7 +34,7 @@ from typing import Optional
 
 import httpx
 
-from ..database import get_supabase
+from ..database import get_supabase, paginate_query
 from ..services import crypto
 
 logger = logging.getLogger(__name__)
@@ -129,14 +129,13 @@ def _spend_mtd(client_id: str, channel: str) -> float:
         return 0.0  # google_ads / tiktok / pinterest spend tables not yet aggregated
     try:
         start = _month_start()
-        rows = (
+        rows = paginate_query(lambda: (
             get_supabase()
             .table("meta_ad_attributions")
             .select("spend")
             .eq("client_id", client_id)
             .gte("date", start)
-            .execute()
-        ).data or []
+        ))
         return sum(float(r.get("spend") or 0) for r in rows)
     except Exception as exc:
         logger.debug("_spend_mtd(%s, %s) failed: %s", client_id, channel, exc)
@@ -147,15 +146,14 @@ def _revenue_mtd(client_id: str) -> float:
     """Sum paid online revenue MTD (excludes POS via utm_source filter)."""
     try:
         start = _month_start()
-        rows = (
+        rows = paginate_query(lambda: (
             get_supabase()
             .table("orders")
             .select("total_price, utm_source")
             .eq("client_id", client_id)
             .eq("financial_status", "paid")
             .gte("created_at", start)
-            .execute()
-        ).data or []
+        ))
         return sum(
             float(r.get("total_price") or 0)
             for r in rows
@@ -327,15 +325,14 @@ def _eval_cpa_over_target(rule: dict, client: dict) -> list[dict]:
 
     try:
         start = _month_start()
-        order_rows = (
+        order_rows = paginate_query(lambda: (
             get_supabase()
             .table("orders")
             .select("utm_source")
             .eq("client_id", client["id"])
             .eq("financial_status", "paid")
             .gte("created_at", start)
-            .execute()
-        ).data or []
+        ))
     except Exception as exc:
         logger.debug("_eval_cpa_over_target load orders(%s): %s", client.get("pixel_id"), exc)
         return []
@@ -400,7 +397,7 @@ def _eval_revenue_drop(rule: dict, client: dict) -> list[dict]:
 
     try:
         def _q(start, end):
-            q = (
+            rows = paginate_query(lambda: (
                 sb.table("orders")
                 .select("total_price, utm_source, created_at")
                 .eq("client_id", client["id"])
@@ -408,8 +405,7 @@ def _eval_revenue_drop(rule: dict, client: dict) -> list[dict]:
                 .gt("total_price", 0)
                 .gte("created_at", start.isoformat())
                 .lt("created_at", end.isoformat())
-            )
-            rows = q.execute().data or []
+            ))
             if channel_filter:
                 rows = [r for r in rows if (r.get("utm_source") or "").lower() == channel_filter.lower()]
             return [r for r in rows if (r.get("utm_source") or "").lower() not in ("pos", "draft_order")]
@@ -807,7 +803,7 @@ def _eval_google_conversion_drop(rule: dict, client: dict) -> list[dict]:
             .execute()
         ).count or 0
 
-        baseline_rows = (
+        baseline_rows = paginate_query(lambda: (
             sb.table("orders")
             .select("created_at")
             .eq("client_id", client["id"])
@@ -816,9 +812,7 @@ def _eval_google_conversion_drop(rule: dict, client: dict) -> list[dict]:
             .eq("google_sent", True)
             .gte("created_at", t7d.isoformat())
             .lt("created_at", t7d_end.isoformat())
-            .limit(5000)
-            .execute()
-        ).data or []
+        ))
     except Exception as exc:
         logger.debug("_eval_google_conversion_drop(%s): %s", client.get("pixel_id"), exc)
         return []
@@ -866,7 +860,7 @@ def _eval_high_ticket_anomaly(rule: dict, client: dict) -> list[dict]:
     t1h  = now - timedelta(hours=1)
 
     try:
-        baseline_rows = (
+        baseline_rows = paginate_query(lambda: (
             sb.table("orders")
             .select("total_price")
             .eq("client_id", client["id"])
@@ -874,8 +868,7 @@ def _eval_high_ticket_anomaly(rule: dict, client: dict) -> list[dict]:
             .gt("total_price", 0)
             .gte("created_at", t30d.isoformat())
             .lt("created_at", t1h.isoformat())
-            .execute()
-        ).data or []
+        ))
 
         if len(baseline_rows) < 5:
             return []
@@ -883,15 +876,14 @@ def _eval_high_ticket_anomaly(rule: dict, client: dict) -> list[dict]:
         avg_ticket = sum(float(r["total_price"]) for r in baseline_rows) / len(baseline_rows)
         threshold_value = max(avg_ticket * multiple, min_value)
 
-        recent_big = (
+        recent_big = paginate_query(lambda: (
             sb.table("orders")
             .select("id, platform_order_id, total_price, email:email_masked")
             .eq("client_id", client["id"])
             .eq("financial_status", "paid")
             .gt("total_price", threshold_value)
             .gte("created_at", t1h.isoformat())
-            .execute()
-        ).data or []
+        ))
     except Exception as exc:
         logger.debug("_eval_high_ticket_anomaly(%s): %s", client.get("pixel_id"), exc)
         return []
@@ -938,7 +930,7 @@ def _eval_roas_drop_channel(rule: dict, client: dict) -> list[dict]:
     utm_values = _UTM.get(channel, ())
 
     def _period_roas(start, end) -> tuple[float, float]:
-        rows = (
+        rows = paginate_query(lambda: (
             sb.table("orders")
             .select("total_price, utm_source")
             .eq("client_id", client["id"])
@@ -946,8 +938,7 @@ def _eval_roas_drop_channel(rule: dict, client: dict) -> list[dict]:
             .gt("total_price", 0)
             .gte("created_at", start.isoformat())
             .lt("created_at", end.isoformat())
-            .execute()
-        ).data or []
+        ))
         rev = sum(float(r["total_price"]) for r in rows
                   if (r.get("utm_source") or "").lower() in utm_values)
         spd_rows = (
@@ -1144,15 +1135,14 @@ def _eval_utm_null_ratio(rule: dict, client: dict) -> list[dict]:
     t24h = (now - timedelta(hours=24)).isoformat()
 
     try:
-        rows = (
+        rows = paginate_query(lambda: (
             sb.table("orders")
             .select("utm_source, financial_status")
             .eq("client_id", client["id"])
             .eq("financial_status", "paid")
             .gt("total_price", 0)
             .gte("created_at", t24h)
-            .execute()
-        ).data or []
+        ))
     except Exception as exc:
         logger.debug("_eval_utm_null_ratio(%s): %s", client.get("pixel_id"), exc)
         return []
@@ -1209,12 +1199,15 @@ def _eval_nonpaid_spike(rule: dict, client: dict) -> list[dict]:
 
     # ── Receita por dia (online; exclui POS/offline) ──────────────────────────
     try:
-        rows = (sb.table("orders")
-                .select("total_price, utm_source, created_at")
-                .eq("client_id", client["id"]).eq("financial_status", "paid")
-                .gt("total_price", 0)
-                .gte("created_at", base_start.isoformat()).lt("created_at", y_end.isoformat())
-                .limit(10000).execute().data or [])
+        rows = paginate_query(lambda: (
+            sb.table("orders")
+            .select("total_price, utm_source, created_at")
+            .eq("client_id", client["id"])
+            .eq("financial_status", "paid")
+            .gt("total_price", 0)
+            .gte("created_at", base_start.isoformat())
+            .lt("created_at", y_end.isoformat())
+        ))
     except Exception as exc:
         logger.debug("_eval_nonpaid_spike(%s): %s", client.get("pixel_id"), exc)
         return []
