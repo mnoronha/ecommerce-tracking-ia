@@ -254,7 +254,7 @@ def _get_active_prompts(client_id: str) -> list[dict]:
     return paginate_query(lambda: (
         sb
         .table("ai_visibility_prompts")
-        .select("id,prompt_text,category,intent")
+        .select("id,prompt_text,category,intent,notes")
         .eq("client_id", client_id)
         .eq("is_active", True)
     ))
@@ -368,6 +368,7 @@ def _persist_layer1_observation(
     brand_names: list[str],
     own_domain: str,
     api_source: str,
+    collection_location_code: int | None = None,
 ) -> bool:
     clean_text, cited_urls = _extract_links_and_text(task_result)
     mentioned, snippet = _detect_brand_mention(clean_text, cited_urls, brand_names, own_domain)
@@ -392,6 +393,7 @@ def _persist_layer1_observation(
                 "cited_sources": cited_payload,
                 "response_word_count": word_count,
                 "response_text": clean_text[:2000] or None,
+                **({"collection_location_code": collection_location_code} if collection_location_code else {}),
             },
             on_conflict="client_id,prompt_id,date,platform",
         )
@@ -555,6 +557,15 @@ def collect_layer1_for_client(
 
     prompts_by_text = {p["prompt_text"]: p["id"] for p in prompts}
     keywords = [p["prompt_text"] for p in prompts]
+    local_keywords = {
+        p["prompt_text"] for p in prompts
+        if p.get("notes") == "norolabs_baseline:local"
+    }
+    municipal_locations = (
+        {"gemini": 1001771, "ai_mode": 1001771}
+        if brand and (brand.get("website_url") or "").rstrip("/") == "https://norolabs.com.br"
+        else {}
+    )
 
     total_spent = Decimal("0")
     processed = 0
@@ -572,11 +583,16 @@ def collect_layer1_for_client(
             errors.append(f"{mode}: skipped_budget_cap")
             continue
         try:
+            overrides = (
+                {"keyword_locations": dict.fromkeys(local_keywords, municipal_locations[mode])}
+                if mode in municipal_locations and local_keywords else {}
+            )
             env = dfs.post_layer1_standard_batch(
                 mode,
                 keywords,
                 location_code=location_code,
                 language_code=language_code,
+                **overrides,
             )
             batch_cost = Decimal(str(env.get("cost") or "0"))
             total_spent += batch_cost
@@ -597,6 +613,7 @@ def collect_layer1_for_client(
                 kw = (t.get("data") or {}).get("keyword") or (keywords[idx] if idx < len(keywords) else "")
                 pid = prompts_by_text.get(kw)
                 sc = t.get("status_code")
+                local_code = municipal_locations.get(mode) if kw in local_keywords else None
                 if tid and pid and sc in (20000, 20100):
                     if sc == 20000 and t.get("result"):
                         _persist_layer1_observation(
@@ -611,10 +628,12 @@ def collect_layer1_for_client(
                             brand_names=brand_names,
                             own_domain=domain,
                             api_source=f"dataforseo_{mode}_standard",
+                            collection_location_code=local_code,
                         )
                         processed += 1
                     else:
-                        pending_tasks.append({"mode": mode, "task_id": tid, "prompt_id": pid, "prompt_text": kw})
+                        pending_tasks.append({"mode": mode, "task_id": tid, "prompt_id": pid, "prompt_text": kw,
+                                              "location_code": local_code})
                 else:
                     skipped += 1
         except DataForSEOError as exc:
@@ -695,6 +714,7 @@ def collect_layer1_for_client(
                             brand_names=brand_names,
                             own_domain=domain,
                             api_source=f"dataforseo_{item['mode']}_standard",
+                            collection_location_code=item.get("location_code"),
                         )
                         processed += 1
                     else:

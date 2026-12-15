@@ -29,6 +29,7 @@ from ...database import paginate_query
 from .. import core_web_vitals, crypto, ga4_reporting, merchant_center, robots_validator, schema_auditor
 from .anvisa import is_anvisa_regulated_client
 from .appearance_period import compare_appearance_periods, summarize_appearance_period
+from .business_profile import worker_credentials
 from .discovery import bing_index_evidence, citable_content_sample, validate_answers_with_ai
 from .models import CHECK_CATALOG, CheckResult, FindingSpec
 
@@ -417,13 +418,15 @@ def check_geo_appearance(sb, client: dict, vertical: str, today: date) -> CheckR
     previous_start = start - timedelta(days=30)
     rows = paginate_query(
         lambda: sb.table("ai_visibility_metrics")
-        .select("prompt_id,platform,own_brand_mentioned,cited_sources,date")
+        .select("prompt_id,platform,own_brand_mentioned,cited_sources,date,collection_location_code")
         .eq("client_id", client["id"])
         .gte("date", previous_start.isoformat())
         .lte("date", today.isoformat())
     )
 
     valid = [r for r in rows if r.get("own_brand_mentioned") is not None and r.get("date")]
+    municipal_rows = [r for r in valid if r.get("collection_location_code") == 1001771]
+    valid = [r for r in valid if r.get("collection_location_code") != 1001771]
     current_rows = [r for r in valid if start.isoformat() <= r["date"] <= today.isoformat()]
     if not current_rows:
         return _unknown(
@@ -574,6 +577,9 @@ def check_geo_appearance(sb, client: dict, vertical: str, today: date) -> CheckR
         "non_brand_mentioned_count": nb_mentioned,
         "non_brand_appearance_rate": nb_rate,
         "appearance_period": period,
+        "municipal_appearance_period": (
+            summarize_appearance_period(municipal_rows, start, today)[0] if municipal_rows else None
+        ),
         "previous_appearance_period": previous[0],
         "appearance_trend": compare_appearance_periods(current, previous),
         "non_brand_share_of_voice": non_brand_summary["share_of_voice"],
@@ -1634,14 +1640,15 @@ def check_perf_cwv(
 
 # ── 9 & 10. local.gbp_complete & rep.reviews (Local & Reputation) ─────────────
 
-def _check_gbp(slug: str, vertical: str, today: date, *, reviews: bool) -> CheckResult:
+def _check_gbp(
+    slug: str, vertical: str, today: date, *, reviews: bool, credentials: tuple[str, str] | None = None,
+) -> CheckResult:
     check_id = "rep.reviews" if reviews else "local.gbp_complete"
-    if not reviews and vertical != "clinica":
+    if not reviews and vertical != "clinica" and slug != "norolabs" and not credentials:
         return _na(check_id)
 
     prefix = "PRESENCE_GBP_" + slug.upper().replace("-", "_")
-    location = os.getenv(prefix + "_LOCATION")
-    access_token = os.getenv(prefix + "_TOKEN")
+    location, access_token = credentials or (os.getenv(prefix + "_LOCATION"), os.getenv(prefix + "_TOKEN"))
     if not location or not access_token:
         reason = (
             "acesso ao Perfil da Empresa pendente (avaliações)."
@@ -1988,6 +1995,12 @@ def run_all_checks(
                 evidence={"reason": f"Exceção inesperada ({type(exc).__name__})."},
             )
 
+    try:
+        gbp_credentials = worker_credentials(sb, str(client["id"]))
+    except Exception as exc:
+        logger.warning("noro_presence: business profile access unavailable (%s)", type(exc).__name__)
+        gbp_credentials = None
+
     return [
         _safe("geo.appearance", lambda: check_geo_appearance(sb, client, vertical, today)),
         _safe("geo.bing_indexing", lambda: check_bing_indexing(domain)),
@@ -2003,8 +2016,8 @@ def run_all_checks(
         _safe("schema.local", lambda: check_schema_local(domain, vertical)),
         _safe("access.robots", lambda: check_access_robots(domain)),
         _safe("perf.cwv", lambda: check_perf_cwv(sb, client, domain, today, run_live=run_cwv_live)),
-        _safe("local.gbp_complete", lambda: _check_gbp(slug, vertical, today, reviews=False)),
-        _safe("rep.reviews", lambda: _check_gbp(slug, vertical, today, reviews=True)),
+        _safe("local.gbp_complete", lambda: _check_gbp(slug, vertical, today, reviews=False, credentials=gbp_credentials)),
+        _safe("rep.reviews", lambda: _check_gbp(slug, vertical, today, reviews=True, credentials=gbp_credentials)),
         _safe("track.ai_sources", lambda: check_track_ai_sources(client, today)),
         _safe("search_console.health", lambda: check_search_console_health(sb, client, today)),
     ]
