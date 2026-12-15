@@ -66,6 +66,11 @@ interface ActionQueueItem {
   regulatory_review: boolean
   priority_of_week?: boolean
   priority_rank?: number | null
+  impact_band?: 'HIGH' | 'MEDIUM' | 'LOW'
+  impact_band_label?: 'Alto' | 'Médio' | 'Baixo'
+  revenue_rank_30d?: number | null
+  revenue_share_pct_30d?: number | null
+  asset_group?: string
   memory_suppressed?: boolean
   memory_prioritized?: boolean
   suppressed_by?: Array<{ id?: string; text?: string; reason?: string }>
@@ -110,6 +115,18 @@ interface NewVsReturningPayload {
   }
 }
 
+interface GroupedTask {
+  group_key: string
+  title: string
+  description: string
+  impact_band: 'HIGH' | 'MEDIUM' | 'LOW'
+  impact_band_label: 'Alto' | 'Médio' | 'Baixo'
+  items_count: number
+  asset_groups?: Array<{ name: string; count: number; items: ActionQueueItem[] }>
+  items: ActionQueueItem[]
+  ads_write: boolean
+}
+
 interface CommandCenterPayload {
   client_id: string
   days: number
@@ -128,13 +145,17 @@ interface CommandCenterPayload {
     sources: DataHealthSource[]
   }
   tracking_status: TrackingStatus
+  grouped_tasks?: GroupedTask[]
   action_queue: ActionQueueItem[]
   action_queue_summary: {
     total: number
+    grouped_tasks_count?: number
     pending_review: number
     approved: number
     done: number
     dismissed: number
+    impact_band_criterion?: string
+    impact_band_counts?: { HIGH: number; MEDIUM: number; LOW: number }
     total_pending_impact_brl: number
   }
 }
@@ -183,6 +204,8 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
   const [savingMargin, setSavingMargin] = useState(false)
   const [cohortData, setCohortData] = useState<NewVsReturningPayload | null>(null)
   const [cohortScope, setCohortScope] = useState<'online' | 'all'>('online')
+  const [queueViewMode, setQueueViewMode] = useState<'grouped' | 'items'>('grouped')
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({ pmax_bestsellers: true })
 
   const loadData = useCallback(async () => {
     setLoading(true)
@@ -591,18 +614,57 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div>
                 <h2 className="text-sm font-semibold text-white">
-                  Fila de Ações Priorizada por Impacto ({data.action_queue_summary.total})
+                  Fila de Ações ({data.grouped_tasks?.length ?? 0} tarefas agrupadas · {data.action_queue_summary.total} itens)
                 </h2>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Pendentes/aprovadas:{' '}
-                  <strong className="text-emerald-400">
-                    {fmtBRL(data.action_queue_summary.total_pending_impact_brl)}
-                  </strong>
-                  /mês estimados · {data.action_queue_summary.pending_review} pendentes ·{' '}
-                  {data.action_queue_summary.done} concluídas
+                <p
+                  className="text-xs text-slate-400 mt-0.5 cursor-help"
+                  title={
+                    data.action_queue_summary.impact_band_criterion ||
+                    'Alto: top 20 de receita v2 30d ou ≥ 5% da receita; Médio: top 21–100 ou 1–5%; Baixo: demais.'
+                  }
+                >
+                  Faixas de impacto (passe o mouse para ver o critério):{' '}
+                  <strong className="text-emerald-300">
+                    Alto {data.action_queue_summary.impact_band_counts?.HIGH ?? 0}
+                  </strong>{' '}
+                  ·{' '}
+                  <strong className="text-amber-300">
+                    Médio {data.action_queue_summary.impact_band_counts?.MEDIUM ?? 0}
+                  </strong>{' '}
+                  ·{' '}
+                  <strong className="text-slate-300">
+                    Baixo {data.action_queue_summary.impact_band_counts?.LOW ?? 0}
+                  </strong>{' '}
+                  · {data.action_queue_summary.pending_review} pendentes · {data.action_queue_summary.done} concluídas
                 </p>
               </div>
-              <div className="flex flex-wrap gap-1.5 text-xs">
+              <div className="flex items-center gap-2 flex-wrap">
+                <div className="flex rounded-lg border border-[#2a2f3e] bg-[#0f1117] p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setQueueViewMode('grouped')}
+                    className={`px-2.5 py-1 rounded-md transition-colors ${
+                      queueViewMode === 'grouped'
+                        ? 'bg-indigo-600 text-white font-medium'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Tarefas agrupadas
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQueueViewMode('items')}
+                    className={`px-2.5 py-1 rounded-md transition-colors ${
+                      queueViewMode === 'items'
+                        ? 'bg-indigo-600 text-white font-medium'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Por produto ({data.action_queue_summary.total})
+                  </button>
+                </div>
+                {queueViewMode === 'items' && (
+                  <div className="flex flex-wrap gap-1.5 text-xs">
                 {(
                   [
                     ['all', 'Todas'],
@@ -628,9 +690,112 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
                   </button>
                 ))}
               </div>
+                )}
+              </div>
             </div>
 
-            {filteredQueue.length === 0 ? (
+            {queueViewMode === 'grouped' ? (
+              <div className="space-y-3">
+                {(data.grouped_tasks || []).length === 0 ? (
+                  <p className="text-xs text-slate-500 py-6 text-center">
+                    Nenhuma tarefa agrupada disponível.
+                  </p>
+                ) : (
+                  (data.grouped_tasks || []).map((gt) => {
+                    const isOpen = !!expandedGroups[gt.group_key]
+                    const bandClass =
+                      gt.impact_band === 'HIGH'
+                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                        : gt.impact_band === 'MEDIUM'
+                          ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                          : 'bg-slate-700/40 text-slate-300 border-slate-600/40'
+                    return (
+                      <div
+                        key={gt.group_key}
+                        className="rounded-lg border border-[#2a2f3e] bg-[#0f1117] p-4 space-y-3"
+                      >
+                        <div className="flex items-start justify-between gap-4 flex-wrap">
+                          <div className="space-y-1 flex-1 min-w-[260px]">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span
+                                title={
+                                  data.action_queue_summary.impact_band_criterion ||
+                                  'Alto: top 20 receita v2 30d ou ≥5%; Médio: top 21–100 ou 1–5%; Baixo: demais.'
+                                }
+                                className={`text-[10px] font-semibold px-2 py-0.5 rounded border cursor-help ${bandClass}`}
+                              >
+                                Impacto {gt.impact_band_label}
+                              </span>
+                              <span className="text-[10px] px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
+                                {gt.items_count} {gt.items_count === 1 ? 'item' : 'itens'}
+                              </span>
+                              <span className="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-400">
+                                Somente sugestão (sem escrita em Ads)
+                              </span>
+                            </div>
+                            <p className="text-xs font-semibold text-white">{gt.title}</p>
+                            <p className="text-[11px] text-slate-400">{gt.description}</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedGroups((prev) => ({
+                                ...prev,
+                                [gt.group_key]: !prev[gt.group_key],
+                              }))
+                            }
+                            className="px-3 py-1.5 rounded-lg border border-[#2a2f3e] bg-[#1a1f2e] text-[11px] text-slate-300 hover:text-white"
+                          >
+                            {isOpen ? 'Ocultar produtos' : `Ver produtos (${gt.items_count})`}
+                          </button>
+                        </div>
+
+                        {isOpen && (
+                          <div className="border-t border-[#2a2f3e] pt-3 space-y-2">
+                            {gt.asset_groups && gt.asset_groups.length > 0 ? (
+                              gt.asset_groups.map((ag) => (
+                                <div key={ag.name} className="space-y-1.5">
+                                  <p className="text-[11px] font-semibold text-indigo-300">
+                                    Grupo de recursos: {ag.name} ({ag.count})
+                                  </p>
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                    {ag.items.map((it) => (
+                                      <div
+                                        key={it.action_key}
+                                        className="rounded border border-[#2a2f3e] bg-[#1a1f2e] px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                                      >
+                                        <span className="text-slate-200 truncate">{it.title}</span>
+                                        <span className="text-[10px] text-slate-400 shrink-0">
+                                          {it.impact_band_label || '—'} · #{it.subject_id}
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              ))
+                            ) : (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                {gt.items.map((it) => (
+                                  <div
+                                    key={it.action_key}
+                                    className="rounded border border-[#2a2f3e] bg-[#1a1f2e] px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                                  >
+                                    <span className="text-slate-200 truncate">{it.title}</span>
+                                    <span className="text-[10px] text-slate-400 shrink-0">
+                                      {it.impact_band_label || '—'} · #{it.subject_id}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })
+                )}
+              </div>
+            ) : filteredQueue.length === 0 ? (
               <p className="text-xs text-slate-500 py-6 text-center">
                 Nenhum item na fila para o filtro selecionado.
               </p>
@@ -697,14 +862,24 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
                       </div>
 
                       <div className="flex items-center gap-3 shrink-0">
-                        <div className="text-right">
-                          <p className="text-[10px] text-slate-500 uppercase">Impacto est.</p>
-                          <p className="text-sm font-bold text-emerald-400">
-                            {item.impact_brl != null
-                              ? `${fmtBRL(item.impact_brl)}/mês`
-                              : item.subject_type === 'shopify_product'
-                                ? 'Impacto não estimado'
-                                : 'Qualitativo'}
+                        <div
+                          className="text-right cursor-help"
+                          title={
+                            data.action_queue_summary.impact_band_criterion ||
+                            'Alto: top 20 receita v2 30d ou ≥5%; Médio: top 21–100 ou 1–5%; Baixo: demais.'
+                          }
+                        >
+                          <p className="text-[10px] text-slate-500 uppercase">Impacto</p>
+                          <p
+                            className={`text-sm font-bold ${
+                              item.impact_band === 'HIGH'
+                                ? 'text-emerald-400'
+                                : item.impact_band === 'MEDIUM'
+                                  ? 'text-amber-300'
+                                  : 'text-slate-300'
+                            }`}
+                          >
+                            {item.impact_band_label || 'Baixo'}
                           </p>
                         </div>
 

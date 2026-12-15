@@ -27,6 +27,12 @@ VALID_ACTION_STATES = frozenset({"PENDING_REVIEW", "APPROVED", "DISMISSED", "DON
 
 _SEVERITY_RANK = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
 _STATE_RANK = {"PENDING_REVIEW": 0, "APPROVED": 1, "DONE": 2, "DISMISSED": 3}
+_BAND_RANK = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
+_BAND_LABEL = {"HIGH": "Alto", "MEDIUM": "Médio", "LOW": "Baixo"}
+IMPACT_BAND_CRITERION = (
+    "Alto: produto no top 20 de receita v2 30d da conta ou ação que afeta ≥ 5% da receita; "
+    "Médio: top 21–100 ou 1–5% da receita; Baixo: demais."
+)
 
 
 def is_command_center_enabled(client_truth: Optional[dict]) -> bool:
@@ -370,6 +376,282 @@ def _build_tracking_status(
     }
 
 
+def _compute_product_revenue_ranking(
+    db,
+    client_uuid: str,
+    start_date_iso: str,
+) -> tuple[dict[str, int], dict[str, float]]:
+    """Return `(rank_by_pid, share_pct_by_pid)` over 30d `product_parent_daily_facts`."""
+    try:
+        rows = paginate_query(
+            lambda: (
+                db.table("product_parent_daily_facts")
+                .select("source_product_id, revenue_v2")
+                .eq("client_id", client_uuid)
+                .gte("fact_date", start_date_iso)
+                .order("fact_date")
+            ),
+            order_by=None,
+        )
+    except Exception:
+        return {}, {}
+
+    rev_by_pid: dict[str, float] = {}
+    for r in rows:
+        pid = str(r.get("source_product_id") or "").strip()
+        if pid:
+            rev_by_pid[pid] = rev_by_pid.get(pid, 0.0) + float(r.get("revenue_v2") or 0.0)
+
+    total_rev = sum(rev_by_pid.values())
+    ordered = sorted(rev_by_pid.items(), key=lambda kv: (-kv[1], kv[0]))
+    rank_by_pid = {pid: idx + 1 for idx, (pid, _rev) in enumerate(ordered)}
+    share_by_pid = (
+        {pid: round((rev / total_rev) * 100.0, 2) for pid, rev in ordered}
+        if total_rev > 0
+        else {}
+    )
+    return rank_by_pid, share_by_pid
+
+
+def _assign_impact_band(
+    item: dict[str, Any],
+    rev_rank_by_pid: dict[str, int],
+    rev_share_pct_by_pid: dict[str, float],
+) -> dict[str, Any]:
+    """Assign `impact_band` (`HIGH`/`MEDIUM`/`LOW` -> `Alto`/`Médio`/`Baixo`) deterministically."""
+    copy = dict(item)
+    sid = str(copy.get("subject_id") or "")
+    if copy.get("subject_type") == "shopify_product":
+        rank = rev_rank_by_pid.get(sid)
+        share = rev_share_pct_by_pid.get(sid, 0.0)
+        if (rank is not None and rank <= 20) or share >= 5.0:
+            band = "HIGH"
+        elif (rank is not None and 21 <= rank <= 100) or (1.0 <= share < 5.0):
+            band = "MEDIUM"
+        else:
+            band = "LOW"
+        copy["revenue_rank_30d"] = rank
+        copy["revenue_share_pct_30d"] = share if sid in rev_share_pct_by_pid else None
+    else:
+        sev = str(copy.get("severity") or "MEDIUM").upper()
+        if sev == "CRITICAL":
+            band = "HIGH"
+        elif sev in ("HIGH", "MEDIUM"):
+            band = "MEDIUM"
+        else:
+            band = "LOW"
+        copy["revenue_rank_30d"] = None
+        copy["revenue_share_pct_30d"] = None
+
+    copy["impact_band"] = band
+    copy["impact_band_label"] = _BAND_LABEL[band]
+    return copy
+
+
+def _load_sellable_outside_feed(
+    db,
+    client_uuid: str,
+    rev_rank_by_pid: dict[str, int],
+    rev_share_pct_by_pid: dict[str, float],
+) -> list[dict[str, Any]]:
+    """Return active parent products in `catalog_variants` with zero offers in `catalog_variant_offers`."""
+    try:
+        variants = paginate_query(
+            lambda: (
+                db.table("catalog_variants")
+                .select("source_variant_id, source_product_id, title, is_active")
+                .eq("client_id", client_uuid)
+                .order("source_variant_id")
+            ),
+            order_by=None,
+        )
+        offers = paginate_query(
+            lambda: (
+                db.table("catalog_variant_offers")
+                .select("source_variant_id")
+                .eq("client_id", client_uuid)
+                .order("source_variant_id")
+            ),
+            order_by=None,
+        )
+    except Exception:
+        return []
+
+    linked_vids = {str(o["source_variant_id"]) for o in offers if o.get("source_variant_id")}
+    active_by_prod: dict[str, str] = {}
+    linked_prods: set[str] = set()
+    for v in variants:
+        pid = str(v.get("source_product_id") or "").strip()
+        vid = str(v.get("source_variant_id") or "").strip()
+        if not pid:
+            continue
+        if v.get("is_active"):
+            active_by_prod.setdefault(pid, str(v.get("title") or pid).split(" - ")[0])
+        if vid in linked_vids:
+            linked_prods.add(pid)
+
+    out: list[dict[str, Any]] = []
+    for pid, title in sorted(active_by_prod.items()):
+        if pid in linked_prods:
+            continue
+        base_item = _assign_impact_band(
+            {
+                "action_key": f"outside_feed:{pid}",
+                "subject_type": "shopify_product",
+                "subject_id": pid,
+                "state": "PENDING_REVIEW",
+                "rules": ["OUTSIDE_FEED"],
+                "title": title,
+                "recommendation": "Incluir no feed do Google Merchant Center.",
+                "owner": "NOROLABS_MEDIA",
+                "severity": "MEDIUM",
+                "impact_brl": None,
+                "regulatory_review": False,
+            },
+            rev_rank_by_pid,
+            rev_share_pct_by_pid,
+        )
+        out.append(base_item)
+    out.sort(key=lambda it: (_BAND_RANK.get(it["impact_band"], 9), it.get("revenue_rank_30d") or 999999, it["title"]))
+    return out
+
+
+def _brand_asset_group(title: str) -> str:
+    low = (title or "").lower()
+    if "salomon" in low or "xt-6" in low:
+        return "Salomon XT-6"
+    if "onitsuka" in low or "mexico 66" in low:
+        return "Onitsuka Mexico 66"
+    return "Outras marcas"
+
+
+def build_grouped_tasks(
+    normalized_queue: list[dict[str, Any]],
+    *,
+    sellable_outside_feed: Optional[list[dict[str, Any]]] = None,
+) -> list[dict[str, Any]]:
+    """Group homogeneous action queue items into actionable grouped tasks (zero Ads writes)."""
+    pmax_items: list[dict[str, Any]] = []
+    gtin_items: list[dict[str, Any]] = []
+    op01_02_items: list[dict[str, Any]] = []
+    ai_presence_items: list[dict[str, Any]] = []
+
+    for it in normalized_queue:
+        if it.get("memory_suppressed"):
+            continue
+        rules = set(it.get("rules") or [])
+        if "AI_PRESENCE" in rules:
+            ai_presence_items.append(it)
+            continue
+
+        # OP-05 goes to PMax 'Mais vendidos' ONLY if NOT blocked by OP-02 or OP-01 (missing main sizes)
+        has_op02 = "OP-02" in rules
+        has_op01 = "OP-01" in rules
+        if "OP-05" in rules and not has_op02 and not has_op01:
+            pmax_item = dict(it)
+            pmax_item["asset_group"] = _brand_asset_group(str(it.get("title") or ""))
+            pmax_items.append(pmax_item)
+
+        if "FEED-GTIN" in rules:
+            gtin_items.append(it)
+
+        if has_op01 or has_op02:
+            op01_02_items.append(it)
+
+    def _max_band(items: list[dict[str, Any]]) -> str:
+        if not items:
+            return "LOW"
+        return min(
+            (str(i.get("impact_band") or "LOW") for i in items),
+            key=lambda b: _BAND_RANK.get(b, 9),
+        )
+
+    tasks: list[dict[str, Any]] = []
+
+    if pmax_items:
+        groups: dict[str, list[dict[str, Any]]] = {}
+        for pit in pmax_items:
+            groups.setdefault(pit["asset_group"], []).append(pit)
+        band = _max_band(pmax_items)
+        tasks.append({
+            "group_key": "pmax_bestsellers",
+            "title": "Criar campanha PMax 'Mais vendidos' com orçamento próprio",
+            "description": (
+                "Um grupo de recursos por marca (Salomon XT-6; Onitsuka Mexico 66; outras), "
+                "excluindo produtos com OP-02 ativo ou OP-01 por falta de tamanhos principais."
+            ),
+            "impact_band": band,
+            "impact_band_label": _BAND_LABEL[band],
+            "items_count": len(pmax_items),
+            "asset_groups": [
+                {"name": name, "count": len(members), "items": members}
+                for name, members in groups.items()
+            ],
+            "items": pmax_items,
+            "ads_write": False,
+        })
+
+    if gtin_items:
+        band = _max_band(gtin_items)
+        tasks.append({
+            "group_key": "feed_gtin_fix",
+            "title": "Corrigir GTIN trocado entre tamanhos",
+            "description": "Variantes com venda ativa e conflito de GTIN no catálogo Shopify ↔ Merchant.",
+            "impact_band": band,
+            "impact_band_label": _BAND_LABEL[band],
+            "items_count": len(gtin_items),
+            "asset_groups": [],
+            "items": gtin_items,
+            "ads_write": False,
+        })
+
+    if op01_02_items:
+        band = _max_band(op01_02_items)
+        tasks.append({
+            "group_key": "op01_op02_review",
+            "title": "Rever verba de produtos com ROAS baixo/grade quebrada",
+            "description": "Produtos com OP-01 (grade quebrada/sem estoque) ou OP-02 (ROAS abaixo da meta).",
+            "impact_band": band,
+            "impact_band_label": _BAND_LABEL[band],
+            "items_count": len(op01_02_items),
+            "asset_groups": [],
+            "items": op01_02_items,
+            "ads_write": False,
+        })
+
+    outside_items = sellable_outside_feed or []
+    if outside_items:
+        band = _max_band(outside_items)
+        tasks.append({
+            "group_key": "sellable_outside_feed",
+            "title": "Incluir no Google os produtos vendáveis fora do feed",
+            "description": "Produtos ativos na Shopify sem oferta vinculada no Google Merchant Center.",
+            "impact_band": band,
+            "impact_band_label": _BAND_LABEL[band],
+            "items_count": len(outside_items),
+            "asset_groups": [],
+            "items": outside_items,
+            "ads_write": False,
+        })
+
+    if ai_presence_items:
+        band = _max_band(ai_presence_items)
+        tasks.append({
+            "group_key": "ai_presence_findings",
+            "title": "Executar melhorias de AI Presence",
+            "description": "Achados técnicos e de conteúdo do diagnóstico de presença em IAs.",
+            "impact_band": band,
+            "impact_band_label": _BAND_LABEL[band],
+            "items_count": len(ai_presence_items),
+            "asset_groups": [],
+            "items": ai_presence_items,
+            "ads_write": False,
+        })
+
+    tasks.sort(key=lambda t: (_BAND_RANK.get(t["impact_band"], 9), -t["items_count"], t["group_key"]))
+    return tasks
+
+
 def load_command_center_view(
     client_uuid: str,
     client_id: str,
@@ -483,9 +765,19 @@ def load_command_center_view(
     except Exception:
         memory_rows = []
 
+    rev_rank_by_pid, rev_share_pct_by_pid = _compute_product_revenue_ranking(db, client_uuid, start_date)
+    sellable_outside_feed = _load_sellable_outside_feed(db, client_uuid, rev_rank_by_pid, rev_share_pct_by_pid)
+
     normalized_queue = sort_action_queue(
         apply_client_memory_to_queue(
-            [normalize_action_queue_item(r, avg_margin_pct=avg_margin_pct) for r in queue_rows],
+            [
+                _assign_impact_band(
+                    normalize_action_queue_item(r, avg_margin_pct=avg_margin_pct),
+                    rev_rank_by_pid,
+                    rev_share_pct_by_pid,
+                )
+                for r in queue_rows
+            ],
             memory_rows,
             client_id=client_id,
         )
@@ -499,8 +791,16 @@ def load_command_center_view(
         else:
             item["priority_of_week"] = False
             item["priority_rank"] = None
+
+    grouped_tasks = build_grouped_tasks(normalized_queue, sellable_outside_feed=sellable_outside_feed)
+    band_counts = {
+        "HIGH": sum(1 for it in normalized_queue if it.get("impact_band") == "HIGH"),
+        "MEDIUM": sum(1 for it in normalized_queue if it.get("impact_band") == "MEDIUM"),
+        "LOW": sum(1 for it in normalized_queue if it.get("impact_band") == "LOW"),
+    }
     queue_summary = {
         "total": len(normalized_queue),
+        "grouped_tasks_count": len(grouped_tasks),
         "pending_review": sum(
             1 for it in normalized_queue if it["state"] == "PENDING_REVIEW" and not it.get("memory_suppressed")
         ),
@@ -509,6 +809,8 @@ def load_command_center_view(
         "dismissed": sum(1 for it in normalized_queue if it["state"] == "DISMISSED"),
         "suppressed_count": sum(1 for it in normalized_queue if it.get("memory_suppressed")),
         "client_memory_active_count": len(memory_rows),
+        "impact_band_criterion": IMPACT_BAND_CRITERION,
+        "impact_band_counts": band_counts,
         "total_pending_impact_brl": round(
             sum(
                 float(it["impact_brl"])
@@ -539,6 +841,7 @@ def load_command_center_view(
             "sources": sources,
         },
         "tracking_status": tracking_status,
+        "grouped_tasks": grouped_tasks,
         "action_queue": normalized_queue,
         "action_queue_summary": queue_summary,
     }
