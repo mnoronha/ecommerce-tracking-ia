@@ -168,7 +168,7 @@ const STATE_LABEL: Record<string, string> = {
   DISMISSED: 'Descartada',
 }
 
-type QueueFilter = 'all' | 'OP-01' | 'OP-02' | 'AI_PRESENCE' | 'pending'
+type QueueFilter = 'all' | 'OP-01' | 'OP-02' | 'OP-05' | 'FEED-GTIN' | 'AI_PRESENCE' | 'pending'
 
 export function CommandCenterView({ clientId }: { clientId: string }) {
   const [data, setData] = useState<CommandCenterPayload | null>(null)
@@ -286,7 +286,7 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
       if (filter === 'pending') {
         return item.state === 'PENDING_REVIEW' || item.state === 'APPROVED'
       }
-      if (filter === 'OP-01' || filter === 'OP-02' || filter === 'AI_PRESENCE') {
+      if (filter === 'OP-01' || filter === 'OP-02' || filter === 'OP-05' || filter === 'FEED-GTIN' || filter === 'AI_PRESENCE') {
         return item.rules.includes(filter)
       }
       return true
@@ -607,6 +607,8 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
                     ['pending', 'Em aberto'],
                     ['OP-01', 'OP-01'],
                     ['OP-02', 'OP-02'],
+                    ['OP-05', 'OP-05'],
+                    ['FEED-GTIN', 'FEED-GTIN'],
                     ['AI_PRESENCE', 'AI Presence'],
                   ] as Array<[QueueFilter, string]>
                 ).map(([key, label]) => (
@@ -691,7 +693,11 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
                         <div className="text-right">
                           <p className="text-[10px] text-slate-500 uppercase">Impacto est.</p>
                           <p className="text-sm font-bold text-emerald-400">
-                            {item.impact_brl != null ? `${fmtBRL(item.impact_brl)}/mês` : 'Qualitativo'}
+                            {item.impact_brl != null
+                              ? `${fmtBRL(item.impact_brl)}/mês`
+                              : item.subject_type === 'shopify_product'
+                                ? 'Impacto não estimado'
+                                : 'Qualitativo'}
                           </p>
                         </div>
 

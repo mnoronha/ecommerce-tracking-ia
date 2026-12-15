@@ -105,6 +105,26 @@ def normalize_action_queue_item(
                 impact_sum += imp2
                 has_impact = True
 
+        if "OP-05" in rules_dict and isinstance(rules_dict["OP-05"], dict):
+            op5 = rules_dict["OP-05"]
+            rules.append("OP-05")
+            if op5.get("title") and title == subject_id:
+                title = str(op5["title"])
+            if not recommendation and op5.get("recommendation"):
+                recommendation = str(op5["recommendation"])
+            imp5 = _safe_float(op5.get("estimated_impact_brl"))
+            if imp5 is not None and imp5 > 0:
+                impact_sum += imp5
+                has_impact = True
+
+        if "FEED-GTIN" in rules_dict and isinstance(rules_dict["FEED-GTIN"], dict):
+            fg = rules_dict["FEED-GTIN"]
+            rules.append("FEED-GTIN")
+            if fg.get("title") and title == subject_id:
+                title = str(fg["title"])
+            if not recommendation and fg.get("recommendation"):
+                recommendation = str(fg["recommendation"])
+
         if not rules:
             rules = [subject_type.upper() or "OPPORTUNITY"]
 

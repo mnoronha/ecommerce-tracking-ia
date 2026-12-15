@@ -690,3 +690,150 @@ def materialize_product_daily_facts_and_shadow(
             "spend_coverage_pct": spend_cov,
         },
     }
+
+
+OP05_SUGGESTED_ACTIONS = [
+    "separar em grupo de produtos/asset group com orçamento próprio",
+    "aplicar custom_label de mais vendidos",
+]
+
+
+def promote_shadow_to_action_queue(
+    client_uuid: str,
+    client_id: str,
+    *,
+    rule_codes: tuple[str, ...] = ("OP-05", "FEED-GTIN"),
+    sb=None,
+) -> dict[str, Any]:
+    """Promote shadow OP-05 & FEED-GTIN items to `internal_action_queue`, deduplicating by parent product.
+
+    - Preserves `state` and existing `evidence.rules` (`OP-01`, `OP-02`) on matched parent products.
+    - Keeps `estimated_impact_brl = None` ("impacto não estimado") when economics margin is absent.
+    - Never performs any write to external Ads accounts (`ads_write = False`).
+    """
+    db = sb or get_supabase()
+    shadow_rows = paginate_query(
+        lambda: (
+            db.table("shadow_opportunities")
+            .select("rule_code, subject_type, subject_id, title, estimated_impact_brl, evidence")
+            .eq("client_id", client_uuid)
+            .in_("rule_code", list(rule_codes))
+            .order("subject_id")
+        ),
+        order_by=None,
+    )
+    if not shadow_rows:
+        return {"client_id": client_id, "promoted": 0, "merged_with_existing": 0, "inserted_new": 0}
+
+    variants = paginate_query(
+        lambda: (
+            db.table("catalog_variants")
+            .select("source_variant_id, source_product_id, title")
+            .eq("client_id", client_uuid)
+            .order("source_variant_id")
+        ),
+        order_by=None,
+    )
+    vid_to_pid = {str(v["source_variant_id"]): str(v.get("source_product_id") or "") for v in variants if v.get("source_variant_id")}
+
+    existing_rows = paginate_query(
+        lambda: (
+            db.table("internal_action_queue")
+            .select("action_key, subject_type, subject_id, state, evidence")
+            .eq("client_id", client_uuid)
+            .eq("subject_type", "shopify_product")
+            .order("action_key")
+        ),
+        order_by=None,
+    )
+    existing_by_key = {str(r["action_key"]): r for r in existing_rows}
+
+    # Group shadow items by parent product (`shopify_product:{pid}`)
+    by_parent: dict[str, dict[str, Any]] = {}
+    for sr in shadow_rows:
+        rc = str(sr["rule_code"])
+        sid = str(sr["subject_id"])
+        ev = dict(sr.get("evidence") or {})
+        pid = vid_to_pid.get(sid, sid) if rc == "FEED-GTIN" else sid
+        if not pid:
+            pid = sid
+
+        bucket = by_parent.setdefault(pid, {"rules": {}, "title": sr.get("title") or pid})
+        if rc == "OP-05":
+            bucket["rules"]["OP-05"] = {
+                "title": sr.get("title"),
+                "units_sold_30d": ev.get("units_sold_30d"),
+                "revenue_v2_30d": ev.get("revenue_v2_30d"),
+                "avg_ticket_brl": ev.get("avg_ticket_brl"),
+                "ads_cost_30d": ev.get("ads_cost_30d"),
+                "ads_cost_share_pct": ev.get("ads_cost_share_pct"),
+                "ads_clicks_30d": ev.get("ads_clicks_30d"),
+                "estimated_impact_brl": sr.get("estimated_impact_brl"),
+                "impact_status": ev.get("impact_status") or "impacto não estimado",
+                "impact_formula": ev.get("impact_formula"),
+                "actions_suggested": list(OP05_SUGGESTED_ACTIONS),
+                "recommendation": " | ".join(OP05_SUGGESTED_ACTIONS),
+                "ads_write": False,
+            }
+        elif rc == "FEED-GTIN":
+            fg = bucket["rules"].setdefault(
+                "FEED-GTIN",
+                {
+                    "title": str(sr.get("title") or pid).split(" - ")[0],
+                    "variants": [],
+                    "units_sold_30d": 0,
+                    "revenue_v2_30d": 0.0,
+                    "estimated_impact_brl": None,
+                    "impact_status": "impacto não estimado",
+                    "recommendation": ev.get("recommendation") or "Corrigir GTIN duplicado/conflitante no catálogo Shopify ↔ Merchant.",
+                },
+            )
+            fg["variants"].append({
+                "source_variant_id": sid,
+                "quality_flags": ev.get("quality_flags"),
+                "units_sold_30d": ev.get("units_sold_30d"),
+                "revenue_v2_30d": ev.get("revenue_v2_30d"),
+            })
+            fg["units_sold_30d"] += int(ev.get("units_sold_30d") or 0)
+            fg["revenue_v2_30d"] = round(fg["revenue_v2_30d"] + float(ev.get("revenue_v2_30d") or 0.0), 2)
+
+    upserts: list[dict[str, Any]] = []
+    merged_cnt = 0
+    inserted_cnt = 0
+    for pid, bundle in by_parent.items():
+        akey = f"shopify_product:{pid}"
+        existing = existing_by_key.get(akey)
+        if existing:
+            ev = dict(existing.get("evidence") or {})
+            rules = dict(ev.get("rules") or {})
+            rules.update(bundle["rules"])
+            ev["rules"] = rules
+            upserts.append({
+                "client_id": client_uuid,
+                "action_key": akey,
+                "subject_type": "shopify_product",
+                "subject_id": pid,
+                "state": existing.get("state") or "PENDING_REVIEW",
+                "evidence": ev,
+            })
+            merged_cnt += 1
+        else:
+            upserts.append({
+                "client_id": client_uuid,
+                "action_key": akey,
+                "subject_type": "shopify_product",
+                "subject_id": pid,
+                "state": "PENDING_REVIEW",
+                "evidence": {"rules": bundle["rules"]},
+            })
+            inserted_cnt += 1
+
+    written = _batch_upsert(db, "internal_action_queue", upserts, "client_id,action_key") if upserts else 0
+    return {
+        "client_id": client_id,
+        "shadow_items_read": len(shadow_rows),
+        "unique_parent_products": len(by_parent),
+        "promoted": written,
+        "merged_with_existing": merged_cnt,
+        "inserted_new": inserted_cnt,
+    }
