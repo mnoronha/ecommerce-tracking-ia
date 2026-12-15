@@ -1,0 +1,515 @@
+'use client'
+
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import Link from 'next/link'
+import {
+  Activity,
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  Clock,
+  Lock,
+  RefreshCw,
+  ShieldCheck,
+  XCircle,
+} from 'lucide-react'
+
+interface ScopeSummary {
+  available: boolean
+  days: number
+  orders_count: number | null
+  net_merchandise_revenue_v2: number | null
+  legacy_revenue_v1: number | null
+  ad_spend_total: number | null
+  mer_v2: number | null
+  mer_v1: number | null
+  partially_paid_orders_count: number
+  partially_paid_amount: number
+}
+
+interface DataHealthSource {
+  source_system: string
+  source_key?: string | null
+  source_state?: string | null
+  health_state?: string | null
+  completeness_30d?: number | null
+  last_data_at?: string | null
+  last_error?: string | null
+}
+
+interface TrackingStatus {
+  status: 'HEALTHY' | 'ATTENTION' | 'DEGRADED' | 'NO_DATA'
+  orders_7d: number | null
+  ga4_purchases_7d: number | null
+  pixel_purchases_7d: number | null
+  capture_rate_7d: number | null
+  ga4_dispatch_sent_7d: number
+  ga4_dispatch_failed_7d: number
+  lgpd_no_consent_7d: number
+  webhooks_received_7d: number
+  webhooks_rejected_7d: number
+  webhooks_rejected_pct: number | null
+  open_tracking_alerts: number
+}
+
+interface ActionQueueItem {
+  action_key: string
+  subject_type: string
+  subject_id: string
+  state: 'PENDING_REVIEW' | 'APPROVED' | 'DISMISSED' | 'DONE'
+  rules: string[]
+  title: string
+  recommendation?: string | null
+  owner?: string | null
+  severity: string
+  impact_brl: number | null
+  regulatory_review: boolean
+  created_at?: string | null
+}
+
+interface CommandCenterPayload {
+  client_id: string
+  days: number
+  command_center_enabled: boolean
+  revenue_definition_note?: string | null
+  mer_scope_note?: string | null
+  revenue_and_mer: {
+    online: ScopeSummary
+    total: ScopeSummary
+    has_pos: boolean
+  }
+  data_health: {
+    overall_status: string
+    counts: Record<string, number>
+    sources: DataHealthSource[]
+  }
+  tracking_status: TrackingStatus
+  action_queue: ActionQueueItem[]
+  action_queue_summary: {
+    total: number
+    pending_review: number
+    approved: number
+    done: number
+    dismissed: number
+    total_pending_impact_brl: number
+  }
+}
+
+function fmtBRL(val: number | null | undefined): string {
+  if (val === null || val === undefined) return '—'
+  return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val)
+}
+
+const STATUS_BADGE: Record<string, string> = {
+  HEALTHY: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+  ATTENTION: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+  DEGRADED: 'bg-red-500/15 text-red-300 border-red-500/30',
+  DELAYED: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+  PARTIAL: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+  FAILED: 'bg-red-500/15 text-red-300 border-red-500/30',
+  NO_DATA: 'bg-slate-700/40 text-slate-400 border-slate-600/40',
+  UNCONFIGURED: 'bg-slate-800/60 text-slate-500 border-slate-700/40',
+  NOT_APPLICABLE: 'bg-slate-800/60 text-slate-500 border-slate-700/40',
+}
+
+const SEV_BADGE: Record<string, string> = {
+  CRITICAL: 'bg-red-500/20 text-red-300 border-red-500/40',
+  HIGH: 'bg-orange-500/15 text-orange-300 border-orange-500/30',
+  MEDIUM: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+  LOW: 'bg-slate-700/40 text-slate-300 border-slate-600/40',
+}
+
+const STATE_LABEL: Record<string, string> = {
+  PENDING_REVIEW: 'Pendente',
+  APPROVED: 'Aprovada',
+  DONE: 'Concluída',
+  DISMISSED: 'Descartada',
+}
+
+type QueueFilter = 'all' | 'OP-01' | 'OP-02' | 'AI_PRESENCE' | 'pending'
+
+export function CommandCenterView({ clientId }: { clientId: string }) {
+  const [data, setData] = useState<CommandCenterPayload | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [disabledFlag, setDisabledFlag] = useState(false)
+  const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const [filter, setFilter] = useState<QueueFilter>('all')
+  const [busyKey, setBusyKey] = useState<string | null>(null)
+
+  const loadData = useCallback(async () => {
+    setLoading(true)
+    setErrorMsg(null)
+    setDisabledFlag(false)
+    try {
+      const res = await fetch(`/api/command-center/${encodeURIComponent(clientId)}?days=30`, {
+        cache: 'no-store',
+      })
+      if (res.status === 403) {
+        const body = await res.json().catch(() => ({}))
+        const msg = JSON.stringify(body)
+        if (msg.includes('command_center_disabled')) {
+          setDisabledFlag(true)
+          setData(null)
+          return
+        }
+        setErrorMsg('Acesso restrito à equipe da agência.')
+        return
+      }
+      if (!res.ok) {
+        setErrorMsg(`Erro ao carregar Command Center (HTTP ${res.status}).`)
+        return
+      }
+      const payload = (await res.json()) as CommandCenterPayload
+      setData(payload)
+    } catch {
+      setErrorMsg('Falha de conexão ao carregar Command Center.')
+    } finally {
+      setLoading(false)
+    }
+  }, [clientId])
+
+  useEffect(() => {
+    loadData()
+  }, [loadData])
+
+  async function handleStateChange(actionKey: string, nextState: ActionQueueItem['state']) {
+    setBusyKey(actionKey)
+    try {
+      const encoded = actionKey.split('/').map(encodeURIComponent).join('/')
+      const res = await fetch(
+        `/api/command-center/${encodeURIComponent(clientId)}/action-queue/${encoded}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ state: nextState }),
+        },
+      )
+      if (res.ok) {
+        await loadData()
+      }
+    } finally {
+      setBusyKey(null)
+    }
+  }
+
+  const filteredQueue = useMemo(() => {
+    if (!data) return []
+    return data.action_queue.filter((item) => {
+      if (filter === 'pending') {
+        return item.state === 'PENDING_REVIEW' || item.state === 'APPROVED'
+      }
+      if (filter === 'OP-01' || filter === 'OP-02' || filter === 'AI_PRESENCE') {
+        return item.rules.includes(filter)
+      }
+      return true
+    })
+  }, [data, filter])
+
+  return (
+    <div className="p-8 max-w-6xl space-y-6">
+      <div className="flex items-start justify-between gap-4 flex-wrap">
+        <div>
+          <Link
+            href={`/clients/${clientId}/dashboard`}
+            className="inline-flex items-center gap-1.5 text-slate-500 hover:text-white text-xs mb-3 transition-colors"
+          >
+            <ArrowLeft size={12} /> Voltar à Visão Geral
+          </Link>
+          <h1 className="text-xl font-bold text-white flex items-center gap-2">
+            <ShieldCheck size={18} className="text-indigo-400" />
+            Command Center
+          </h1>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Uso interno · Fila priorizada por impacto, Data Health, Receita v2, MER e Rastreamento
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={loadData}
+          disabled={loading}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#2a2f3e] bg-[#1a1f2e] text-xs text-slate-300 hover:text-white transition-colors disabled:opacity-50"
+        >
+          <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
+          Atualizar
+        </button>
+      </div>
+
+      {disabledFlag && (
+        <div className="rounded-xl border border-slate-700/60 bg-[#1a1f2e] p-8 text-center space-y-2">
+          <Lock size={28} className="text-slate-500 mx-auto" />
+          <p className="text-sm font-semibold text-white">Command Center desativado para este cliente</p>
+          <p className="text-xs text-slate-400">
+            A flag interna <code className="text-slate-300">command_center_enabled</code> está desligada em{' '}
+            <code className="text-slate-300">core_client_truth</code>.
+          </p>
+        </div>
+      )}
+
+      {errorMsg && (
+        <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-xs text-red-200">
+          {errorMsg}
+        </div>
+      )}
+
+      {data && (
+        <>
+          {/* Top operational strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            {/* Receita v2 + MER Online */}
+            <div className="rounded-xl border border-[#2a2f3e] bg-[#1a1f2e] p-4 space-y-1">
+              <p className="text-[11px] text-slate-400">Receita v2 Online ({data.days}d)</p>
+              <p className="text-xl font-bold text-white">
+                {fmtBRL(data.revenue_and_mer.online.net_merchandise_revenue_v2)}
+              </p>
+              <p className="text-xs text-emerald-400 font-medium">
+                MER Online:{' '}
+                {data.revenue_and_mer.online.mer_v2 != null
+                  ? `${data.revenue_and_mer.online.mer_v2.toFixed(2)}×`
+                  : '—'}
+              </p>
+              <p className="text-[10px] text-slate-500">
+                Mídia: {fmtBRL(data.revenue_and_mer.online.ad_spend_total)} ·{' '}
+                {data.revenue_and_mer.online.orders_count ?? '—'} pedidos
+              </p>
+            </div>
+
+            {/* Receita v2 + MER Total */}
+            <div className="rounded-xl border border-[#2a2f3e] bg-[#1a1f2e] p-4 space-y-1">
+              <p className="text-[11px] text-slate-400">Receita v2 &amp; MER Total ({data.days}d)</p>
+              {data.revenue_and_mer.total.available ? (
+                <>
+                  <p className="text-xl font-bold text-white">
+                    {fmtBRL(data.revenue_and_mer.total.net_merchandise_revenue_v2)}
+                  </p>
+                  <p className="text-xs text-indigo-300 font-medium">
+                    MER Total:{' '}
+                    {data.revenue_and_mer.total.mer_v2 != null
+                      ? `${data.revenue_and_mer.total.mer_v2.toFixed(2)}×`
+                      : '—'}
+                  </p>
+                  <p className="text-[10px] text-slate-500">
+                    Online + Loja Física · {data.revenue_and_mer.total.orders_count ?? '—'} pedidos
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="text-xl font-bold text-white">
+                    {fmtBRL(data.revenue_and_mer.online.net_merchandise_revenue_v2)}
+                  </p>
+                  <p className="text-xs text-slate-400">
+                    MER Total = Online (sem loja física)
+                  </p>
+                </>
+              )}
+            </div>
+
+            {/* Data Health */}
+            <div className="rounded-xl border border-[#2a2f3e] bg-[#1a1f2e] p-4 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] text-slate-400">Data Health</p>
+                <span
+                  className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                    STATUS_BADGE[data.data_health.overall_status] || STATUS_BADGE.NO_DATA
+                  }`}
+                >
+                  {data.data_health.overall_status}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {data.data_health.sources.map((s) => (
+                  <span
+                    key={s.source_key || s.source_system}
+                    className={`text-[10px] px-2 py-0.5 rounded border ${
+                      STATUS_BADGE[(s.health_state || 'UNCONFIGURED').toUpperCase()] ||
+                      STATUS_BADGE.UNCONFIGURED
+                    }`}
+                  >
+                    {s.source_system}: {s.health_state || 'UNCONFIGURED'}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            {/* Status do Rastreamento */}
+            <div className="rounded-xl border border-[#2a2f3e] bg-[#1a1f2e] p-4 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] text-slate-400 flex items-center gap-1">
+                  <Activity size={11} /> Rastreamento (7d)
+                </p>
+                <span
+                  className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                    STATUS_BADGE[data.tracking_status.status] || STATUS_BADGE.NO_DATA
+                  }`}
+                >
+                  {data.tracking_status.status}
+                </span>
+              </div>
+              <p className="text-sm font-semibold text-white">
+                Captura GA4:{' '}
+                {data.tracking_status.capture_rate_7d != null
+                  ? `${(data.tracking_status.capture_rate_7d * 100).toFixed(1)}%`
+                  : '—'}
+              </p>
+              <p className="text-[10px] text-slate-400">
+                GA4: {data.tracking_status.ga4_purchases_7d ?? '—'} · Pixel:{' '}
+                {data.tracking_status.pixel_purchases_7d ?? '—'} · Pedidos:{' '}
+                {data.tracking_status.orders_7d ?? '—'}
+              </p>
+              <p className="text-[10px] text-slate-500">
+                Webhooks rejeitados:{' '}
+                {data.tracking_status.webhooks_rejected_pct != null
+                  ? `${data.tracking_status.webhooks_rejected_pct}%`
+                  : '—'}{' '}
+                · Alertas TR/RV: {data.tracking_status.open_tracking_alerts}
+              </p>
+            </div>
+          </div>
+
+          {data.mer_scope_note && (
+            <div className="rounded-lg border border-amber-500/25 bg-amber-500/5 px-3.5 py-2 text-xs text-amber-200/90">
+              {data.mer_scope_note}
+            </div>
+          )}
+
+          {/* Action Queue */}
+          <section className="rounded-xl border border-[#2a2f3e] bg-[#1a1f2e] p-5 space-y-4">
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <div>
+                <h2 className="text-sm font-semibold text-white">
+                  Fila de Ações Priorizada por Impacto ({data.action_queue_summary.total})
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Pendentes/aprovadas:{' '}
+                  <strong className="text-emerald-400">
+                    {fmtBRL(data.action_queue_summary.total_pending_impact_brl)}
+                  </strong>
+                  /mês estimados · {data.action_queue_summary.pending_review} pendentes ·{' '}
+                  {data.action_queue_summary.done} concluídas
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-1.5 text-xs">
+                {(
+                  [
+                    ['all', 'Todas'],
+                    ['pending', 'Em aberto'],
+                    ['OP-01', 'OP-01'],
+                    ['OP-02', 'OP-02'],
+                    ['AI_PRESENCE', 'AI Presence'],
+                  ] as Array<[QueueFilter, string]>
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setFilter(key)}
+                    className={`px-2.5 py-1 rounded-lg border transition-colors ${
+                      filter === key
+                        ? 'border-indigo-400/60 bg-indigo-500/20 text-indigo-100 font-medium'
+                        : 'border-[#2a2f3e] bg-[#0f1117] text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {filteredQueue.length === 0 ? (
+              <p className="text-xs text-slate-500 py-6 text-center">
+                Nenhum item na fila para o filtro selecionado.
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {filteredQueue.map((item) => {
+                  const isBusy = busyKey === item.action_key
+                  return (
+                    <div
+                      key={item.action_key}
+                      className="rounded-lg border border-[#2a2f3e] bg-[#0f1117] p-3.5 flex items-start justify-between gap-4 flex-wrap"
+                    >
+                      <div className="space-y-1 flex-1 min-w-[260px]">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {item.rules.map((r) => (
+                            <span
+                              key={r}
+                              className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30"
+                            >
+                              {r}
+                            </span>
+                          ))}
+                          <span
+                            className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
+                              SEV_BADGE[item.severity] || SEV_BADGE.MEDIUM
+                            }`}
+                          >
+                            {item.severity}
+                          </span>
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
+                            {STATE_LABEL[item.state] || item.state}
+                          </span>
+                          {item.regulatory_review && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                              Revisão regulatória
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs font-medium text-white">{item.title}</p>
+                        {item.recommendation && (
+                          <p className="text-[11px] text-slate-400">{item.recommendation}</p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-3 shrink-0">
+                        <div className="text-right">
+                          <p className="text-[10px] text-slate-500 uppercase">Impacto est.</p>
+                          <p className="text-sm font-bold text-emerald-400">
+                            {item.impact_brl != null ? `${fmtBRL(item.impact_brl)}/mês` : 'Qualitativo'}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-1">
+                          {item.state === 'PENDING_REVIEW' && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleStateChange(item.action_key, 'APPROVED')}
+                              title="Aprovar"
+                              className="p-1.5 rounded border border-indigo-500/30 bg-indigo-500/10 text-indigo-300 hover:bg-indigo-500/20 disabled:opacity-50"
+                            >
+                              <Clock size={12} />
+                            </button>
+                          )}
+                          {item.state !== 'DONE' && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleStateChange(item.action_key, 'DONE')}
+                              title="Marcar concluída"
+                              className="p-1.5 rounded border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
+                            >
+                              <CheckCircle2 size={12} />
+                            </button>
+                          )}
+                          {item.state !== 'DISMISSED' && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleStateChange(item.action_key, 'DISMISSED')}
+                              title="Descartar"
+                              className="p-1.5 rounded border border-slate-700 bg-slate-800/70 text-slate-400 hover:text-red-300 disabled:opacity-50"
+                            >
+                              <XCircle size={12} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </section>
+        </>
+      )}
+    </div>
+  )
+}
