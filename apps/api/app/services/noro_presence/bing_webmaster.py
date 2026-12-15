@@ -64,7 +64,7 @@ def collect_bing_webmaster(site_url: str) -> dict:
     if stats_status in {401, 403}:
         return evidence
 
-    url_status, info = _read("GetUrlInfo", {**common, "url": json.dumps(site_url)})
+    url_status, info = _read("GetUrlInfo", {**common, "url": site_url})
     issues_status, issues = _read("GetCrawlIssues", common)
     evidence["webmaster_http_statuses"].update(url_info=url_status, crawl_issues=issues_status)
 
