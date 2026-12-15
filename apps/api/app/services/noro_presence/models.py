@@ -7,7 +7,7 @@ from typing import Any, Optional
 
 AUDIT_VERSION = "1"
 SCORING_VERSION = "1"
-CHECKS_VERSION = "1"
+CHECKS_VERSION = "2"
 METHODOLOGY_VERSION = "1"
 COLLECTION_VARIATION_NOTE = (
     "As respostas das IAs variam de um dia para outro. Por isso, acompanhamos "
@@ -92,6 +92,8 @@ RANK_TO_CONFIDENCE: dict[int, str] = {1: "LOW", 2: "MEDIUM", 3: "HIGH"}
 # Check catalog: check_id -> (area, default_weight)
 CHECK_CATALOG: dict[str, tuple[str, int]] = {
     "geo.appearance": ("ai", 3),
+    "geo.bing_indexing": ("seo", 2),
+    "geo.citable_content": ("seo", 2),
     "feed.disapprovals": ("google", 3),
     "feed.attributes": ("google", 3),
     "feed.custom_labels": ("google", 2),

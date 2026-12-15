@@ -29,6 +29,7 @@ from ...database import paginate_query
 from .. import core_web_vitals, crypto, ga4_reporting, merchant_center, robots_validator, schema_auditor
 from .anvisa import is_anvisa_regulated_client
 from .appearance_period import compare_appearance_periods, summarize_appearance_period
+from .discovery import bing_index_evidence, citable_content_sample, validate_answers_with_ai
 from .models import CHECK_CATALOG, CheckResult, FindingSpec
 
 logger = logging.getLogger(__name__)
@@ -1900,6 +1901,48 @@ def check_search_console_health(sb, client: dict, today: date) -> CheckResult:
     )
 
 
+def check_bing_indexing(domain: Optional[str]) -> CheckResult:
+    check_id = "geo.bing_indexing"
+    if not domain:
+        return _unknown(check_id, "Domínio público indisponível.")
+    evidence = bing_index_evidence(domain)
+    if evidence["public_match"]:
+        return _make_result(check_id, "PASS", confidence="MEDIUM", evidence={
+            **evidence, "reason": "O domínio apareceu em um resultado orgânico da busca pública do Bing.",
+        })
+    return _unknown(check_id, "A busca pública não confirmou a presença no índice.", evidence)
+
+
+def check_citable_content(domain: Optional[str], *, allow_ai: bool = False) -> CheckResult:
+    check_id = "geo.citable_content"
+    if not domain:
+        return _unknown(check_id, "Domínio público indisponível.")
+    pages, pairs = citable_content_sample(domain, include_answer_pairs=allow_ai)
+    if not pages:
+        return _unknown(check_id, "A amostra de páginas públicas não pôde ser lida.")
+    answers = sum(page["direct_answer_candidates"] for page in pages)
+    tables = sum(page["structured_tables"] for page in pages)
+    status = "PASS" if answers or tables else "WARN"
+    reason = ("Sinais estruturais de conteúdo citável encontrados na amostra."
+              if status == "PASS" else "A amostra não mostrou respostas diretas ou tabelas estruturadas.")
+    evidence = {
+        "reason": reason, "method": "html_structural_sample", "sampled_pages": pages,
+        "direct_answer_candidates": answers, "structured_tables": tables,
+    }
+    if pairs:
+        confirmed = validate_answers_with_ai(pairs)
+        evidence.update(ai_answers_reviewed=len(pairs) if confirmed is not None else 0, ai_answers_confirmed=confirmed)
+    findings = [] if status == "PASS" else [
+        FindingSpec(
+            check_id=check_id, entity="public_pages", severity="MEDIUM", owner="NOROLABS_SEO",
+            summary=reason,
+            recommendation="Revisar os títulos e preparar respostas factuais breves, com fontes públicas e revisão editorial.",
+            evidence={"sampled_pages_count": len(pages)}, confidence="LOW",
+        )
+    ]
+    return _make_result(check_id, status, confidence="LOW", evidence=evidence, findings=findings)
+
+
 def run_all_checks(
     sb,
     client: dict,
@@ -1938,6 +1981,12 @@ def run_all_checks(
 
     return [
         _safe("geo.appearance", lambda: check_geo_appearance(sb, client, vertical, today)),
+        _safe("geo.bing_indexing", lambda: check_bing_indexing(domain)),
+        _safe("geo.citable_content", lambda: check_citable_content(
+            domain,
+            allow_ai=(os.getenv("PRESENCE_CITABLE_AI_ENABLED") == "true"
+                      and vertical != "clinica" and not is_anvisa_regulated_client(client)),
+        )),
         _safe("feed.disapprovals", lambda: check_feed_disapprovals(client, vertical, today, mc_snapshot, mc_channel_stats)),
         _safe("feed.attributes", lambda: check_feed_attributes(client, vertical, today, mc_snapshot, mc_channel_stats)),
         _safe("feed.custom_labels", lambda: check_feed_custom_labels(client, vertical, today, mc_snapshot, mc_channel_stats)),
