@@ -512,3 +512,80 @@ def fetch_adgroup_insights(
 
     logger.info("google_ads: %d ad groups fetched for %s", len(rows), clean_cid)
     return rows
+
+
+def fetch_shopping_product_insights(
+    customer_id: str,
+    refresh_token: str,
+    start_date: str,
+    end_date: str,
+    manager_id: Optional[str] = None,
+) -> list[dict]:
+    """Fetch daily per-product Shopping/PMax metrics via `shopping_performance_view`."""
+    if not all([customer_id, refresh_token,
+                settings.GOOGLE_ADS_DEVELOPER_TOKEN,
+                settings.GOOGLE_ADS_OAUTH_CLIENT_ID,
+                settings.GOOGLE_ADS_OAUTH_CLIENT_SECRET]):
+        return []
+
+    access_token = _get_access_token(
+        settings.GOOGLE_ADS_OAUTH_CLIENT_ID,
+        settings.GOOGLE_ADS_OAUTH_CLIENT_SECRET,
+        refresh_token,
+    )
+    if not access_token:
+        return []
+
+    clean_cid = customer_id.replace("-", "").replace(" ", "")
+    headers = {
+        "Authorization":   f"Bearer {access_token}",
+        "developer-token": settings.GOOGLE_ADS_DEVELOPER_TOKEN,
+        "Content-Type":    "application/json",
+    }
+    mcc = manager_id or settings.GOOGLE_ADS_MANAGER_ID
+    if mcc:
+        headers["login-customer-id"] = mcc.replace("-", "")
+
+    query = (
+        "SELECT segments.date, segments.product_item_id, "
+        "metrics.impressions, metrics.clicks, metrics.cost_micros, "
+        "metrics.conversions, metrics.conversions_value "
+        "FROM shopping_performance_view "
+        f"WHERE segments.date BETWEEN '{start_date}' AND '{end_date}' "
+        "AND metrics.impressions > 0"
+    )
+    try:
+        resp = httpx.post(
+            f"{_ADS_API}/customers/{clean_cid}/googleAds:searchStream",
+            headers=headers, json={"query": query}, timeout=30.0,
+        )
+    except Exception as exc:
+        logger.warning("google_ads fetch_shopping_product_insights: %s", exc)
+        return []
+
+    if resp.status_code != 200:
+        logger.warning("google_ads shopping_performance_view HTTP %s: %s", resp.status_code, resp.text[:300])
+        return []
+
+    rows: list[dict] = []
+    chunks = resp.json() if isinstance(resp.json(), list) else [resp.json()]
+    for chunk in chunks:
+        for row in chunk.get("results", []):
+            seg = row.get("segments", {})
+            m   = row.get("metrics", {})
+            item_id = str(seg.get("productItemId") or "").strip()
+            fact_date = str(seg.get("date") or "").strip()
+            if not item_id or not fact_date:
+                continue
+            rows.append({
+                "date": fact_date,
+                "product_item_id": item_id,
+                "impressions": int(m.get("impressions") or 0),
+                "clicks": int(m.get("clicks") or 0),
+                "cost": round(int(m.get("costMicros") or 0) / 1_000_000, 2),
+                "conversions": round(float(m.get("conversions") or 0), 2),
+                "conversion_value": round(float(m.get("conversionsValue") or 0), 2),
+            })
+
+    logger.info("google_ads: %d shopping product-day rows fetched for %s", len(rows), clean_cid)
+    return rows

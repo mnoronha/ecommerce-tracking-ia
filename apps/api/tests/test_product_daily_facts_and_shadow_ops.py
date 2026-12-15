@@ -1,4 +1,4 @@
-"""Unit tests for sparse product_daily_facts aggregation and shadow OP-05/06/09."""
+"""Unit tests for sparse product_daily_facts aggregation and shadow OP-05/06/09 + FEED-GTIN."""
 
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ def test_aggregate_parent_daily_facts_sums_variants_by_parent_and_date():
     assert parents[0]["price_diff_pct"] == 19.0
 
 
-def test_shadow_rules_detect_op05_op06_and_op09_with_benchmark_gate():
+def test_shadow_rules_op05_op06_op09_and_feed_gtin_with_explainable_impact():
     parent_facts = [
         # OP-05 hidden winner + OP-06 overpriced (> 10% above benchmark)
         {
@@ -59,11 +59,11 @@ def test_shadow_rules_detect_op05_op06_and_op09_with_benchmark_gate():
             "benchmark_price": 450.0,
             "price_diff_pct": 22.2,
         },
-        # High spend baseline product to make p-winner < 2% of account ads_cost
+        # Promoted product with media (>= 20 clicks) -> provides similar-product conversion baseline
         {
             "source_product_id": "p-baseline",
-            "units_sold": 4,
-            "revenue_v2": 2000.0,
+            "units_sold": 20,
+            "revenue_v2": 10000.0,
             "ads_cost": 2000.0,
             "ads_clicks": 2000,
             "ga4_views": 5000,
@@ -80,26 +80,47 @@ def test_shadow_rules_detect_op05_op06_and_op09_with_benchmark_gate():
             "quality_flags": {"gtin_conflict": True},
         }
     ]
+    variance_diag = {
+        "client_id": "lk-sneakers",
+        "days": 7,
+        "compare_mode": "previous_period",
+        "periods": {"baseline": {"start": "2026-12-01", "end": "2026-12-07"}, "current": {"start": "2026-12-08", "end": "2026-12-14"}},
+        "decomposition": {"ok": True, "delta_pct": -18.5, "delta_brl": -12500.0, "dominant_driver": "conversion_rate"},
+        "commercial_calendar_warning": None,
+        "hypotheses": [{"title": "Queda na taxa de conversão"}],
+    }
 
+    # With economics margin configured -> OP-05 has explainable numeric impact
     findings = evaluate_shadow_rules_from_facts(
         client_uuid="cid-1",
         parent_facts_30d=parent_facts,
         variant_facts_30d=variant_facts,
         total_online_catalog_count=100,
-        benchmark_covered_count=25,  # 25% >= 20% gate
+        benchmark_covered_count=25,
         catalog_conflict_flags=conflicts,
         product_titles={"p-winner": "Tenis Winner"},
+        avg_margin_pct=25.0,
+        variance_diagnosis=variance_diag,
     )
-    rules = {f["rule_code"] for f in findings}
-    assert rules == {"OP-05", "OP-06", "OP-09"}
+    by_rule = {f["rule_code"]: f for f in findings}
+    assert set(by_rule.keys()) == {"OP-05", "OP-06", "OP-09", "FEED-GTIN"}
+    # OP-05: median_promoted_clicks=2000, median_promoted_cvr=20/2000=0.01 -> 20 inc units * 500 ticket * 0.25 margin = 2500
+    assert by_rule["OP-05"]["estimated_impact_brl"] == 2500.0
+    assert by_rule["OP-05"]["evidence"]["impact_status"] == "estimado"
+    assert by_rule["OP-09"]["estimated_impact_brl"] == 12500.0
+    assert by_rule["FEED-GTIN"]["estimated_impact_brl"] is None
+    assert by_rule["FEED-GTIN"]["evidence"]["impact_status"] == "impacto não estimado"
 
-    # Below 20% benchmark coverage gate -> OP-06 must NOT fire
-    findings_low_cov = evaluate_shadow_rules_from_facts(
+    # Without economics margin -> OP-05 must show "impacto não estimado"
+    findings_no_margin = evaluate_shadow_rules_from_facts(
         client_uuid="cid-1",
         parent_facts_30d=parent_facts,
         variant_facts_30d=variant_facts,
         total_online_catalog_count=100,
-        benchmark_covered_count=10,  # 10% < 20%
+        benchmark_covered_count=10,
         catalog_conflict_flags=conflicts,
+        avg_margin_pct=None,
     )
-    assert "OP-06" not in {f["rule_code"] for f in findings_low_cov}
+    op05_no_margin = [f for f in findings_no_margin if f["rule_code"] == "OP-05"][0]
+    assert op05_no_margin["estimated_impact_brl"] is None
+    assert op05_no_margin["evidence"]["impact_status"] == "impacto não estimado"

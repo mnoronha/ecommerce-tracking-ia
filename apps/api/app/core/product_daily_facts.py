@@ -1,30 +1,37 @@
-"""Sparse Product Daily Facts Materializer & Shadow Opportunities (OP-05, OP-06, OP-09).
+"""Sparse Product Daily Facts Materializer & Shadow Opportunities (OP-05, OP-06, OP-09, FEED-GTIN).
 
 Materializes:
   - `public.product_daily_facts` (variant × day, sparse: only active/changed rows, 90d retention)
   - `public.product_parent_daily_facts` (parent product × day, 13-month retention)
-  - `public.shadow_opportunities` (shadow-mode calibration for OP-05, OP-06, OP-09; never mutates
-    `internal_action_queue` or client-visible queues).
+  - `public.shadow_opportunities` (shadow-mode calibration for OP-05, OP-06, OP-09, FEED-GTIN;
+    never mutates `internal_action_queue` or client-visible queues).
 """
 
 from __future__ import annotations
 
 import hashlib
 import logging
-from collections import defaultdict
+import re
+import statistics
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
 from ..database import get_supabase, paginate_query
+from ..services.crypto import decrypt_secret
+from ..services.google_ads import fetch_shopping_product_insights
 from .collectors.business import (
     ELIGIBLE_FINANCIAL_STATUSES,
     _effective_order_dt_utc,
     _is_offline_order,
     compute_local_period_utc_bounds,
 )
+from .economics import get_client_economics
+from .revenue_variance import diagnose_client_revenue_variance
 
 logger = logging.getLogger(__name__)
+
+_SHOPIFY_ITEM_RE = re.compile(r"shopify_[a-z]{2}_(\d+)_(\d+)", re.IGNORECASE)
 
 
 def _fingerprint(client_uuid: str, rule_code: str, subject_id: str) -> str:
@@ -39,6 +46,32 @@ def _batch_upsert(sb, table: str, rows: list[dict[str, Any]], on_conflict: str, 
         sb.table(table).upsert(chunk, on_conflict=on_conflict).execute()
         written += len(chunk)
     return written
+
+
+def _resolve_ads_item_ids(
+    item_id: str,
+    offer_to_variant: dict[str, str],
+    vid_to_variant: dict[str, dict[str, Any]],
+) -> tuple[str, str, bool]:
+    """Resolve Google Ads `product_item_id` -> `(source_variant_id, source_product_id, matched)`."""
+    raw = item_id.strip()
+    low = raw.lower()
+    if low in offer_to_variant:
+        svid = offer_to_variant[low]
+        spid = str((vid_to_variant.get(svid) or {}).get("source_product_id") or svid)
+        return svid, spid, True
+
+    m = _SHOPIFY_ITEM_RE.search(low)
+    if m:
+        spid, svid = m.group(1), m.group(2)
+        if svid in vid_to_variant:
+            return svid, str(vid_to_variant[svid].get("source_product_id") or spid), True
+        return svid, spid, True
+
+    if raw in vid_to_variant:
+        return raw, str(vid_to_variant[raw].get("source_product_id") or raw), True
+
+    return raw, raw, False
 
 
 def aggregate_parent_daily_facts(
@@ -102,13 +135,14 @@ def evaluate_shadow_rules_from_facts(
     benchmark_covered_count: int = 0,
     catalog_conflict_flags: Optional[list[dict[str, Any]]] = None,
     product_titles: Optional[dict[str, str]] = None,
+    avg_margin_pct: Optional[float] = None,
+    variance_diagnosis: Optional[dict[str, Any]] = None,
 ) -> list[dict[str, Any]]:
-    """Pure deterministic shadow evaluator for OP-05, OP-06, and OP-09."""
+    """Pure deterministic shadow evaluator for OP-05, OP-06, OP-09 (variance), and FEED-GTIN."""
     titles = product_titles or {}
     now_iso = datetime.now(timezone.utc).isoformat()
     findings: list[dict[str, Any]] = []
 
-    # Aggregate 30d by parent product
     parent_agg: dict[str, dict[str, Any]] = {}
     total_account_cost = 0.0
     total_account_units = 0
@@ -149,9 +183,27 @@ def evaluate_shadow_rules_from_facts(
 
     account_cvr = (total_account_units / total_account_clicks) if total_account_clicks > 0 else None
 
+    # Baseline of similar promoted products (ads_cost >= 2% of account cost or clicks >= 20 with >= 2% spend)
+    promoted_clicks = [
+        agg["ads_clicks"]
+        for agg in parent_agg.values()
+        if agg["ads_cost"] > 0
+        and agg["ads_clicks"] >= 20
+        and agg["units_sold"] > 0
+        and (total_account_cost <= 0 or (agg["ads_cost"] / total_account_cost) >= 0.02)
+    ]
+    promoted_cvrs = [
+        agg["units_sold"] / agg["ads_clicks"]
+        for agg in parent_agg.values()
+        if agg["ads_cost"] > 0
+        and agg["ads_clicks"] >= 20
+        and agg["units_sold"] > 0
+        and (total_account_cost <= 0 or (agg["ads_cost"] / total_account_cost) >= 0.02)
+    ]
+    median_promoted_clicks = statistics.median(promoted_clicks) if promoted_clicks else None
+    median_promoted_cvr = statistics.median(promoted_cvrs) if promoted_cvrs else None
+
     # OP-05: Produto "escondido"
-    # >= 5 units in 30d, < 2% of Ads cost (when ads_cost > 0) or high organic demand with ~0 ads,
-    # and conversion rate >= 1.5x account rate when click/view denominator exists.
     for pid, agg in parent_agg.items():
         units = agg["units_sold"]
         if units < 5:
@@ -166,8 +218,33 @@ def evaluate_shadow_rules_from_facts(
             if prod_cvr < 1.5 * account_cvr:
                 continue
 
-        avg_ticket = agg["revenue_v2"] / units if units > 0 else 0.0
-        est_impact = round(max(1.0, units * 0.25) * avg_ticket, 2)
+        avg_ticket = round(agg["revenue_v2"] / units, 2) if units > 0 else 0.0
+        if (
+            avg_margin_pct is not None
+            and avg_margin_pct > 0
+            and median_promoted_clicks is not None
+            and median_promoted_cvr is not None
+        ):
+            expected_inc_units = round(max(1.0, median_promoted_clicks * median_promoted_cvr), 2)
+            est_impact: Optional[float] = round(
+                expected_inc_units * avg_ticket * (float(avg_margin_pct) / 100.0), 2
+            )
+            impact_status = "estimado"
+            impact_formula = (
+                f"{expected_inc_units} unid. incrementais ({median_promoted_clicks:.0f} cliques med. "
+                f"× {median_promoted_cvr*100:.2f}% conv. similares com mídia) × R$ {avg_ticket:.2f} ticket "
+                f"× {avg_margin_pct:.1f}% margem"
+            )
+        else:
+            est_impact = None
+            reasons = []
+            if avg_margin_pct is None or avg_margin_pct <= 0:
+                reasons.append("sem margem em economics")
+            if median_promoted_clicks is None or median_promoted_cvr is None:
+                reasons.append("sem base de produtos similares com mídia")
+            impact_status = "impacto não estimado"
+            impact_formula = f"impacto não estimado ({'; '.join(reasons)})"
+
         findings.append(
             {
                 "client_id": client_uuid,
@@ -183,14 +260,18 @@ def evaluate_shadow_rules_from_facts(
                     "shadow_mode": True,
                     "units_sold_30d": units,
                     "revenue_v2_30d": round(agg["revenue_v2"], 2),
+                    "avg_ticket_brl": avg_ticket,
                     "ads_cost_30d": round(agg["ads_cost"], 2),
+                    "ads_clicks_30d": agg["ads_clicks"],
                     "ads_cost_share_pct": round(cost_share * 100.0, 2),
+                    "impact_status": impact_status,
+                    "impact_formula": impact_formula,
                     "recommendation": "Aplicar custom_label 'oportunidade' via feed suplementar no Merchant.",
                 },
             }
         )
 
-    # OP-06: Preço fora do mercado (>= 10% above benchmark with demand, gated by >= 20% benchmark coverage)
+    # OP-06: Preço fora do mercado (>= 10% above benchmark, gated by >= 20% benchmark coverage)
     benchmark_coverage = (
         (benchmark_covered_count / total_online_catalog_count)
         if total_online_catalog_count > 0
@@ -204,7 +285,7 @@ def evaluate_shadow_rules_from_facts(
                 price_val = float(agg.get("price") or 0.0)
                 bench_val = float(agg.get("benchmark_price") or 0.0)
                 gap_per_unit = max(0.0, price_val - bench_val)
-                est_impact = round(gap_per_unit * max(1, agg["units_sold"]), 2)
+                est_impact_06 = round(gap_per_unit * max(1, agg["units_sold"]), 2)
                 findings.append(
                     {
                         "client_id": client_uuid,
@@ -213,7 +294,7 @@ def evaluate_shadow_rules_from_facts(
                         "subject_type": "shopify_parent_product",
                         "subject_id": pid,
                         "title": titles.get(pid) or f"Produto {pid}",
-                        "estimated_impact_brl": est_impact,
+                        "estimated_impact_brl": est_impact_06,
                         "evaluation_window_days": 30,
                         "evaluated_at": now_iso,
                         "evidence": {
@@ -223,12 +304,45 @@ def evaluate_shadow_rules_from_facts(
                             "price_diff_pct": round(diff, 2),
                             "benchmark_coverage_pct": round(benchmark_coverage * 100.0, 1),
                             "units_sold_30d": agg["units_sold"],
+                            "impact_formula": f"(R$ {price_val:.2f} - R$ {bench_val:.2f}) × {agg['units_sold']} unid.",
                             "recommendation": "Avaliar ajuste de preço, destacar diferencial ou reduzir lance.",
                         },
                     }
                 )
 
-    # OP-09: Conflito de GTIN / vínculo de catálogo em produtos com venda ativa (shadow mode)
+    # OP-09: Queda de eficiência com diagnóstico (Shapley S × CR × AOV + calendário comercial)
+    if isinstance(variance_diagnosis, dict):
+        decomp = variance_diagnosis.get("decomposition") or {}
+        delta_pct = decomp.get("delta_pct")
+        delta_brl = decomp.get("delta_brl")
+        if decomp.get("ok") and delta_pct is not None and float(delta_pct) <= -10.0:
+            periods = variance_diagnosis.get("periods") or {}
+            curr_p = (periods.get("current") or {}).get("end") or "current"
+            findings.append(
+                {
+                    "client_id": client_uuid,
+                    "rule_code": "OP-09",
+                    "fingerprint": _fingerprint(client_uuid, "OP-09", str(curr_p)),
+                    "subject_type": "client_account",
+                    "subject_id": str(variance_diagnosis.get("client_id") or client_uuid),
+                    "title": f"Queda de eficiência ({float(delta_pct):.1f}% vs período base)",
+                    "estimated_impact_brl": round(abs(float(delta_brl)), 2) if delta_brl is not None else None,
+                    "evaluation_window_days": int(variance_diagnosis.get("days") or 7),
+                    "evaluated_at": now_iso,
+                    "evidence": {
+                        "shadow_mode": True,
+                        "compare_mode": variance_diagnosis.get("compare_mode"),
+                        "periods": periods,
+                        "decomposition": decomp,
+                        "commercial_calendar_warning": variance_diagnosis.get("commercial_calendar_warning"),
+                        "hypotheses": variance_diagnosis.get("hypotheses"),
+                        "impact_formula": f"Delta de receita atribuído ao driver dominante ({decomp.get('dominant_driver')}) via Shapley S×CR×AOV",
+                        "recommendation": "Revisar driver dominante da queda e comparação alternativa sem distorção sazonal.",
+                    },
+                }
+            )
+
+    # FEED-GTIN: Conflito de GTIN / vínculo de catálogo em produtos com venda ativa (achado de qualidade de feed)
     variant_sales: dict[str, dict[str, Any]] = {}
     for vr in variant_facts_30d:
         vid = str(vr.get("source_variant_id") or "")
@@ -246,12 +360,12 @@ def evaluate_shadow_rules_from_facts(
         findings.append(
             {
                 "client_id": client_uuid,
-                "rule_code": "OP-09",
-                "fingerprint": _fingerprint(client_uuid, "OP-09", vid),
+                "rule_code": "FEED-GTIN",
+                "fingerprint": _fingerprint(client_uuid, "FEED-GTIN", vid),
                 "subject_type": "shopify_variant",
                 "subject_id": vid,
                 "title": str(cf.get("title") or titles.get(str(cf.get("source_product_id") or "")) or vid),
-                "estimated_impact_brl": round(vs["revenue_v2"] * 0.15, 2),
+                "estimated_impact_brl": None,
                 "evaluation_window_days": 30,
                 "evaluated_at": now_iso,
                 "evidence": {
@@ -259,6 +373,8 @@ def evaluate_shadow_rules_from_facts(
                     "quality_flags": cf.get("quality_flags"),
                     "units_sold_30d": vs["units"],
                     "revenue_v2_30d": round(vs["revenue_v2"], 2),
+                    "impact_status": "impacto não estimado",
+                    "impact_formula": "impacto não estimado (achado de qualidade de feed; ordenado por receita 30d)",
                     "recommendation": "Corrigir GTIN duplicado/conflitante no catálogo Shopify ↔ Merchant.",
                 },
             }
@@ -275,7 +391,7 @@ def materialize_product_daily_facts_and_shadow(
     client_timezone: str = "America/Sao_Paulo",
     sb=None,
 ) -> dict[str, Any]:
-    """Materialize sparse `product_daily_facts`, `product_parent_daily_facts`, and shadow OP-05/06/09."""
+    """Materialize sparse `product_daily_facts`, `product_parent_daily_facts`, and shadow OP-05/06/09 + FEED-GTIN."""
     db = sb or get_supabase()
     tz = ZoneInfo(client_timezone or "America/Sao_Paulo")
     end_d = datetime.now(tz).date() - timedelta(days=1)
@@ -283,6 +399,25 @@ def materialize_product_daily_facts_and_shadow(
     start_utc, end_utc, _ = compute_local_period_utc_bounds(start_d, end_d, client_timezone)
     buf_start = (start_utc - timedelta(days=1)).isoformat()
     buf_end = (end_utc + timedelta(days=1)).isoformat()
+
+    # Load client metadata (Google Ads creds + economics margin)
+    client_row = (
+        db.table("clients")
+        .select("google_ads_customer_id, google_ads_refresh_token, google_ads_login_customer_id")
+        .eq("id", client_uuid)
+        .limit(1)
+        .execute()
+    ).data or []
+    cmeta = client_row[0] if client_row else {}
+    truth_row = (
+        db.table("core_client_truth")
+        .select("client_truth")
+        .eq("client_id", client_id)
+        .order("created_at", desc=True)
+        .limit(1)
+        .execute()
+    ).data or []
+    avg_margin_pct = get_client_economics(truth_row[0].get("client_truth") if truth_row else None).get("avg_margin_pct")
 
     # 1. Load catalog_variants & offers
     variants = paginate_query(
@@ -324,6 +459,9 @@ def materialize_product_daily_facts_and_shadow(
         svid = str(o.get("source_variant_id") or "")
         if mpid and svid:
             offer_to_variant[mpid] = svid
+            offer_to_variant[mpid.lower()] = svid
+            if ":" in mpid:
+                offer_to_variant[mpid.split(":")[-1].lower()] = svid
         qflags = o.get("quality_flags")
         if qflags and svid:
             vmeta = vid_to_variant.get(svid, {})
@@ -335,6 +473,39 @@ def materialize_product_daily_facts_and_shadow(
                     "quality_flags": qflags,
                 }
             )
+
+    facts_map: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def _get_or_init_fact(fdate_iso: str, svid: str, spid: str, sku_val: Optional[str] = None, offer_val: Optional[str] = None) -> dict[str, Any]:
+        key = (fdate_iso, svid)
+        row = facts_map.get(key)
+        if row is None:
+            row = {
+                "client_id": client_uuid,
+                "fact_date": fdate_iso,
+                "source_variant_id": svid,
+                "source_product_id": spid,
+                "sku": sku_val,
+                "merchant_offer_id": offer_val,
+                "ads_impressions": 0,
+                "ads_clicks": 0,
+                "ads_cost": 0.0,
+                "ads_conversions": 0.0,
+                "ads_conversion_value": 0.0,
+                "merchant_status": None,
+                "merchant_availability": None,
+                "price": None,
+                "benchmark_price": None,
+                "price_diff_pct": None,
+                "ga4_views": 0,
+                "ga4_add_to_carts": 0,
+                "ga4_checkouts": 0,
+                "units_sold": 0,
+                "revenue_v2": 0.0,
+                "status_changed": False,
+            }
+            facts_map[key] = row
+        return row
 
     # 2. Load eligible orders + order_items in window
     orders = paginate_query(
@@ -376,7 +547,6 @@ def materialize_product_daily_facts_and_shadow(
             )
         )
 
-    facts_map: dict[tuple[date, str], dict[str, Any]] = {}
     for it in items_rows:
         oid = str(it.get("order_id") or "")
         fdate = order_date_map.get(oid)
@@ -390,39 +560,47 @@ def materialize_product_daily_facts_and_shadow(
         if spid and it.get("name") and spid not in product_titles:
             product_titles[spid] = str(it["name"])
 
-        key = (fdate, svid)
-        row = facts_map.get(key)
-        if row is None:
-            row = {
-                "client_id": client_uuid,
-                "fact_date": fdate.isoformat(),
-                "source_variant_id": svid,
-                "source_product_id": spid,
-                "sku": sku_raw or (vmeta.get("sku") if vmeta else None),
-                "merchant_offer_id": None,
-                "ads_impressions": 0,
-                "ads_clicks": 0,
-                "ads_cost": 0.0,
-                "ads_conversions": 0.0,
-                "ads_conversion_value": 0.0,
-                "merchant_status": None,
-                "merchant_availability": None,
-                "price": None,
-                "benchmark_price": None,
-                "price_diff_pct": None,
-                "ga4_views": 0,
-                "ga4_add_to_carts": 0,
-                "ga4_checkouts": 0,
-                "units_sold": 0,
-                "revenue_v2": 0.0,
-                "status_changed": False,
-            }
-            facts_map[key] = row
-
+        row = _get_or_init_fact(fdate.isoformat(), svid, spid, sku_val=sku_raw or (vmeta.get("sku") if vmeta else None))
         row["units_sold"] += int(it.get("quantity") or 0)
         row["revenue_v2"] = round(row["revenue_v2"] + float(it.get("line_total") or 0.0), 2)
 
-    # 3. Attach latest Merchant price benchmarks if available
+    # 3. Fetch Google Ads Shopping/PMax product spend & reconcile
+    total_shopping_spend = 0.0
+    matched_shopping_spend = 0.0
+    unmatched_shopping_spend = 0.0
+    g_cid = cmeta.get("google_ads_customer_id")
+    g_tok = decrypt_secret(cmeta.get("google_ads_refresh_token") or "") if cmeta.get("google_ads_refresh_token") else None
+    if g_cid and g_tok:
+        g_rows = fetch_shopping_product_insights(
+            str(g_cid),
+            g_tok,
+            start_d.isoformat(),
+            end_d.isoformat(),
+            manager_id=cmeta.get("google_ads_login_customer_id"),
+        )
+        for gr in g_rows:
+            svid, spid, matched = _resolve_ads_item_ids(gr["product_item_id"], offer_to_variant, vid_to_variant)
+            cost = float(gr.get("cost") or 0.0)
+            total_shopping_spend += cost
+            if matched:
+                matched_shopping_spend += cost
+            else:
+                unmatched_shopping_spend += cost
+            vmeta = vid_to_variant.get(svid, {})
+            row = _get_or_init_fact(
+                gr["date"],
+                svid,
+                spid,
+                sku_val=vmeta.get("sku"),
+                offer_val=gr["product_item_id"],
+            )
+            row["ads_impressions"] += int(gr.get("impressions") or 0)
+            row["ads_clicks"] += int(gr.get("clicks") or 0)
+            row["ads_cost"] = round(row["ads_cost"] + cost, 2)
+            row["ads_conversions"] = round(row["ads_conversions"] + float(gr.get("conversions") or 0.0), 2)
+            row["ads_conversion_value"] = round(row["ads_conversion_value"] + float(gr.get("conversion_value") or 0.0), 2)
+
+    # 4. Attach latest Merchant price benchmarks if available
     benchmark_covered = 0
     try:
         latest_bm = (
@@ -466,6 +644,13 @@ def materialize_product_daily_facts_and_shadow(
     written_variants = _batch_upsert(db, "product_daily_facts", variant_rows, "client_id,fact_date,source_variant_id")
     written_parents = _batch_upsert(db, "product_parent_daily_facts", parent_rows, "client_id,fact_date,source_product_id")
 
+    # 5. Evaluate OP-09 revenue variance (7d Shapley + commercial calendar)
+    variance_diag: Optional[dict[str, Any]] = None
+    try:
+        variance_diag = diagnose_client_revenue_variance(client_uuid, client_id, days=7, sb=db)
+    except Exception as exc:
+        logger.debug("product_daily_facts: variance diagnosis skipped %s: %s", client_id, exc)
+
     shadow_rows = evaluate_shadow_rules_from_facts(
         client_uuid=client_uuid,
         parent_facts_30d=parent_rows,
@@ -474,8 +659,19 @@ def materialize_product_daily_facts_and_shadow(
         benchmark_covered_count=benchmark_covered,
         catalog_conflict_flags=conflict_flags,
         product_titles=product_titles,
+        avg_margin_pct=avg_margin_pct,
+        variance_diagnosis=variance_diag,
     )
+
+    # Replace current shadow snapshot cleanly so old triggers (or renamed OP-09->FEED-GTIN) don't linger
+    db.table("shadow_opportunities").delete().eq("client_id", client_uuid).execute()
     written_shadow = _batch_upsert(db, "shadow_opportunities", shadow_rows, "client_id,fingerprint") if shadow_rows else 0
+
+    spend_cov = (
+        round((matched_shopping_spend / total_shopping_spend) * 100.0, 2)
+        if total_shopping_spend > 0
+        else None
+    )
 
     return {
         "client_id": client_id,
@@ -485,6 +681,12 @@ def materialize_product_daily_facts_and_shadow(
         "shadow_opportunities_written": written_shadow,
         "shadow_by_rule": {
             rc: sum(1 for r in shadow_rows if r["rule_code"] == rc)
-            for rc in ("OP-05", "OP-06", "OP-09")
+            for rc in ("OP-05", "OP-06", "OP-09", "FEED-GTIN")
+        },
+        "spend_reconciliation": {
+            "total_shopping_pmax_spend": round(total_shopping_spend, 2),
+            "matched_product_spend": round(matched_shopping_spend, 2),
+            "unmatched_product_spend": round(unmatched_shopping_spend, 2),
+            "spend_coverage_pct": spend_cov,
         },
     }

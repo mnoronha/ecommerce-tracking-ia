@@ -40,3 +40,12 @@ Itens registrados durante auditorias e validações em produção, mantidos fora
   - No teste do fluxo OAuth da Meta (`/api/meta/oauth/start`), a tela de consentimento da Meta exibe atualmente o nome **`noro-whats`**.
   - Ação futura (manual no painel **Meta for Developers** → App Settings → Basic → Display Name): renomear o aplicativo para **`Noro Platform`** (sem alterar App ID/Secret nem URLs de callback).
 
+---
+
+## Performance / Backend (`apps/api`)
+
+- **[2026-12-15 · Prioridade Média] Avaliar agregação no banco (RPC) para `attribution_engine` e `sessionization`:**
+  - Após a remoção dos tetos `.limit(5000..50000)` no PR #150, `attribution_engine` e `sessionization` passaram a paginar até dezenas de milhares de eventos/pedidos via `paginate_query`.
+  - Ação futura: substituir a leitura paginada de até ~50k linhas por agregação/processamento direto em RPC no Postgres (reduzindo tráfego HTTP e uso de memória no worker).
+
+
