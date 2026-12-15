@@ -1145,8 +1145,65 @@ def get_client_command_center(
         client_uuid=str(client_meta["id"]),
         client_id=slug,
         days=days,
+        client_truth=client_truth,
         sb=_get_db(),
     )
+
+
+@router.get(
+    "/clients/{client_id}/economics",
+    summary="Client minimum economics (avg margin % and break-even ROAS) — agency-only",
+)
+def get_client_economics_endpoint(
+    client_id: str,
+    _auth: Annotated[AuthContext, Depends(SCOPE_READ_ANY)] = None,
+) -> dict:
+    if _auth and _auth.scope == "client_viewer":
+        raise HTTPException(403, "economics_agency_only")
+
+    client_meta = _load_client_meta(client_id)
+    if not client_meta:
+        raise HTTPException(404, f"client not found: {client_id!r}")
+
+    from ...core.economics import get_client_economics
+
+    slug = client_meta.get("client_id") or client_id
+    return {
+        "client_id": slug,
+        **get_client_economics(_load_latest_client_truth(slug)),
+    }
+
+
+@router.put(
+    "/clients/{client_id}/economics",
+    summary="Update client average margin (%) and break-even ROAS — agency-only",
+)
+def put_client_economics_endpoint(
+    client_id: str,
+    payload: dict,
+    _auth: Annotated[AuthContext, Depends(SCOPE_PLATFORM_WRITE)] = None,
+) -> dict:
+    if _auth and _auth.scope == "client_viewer":
+        raise HTTPException(403, "economics_agency_only")
+
+    client_meta = _load_client_meta(client_id)
+    if not client_meta:
+        raise HTTPException(404, f"client not found: {client_id!r}")
+
+    from ...core.economics import save_client_economics
+
+    slug = client_meta.get("client_id") or client_id
+    if "avg_margin_pct" not in payload:
+        raise HTTPException(422, "avg_margin_pct field is required (float or null)")
+    try:
+        return save_client_economics(
+            slug,
+            payload["avg_margin_pct"],
+            actor=_auth.subject if _auth else None,
+            sb=_get_db(),
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @router.patch(

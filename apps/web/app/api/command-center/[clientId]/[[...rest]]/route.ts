@@ -13,7 +13,9 @@ async function forward(req: NextRequest, { params }: Context) {
   const isGet = req.method === 'GET' && rest.length === 0
   const isPatchAction =
     req.method === 'PATCH' && rest.length >= 2 && rest[0] === 'action-queue'
-  if ((!isGet && !isPatchAction) || !clientId) {
+  const isPutEconomics =
+    req.method === 'PUT' && rest.length === 1 && rest[0] === 'economics'
+  if ((!isGet && !isPatchAction && !isPutEconomics) || !clientId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
   if (
@@ -38,10 +40,12 @@ async function forward(req: NextRequest, { params }: Context) {
 
   const path = isGet
     ? `/agency/v1/clients/${encodeURIComponent(clientId)}/command-center`
-    : `/agency/v1/clients/${encodeURIComponent(clientId)}/action-queue/${rest
-        .slice(1)
-        .map(encodeURIComponent)
-        .join('/')}`
+    : isPutEconomics
+      ? `/agency/v1/clients/${encodeURIComponent(clientId)}/economics`
+      : `/agency/v1/clients/${encodeURIComponent(clientId)}/action-queue/${rest
+          .slice(1)
+          .map(encodeURIComponent)
+          .join('/')}`
 
   const upstream = new URL(path, BASE)
   req.nextUrl.searchParams.forEach((v, k) => upstream.searchParams.set(k, v))
@@ -69,3 +73,4 @@ async function forward(req: NextRequest, { params }: Context) {
 
 export const GET = forward
 export const PATCH = forward
+export const PUT = forward
