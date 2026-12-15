@@ -73,6 +73,36 @@ interface EconomicsSummary {
   configured: boolean
 }
 
+interface CohortBucket {
+  orders_count: number
+  customers_count: number | null
+  revenue_v2: number
+  aov: number | null
+  share_of_revenue_pct: number | null
+}
+
+interface CohortWindow {
+  window_days: number
+  start_date: string
+  end_date: string
+  total_orders: number
+  total_revenue_v2: number
+  email_hash_coverage_pct: number | null
+  new: CohortBucket
+  returning: CohortBucket
+  unidentified: CohortBucket
+}
+
+interface NewVsReturningPayload {
+  client_id: string
+  history_earliest_date: string | null
+  has_pos_orders: boolean
+  scopes: {
+    online: Record<string, CohortWindow>
+    all?: Record<string, CohortWindow>
+  }
+}
+
 interface CommandCenterPayload {
   client_id: string
   days: number
@@ -144,6 +174,8 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const [marginInput, setMarginInput] = useState<string>('')
   const [savingMargin, setSavingMargin] = useState(false)
+  const [cohortData, setCohortData] = useState<NewVsReturningPayload | null>(null)
+  const [cohortScope, setCohortScope] = useState<'online' | 'all'>('online')
 
   const loadData = useCallback(async () => {
     setLoading(true)
@@ -175,6 +207,16 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
           ? String(payload.economics.avg_margin_pct)
           : '',
       )
+      try {
+        const cohortRes = await fetch(
+          `/api/command-center/${encodeURIComponent(clientId)}/new-vs-returning`,
+        )
+        if (cohortRes.ok) {
+          setCohortData((await cohortRes.json()) as NewVsReturningPayload)
+        }
+      } catch {
+        // non-blocking auxiliary card
+      }
     } catch {
       setErrorMsg('Falha de conexão ao carregar Command Center.')
     } finally {
@@ -445,6 +487,89 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
               </button>
             </div>
           </section>
+
+          {/* Novos x Recorrentes (30/60/90d) */}
+          {cohortData && (
+            <section className="rounded-xl border border-[#2a2f3e] bg-[#1a1f2e] p-4 space-y-3">
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div>
+                  <h2 className="text-xs font-semibold text-white">
+                    Novos × Recorrentes (Receita v2 · email_hash)
+                  </h2>
+                  <p className="text-[11px] text-slate-400">
+                    Histórico desde {cohortData.history_earliest_date ?? '—'}
+                  </p>
+                </div>
+                {cohortData.has_pos_orders && (
+                  <div className="flex items-center gap-1 text-[11px]">
+                    {(['online', 'all'] as const).map((sc) => (
+                      <button
+                        key={sc}
+                        type="button"
+                        onClick={() => setCohortScope(sc)}
+                        className={`px-2.5 py-1 rounded-md border transition-colors ${
+                          cohortScope === sc
+                            ? 'bg-indigo-600/20 border-indigo-500/40 text-indigo-300'
+                            : 'bg-[#0f1117] border-[#2a2f3e] text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {sc === 'online' ? 'Online' : 'Total (Online + POS)'}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {(['30d', '60d', '90d'] as const).map((wk) => {
+                  const w =
+                    cohortData.scopes[cohortScope]?.[wk] ??
+                    cohortData.scopes.online?.[wk]
+                  if (!w) return null
+                  return (
+                    <div
+                      key={wk}
+                      className="rounded-lg border border-[#2a2f3e] bg-[#0f1117] p-3 space-y-2"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-white">{wk}</span>
+                        <span className="text-[10px] text-slate-500">
+                          {w.total_orders} pedidos · {fmtBRL(w.total_revenue_v2)}
+                        </span>
+                      </div>
+                      <div className="space-y-1 text-[11px]">
+                        <div className="flex justify-between text-emerald-300">
+                          <span>Novos ({w.new.orders_count})</span>
+                          <span>
+                            {fmtBRL(w.new.revenue_v2)} (
+                            {w.new.share_of_revenue_pct != null
+                              ? `${w.new.share_of_revenue_pct}%`
+                              : '—'}
+                            )
+                          </span>
+                        </div>
+                        <div className="flex justify-between text-indigo-300">
+                          <span>Recorrentes ({w.returning.orders_count})</span>
+                          <span>
+                            {fmtBRL(w.returning.revenue_v2)} (
+                            {w.returning.share_of_revenue_pct != null
+                              ? `${w.returning.share_of_revenue_pct}%`
+                              : '—'}
+                            )
+                          </span>
+                        </div>
+                        {w.unidentified.orders_count > 0 && (
+                          <div className="flex justify-between text-slate-400">
+                            <span>Sem hash ({w.unidentified.orders_count})</span>
+                            <span>{fmtBRL(w.unidentified.revenue_v2)}</span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            </section>
+          )}
 
           {/* Action Queue */}
           <section className="rounded-xl border border-[#2a2f3e] bg-[#1a1f2e] p-5 space-y-4">

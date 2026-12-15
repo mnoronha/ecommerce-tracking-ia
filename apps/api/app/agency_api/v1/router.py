@@ -1206,6 +1206,31 @@ def put_client_economics_endpoint(
         raise HTTPException(422, str(exc)) from exc
 
 
+@router.get(
+    "/clients/{client_id}/new-vs-returning",
+    summary="New vs. Returning Customers cohort (email_hash, Receita v2, 30/60/90d) — agency-only",
+)
+def get_client_new_vs_returning_endpoint(
+    client_id: str,
+    _auth: Annotated[AuthContext, Depends(SCOPE_READ_ANY)] = None,
+) -> dict:
+    if _auth and _auth.scope == "client_viewer":
+        raise HTTPException(403, "new_vs_returning_agency_only")
+
+    client_meta = _load_client_meta(client_id)
+    if not client_meta:
+        raise HTTPException(404, f"client not found: {client_id!r}")
+
+    from ...core.cohort_new_vs_returning import load_client_new_vs_returning
+
+    return load_client_new_vs_returning(
+        client_uuid=str(client_meta["id"]),
+        client_id=client_meta.get("client_id") or client_id,
+        client_timezone=str(client_meta.get("timezone") or "America/Sao_Paulo"),
+        sb=_get_db(),
+    )
+
+
 @router.patch(
     "/clients/{client_id}/action-queue/{action_key:path}",
     summary="Update state of an internal_action_queue item (agency-only)",
