@@ -211,7 +211,7 @@ def apply_client_memory_to_queue(
                 "reason": mem.get("reason"),
                 "valid_until": mem.get("valid_until"),
             }
-            if mtype == "restriction":
+            if mtype == "restriction" and mscope != "account":
                 suppressed_by.append(summary)
             else:
                 context_hits.append(summary)
@@ -549,13 +549,17 @@ def build_grouped_tasks(
     gtin_items: list[dict[str, Any]] = []
     op01_02_items: list[dict[str, Any]] = []
     ai_presence_items: list[dict[str, Any]] = []
+    other_items: list[dict[str, Any]] = []
+    grouped_keys: set[str] = set()
 
     for it in normalized_queue:
         if it.get("memory_suppressed"):
             continue
+        akey = str(it.get("action_key") or "")
         rules = set(it.get("rules") or [])
         if "AI_PRESENCE" in rules:
             ai_presence_items.append(it)
+            grouped_keys.add(akey)
             continue
 
         # OP-05 goes to PMax 'Mais vendidos' ONLY if NOT blocked by OP-02 or OP-01 (missing main sizes)
@@ -565,12 +569,19 @@ def build_grouped_tasks(
             pmax_item = dict(it)
             pmax_item["asset_group"] = _brand_asset_group(str(it.get("title") or ""))
             pmax_items.append(pmax_item)
+            grouped_keys.add(akey)
 
         if "FEED-GTIN" in rules:
             gtin_items.append(it)
+            grouped_keys.add(akey)
 
         if has_op01 or has_op02:
             op01_02_items.append(it)
+            grouped_keys.add(akey)
+
+        if akey not in grouped_keys:
+            other_items.append(it)
+            grouped_keys.add(akey)
 
     def _max_band(items: list[dict[str, Any]]) -> str:
         if not items:
@@ -746,6 +757,31 @@ def build_grouped_tasks(
             "ads_write": False,
         }))
 
+    if other_items:
+        band = _max_band(other_items)
+        tasks.append(_with_exec({
+            "group_key": "other_adjustments",
+            "title": "Outros ajustes",
+            "description": "Itens ativos da fila sem regra específica nos grupos principais.",
+            "channel": "Plataforma / Catálogo",
+            "account_label": f"Merchant {mc_id}",
+            "campaign_type": "Revisão operacional",
+            "steps": [
+                "Revisar os itens listados nesta tarefa.",
+                "Aplicar o ajuste recomendado ou registrar exceção na memória do cliente.",
+            ],
+            "why": f"{len(other_items)} itens ativos aguardando triagem.",
+            "how_to_measure": "Resolução dos itens em 14 e 30 dias.",
+            "owner": "NoroLabs",
+            "impact_band": band,
+            "impact_band_label": _BAND_LABEL[band],
+            "_agg_weight": _agg_weight(other_items),
+            "items_count": len(other_items),
+            "asset_groups": [],
+            "items": other_items,
+            "ads_write": False,
+        }))
+
     tasks.sort(key=lambda t: (_BAND_RANK.get(t["impact_band"], 9), -float(t.get("_agg_weight") or 0.0), -t["items_count"], t["group_key"]))
     for idx, t in enumerate(tasks):
         t.pop("_agg_weight", None)
@@ -887,7 +923,65 @@ def load_command_center_view(
     except Exception:
         open_tracking_alerts = 0
 
+    account_meta: dict[str, Any] = {}
+    executions_by_key: dict[str, dict[str, Any]] = {}
+    try:
+        crow = (
+            db.table("clients")
+            .select("google_ads_customer_id, meta_ad_account_id, merchant_center_id, ga4_property_id, google_ads_refresh_token")
+            .eq("id", client_uuid)
+            .limit(1)
+            .execute()
+        ).data or []
+        if crow:
+            account_meta = crow[0]
+        ex_rows = (
+            db.table("grouped_task_executions")
+            .select("group_key, completed_date, completed_by")
+            .eq("client_id", client_uuid)
+            .order("completed_date", desc=True)
+            .execute()
+        ).data or []
+        for ex in ex_rows:
+            gk = str(ex.get("group_key") or "")
+            if gk and gk not in executions_by_key:
+                executions_by_key[gk] = ex
+    except Exception:
+        pass
+
     tracking_status = _build_tracking_status(online_7d, sources, open_tracking_alerts)
+    # Enrich 7d GA4 purchases & Pixel purchases when core_daily_reconciliation has nulls
+    if tracking_status.get("ga4_purchases_7d") is None and account_meta.get("ga4_property_id") and account_meta.get("google_ads_refresh_token"):
+        try:
+            from ..services.crypto import decrypt_secret
+            from ..services.ga4_reporting import fetch_overview
+            ga4_tok = decrypt_secret(str(account_meta["google_ads_refresh_token"]))
+            if ga4_tok:
+                ov = fetch_overview(str(account_meta["ga4_property_id"]), ga4_tok, today - timedelta(days=7), today - timedelta(days=1))
+                ov_summary = (ov.get("summary") or ov) if isinstance(ov, dict) else {}
+                if ov_summary.get("purchases") is not None:
+                    gp = int(ov_summary["purchases"])
+                    tracking_status["ga4_purchases_7d"] = gp
+                    orders_7d_val = tracking_status.get("orders_7d") or 0
+                    if orders_7d_val > 0:
+                        elig = max(1, orders_7d_val - int(tracking_status.get("lgpd_no_consent_7d") or 0))
+                        tracking_status["capture_rate_7d"] = round(gp / elig, 4)
+        except Exception:
+            pass
+    if tracking_status.get("pixel_purchases_7d") is None:
+        try:
+            px_res = (
+                db.table("tracking_events")
+                .select("id", count="exact", head=True)
+                .eq("client_id", client_uuid)
+                .eq("event_type", "purchase")
+                .gte("created_at", f"{start_7d}T00:00:00+00:00")
+                .execute()
+            )
+            if getattr(px_res, "count", None) is not None:
+                tracking_status["pixel_purchases_7d"] = int(px_res.count)
+        except Exception:
+            pass
 
     # 4. Internal Action Queue (`internal_action_queue`) ordered by impact
     queue_rows = paginate_query(
@@ -931,32 +1025,6 @@ def load_command_center_view(
         else:
             item["priority_of_week"] = False
             item["priority_rank"] = None
-
-    account_meta: dict[str, Any] = {}
-    executions_by_key: dict[str, dict[str, Any]] = {}
-    try:
-        crow = (
-            db.table("clients")
-            .select("google_ads_customer_id, meta_ad_account_id, merchant_center_id")
-            .eq("id", client_uuid)
-            .limit(1)
-            .execute()
-        ).data or []
-        if crow:
-            account_meta = crow[0]
-        ex_rows = (
-            db.table("grouped_task_executions")
-            .select("group_key, completed_date, completed_by")
-            .eq("client_id", client_uuid)
-            .order("completed_date", desc=True)
-            .execute()
-        ).data or []
-        for ex in ex_rows:
-            gk = str(ex.get("group_key") or "")
-            if gk and gk not in executions_by_key:
-                executions_by_key[gk] = ex
-    except Exception:
-        pass
 
     grouped_tasks = build_grouped_tasks(
         normalized_queue,

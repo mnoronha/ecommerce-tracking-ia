@@ -189,3 +189,24 @@ def test_impact_bands_and_grouped_tasks_exclude_op01_op02_from_pmax():
     assert by_key["feed_gtin_fix"]["items_count"] == 1
     assert by_key["op01_op02_review"]["items_count"] == 2
     assert by_key["sellable_outside_feed"]["items_count"] == 1
+
+
+def test_account_restriction_never_suppresses_queue_and_all_active_items_are_grouped():
+    from app.core.command_center import apply_client_memory_to_queue, build_grouped_tasks
+
+    queue = [
+        {"action_key": "shopify_product:p1", "subject_type": "shopify_product", "subject_id": "p1", "state": "PENDING_REVIEW", "rules": ["OP-05"], "title": "Salomon XT-6", "impact_band": "HIGH", "impact_band_label": "Alto"},
+        {"action_key": "shopify_product:p2", "subject_type": "shopify_product", "subject_id": "p2", "state": "PENDING_REVIEW", "rules": ["CUSTOM_RULE"], "title": "Item Sem Grupo Principal", "impact_band": "LOW", "impact_band_label": "Baixo"},
+    ]
+    # Account-level restriction (e.g. Simprosys/Anvisa guardrail) MUST NOT suppress queue items
+    memories = [
+        {"id": "m1", "type": "restriction", "scope": "account", "scope_key": None, "text": "Simprosys controla feed", "reason": "Regra da conta"}
+    ]
+    enriched = apply_client_memory_to_queue(queue, memories, client_id="lk-sneakers")
+    assert all(not it["memory_suppressed"] for it in enriched)
+
+    tasks = build_grouped_tasks(enriched)
+    grouped_action_keys = {it["action_key"] for t in tasks for it in t["items"]}
+    active_keys = {it["action_key"] for it in enriched if not it.get("memory_suppressed")}
+    assert active_keys.issubset(grouped_action_keys), "Every active item must belong to a grouped task"
+    assert any(t["group_key"] == "other_adjustments" for t in tasks)
