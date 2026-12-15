@@ -22,11 +22,14 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
+from postgrest.exceptions import APIError
+from pydantic import BaseModel, Field
 
-from ..agency_api.v1.auth import AuthContext, SCOPE_ADMIN_ONLY, SCOPE_INTERNAL_OPERATOR
+from ..agency_api.v1.auth import AuthContext, SCOPE_ADMIN_ONLY, SCOPE_INTERNAL_OPERATOR, SCOPE_PLATFORM_WRITE
 from ..core.security_audit import record_admin_audit
 from ..database import get_supabase
 from ..services.noro_presence.engine import resolve_domain, resolve_vertical, run_presence_audit
+from ..services.noro_presence.business_profile import BusinessProfileError, connect
 from ..services.noro_presence.export import (
     build_presence_export_datasets,
     render_csv_bytes,
@@ -90,6 +93,23 @@ def _resolve_client(client_ref: str) -> dict:
             return rows[0]
 
     raise HTTPException(status_code=404, detail="client not found")
+
+
+class BusinessProfileConsent(BaseModel):
+    code: str = Field(min_length=1, max_length=2048)
+
+
+@router.post("/{client_ref}/business-profile/consent", dependencies=[Depends(SCOPE_PLATFORM_WRITE)])
+def save_business_profile_consent(client_ref: str, body: BusinessProfileConsent):
+    client = _resolve_client(client_ref)
+    domain = resolve_domain(client)
+    try:
+        connect(get_supabase(), str(client["id"]), domain or "", body.code)
+    except BusinessProfileError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except APIError:
+        raise HTTPException(status_code=503, detail="profile_storage_unavailable") from None
+    return {"connected": True}
 
 
 def _build_areas(audit: dict, checks: list[dict], vertical: str) -> list[dict[str, Any]]:
@@ -250,6 +270,7 @@ def _build_ai_visibility(checks_by_id: dict[str, dict], vertical: str) -> dict[s
         "non_brand_mentioned_count": ev.get("non_brand_mentioned_count"),
         "non_brand_appearance_rate": ev.get("non_brand_appearance_rate"),
         "appearance_period": ev.get("appearance_period"),
+        "municipal_appearance_period": ev.get("municipal_appearance_period"),
         "appearance_trend": ev.get("appearance_trend"),
         "non_brand_share_of_voice": ev.get("non_brand_share_of_voice"),
         "non_brand_top_competitors": enriched_top_competitors,

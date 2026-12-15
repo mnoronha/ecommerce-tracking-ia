@@ -979,6 +979,19 @@ export default function ClientSettingsPage() {
           </Field>
         </Section>
 
+        <Section title="Perfil da Empresa no Google">
+          <a
+            href={`/api/business-profile/oauth/start?clientId=${encodeURIComponent(clientId)}`}
+            className="inline-flex rounded-lg border border-slate-600 px-4 py-2 text-sm text-white hover:bg-slate-800"
+          >
+            Conectar Perfil da Empresa
+          </a>
+          {searchParams.get('business_profile') === 'conectado' && <p role="status">Perfil conectado.</p>}
+          {searchParams.get('business_profile') === 'pendente' && (
+            <p role="alert">Conexão pendente. Verifique se a conta Google tem acesso a um perfil com o site deste cliente.</p>
+          )}
+        </Section>
+
         <Section title="Google Ads">
           <Field label="Customer ID" hint="ex: 162-897-1213">
             <input value={form.google_ads_customer_id || ''} onChange={e => set('google_ads_customer_id', e.target.value)}

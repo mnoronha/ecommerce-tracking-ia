@@ -128,6 +128,7 @@ class DataForSEOClient:
         location_code: int = 2076,
         language_code: str = "pt",
         priority: int = 1,
+        keyword_locations: Optional[dict[str, int]] = None,
     ) -> dict:
         """
         Submit a batch of prompts to a Layer 1 Standard endpoint
@@ -147,7 +148,7 @@ class DataForSEOClient:
             return [
                 {
                     "keyword": kw,
-                    "location_code": loc,
+                    "location_code": (keyword_locations or {}).get(kw, loc),
                     "language_code": lang,
                     "priority": priority,
                 }
@@ -158,6 +159,7 @@ class DataForSEOClient:
         tasks = envelope.get("tasks") or []
         if (
             location_code != 2076
+            and not keyword_locations
             and tasks
             and Decimal(str(envelope.get("cost") or "0")) == 0
             and all(t.get("status_code") == 40501 for t in tasks)
