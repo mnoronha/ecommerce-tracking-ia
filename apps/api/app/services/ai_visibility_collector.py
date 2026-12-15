@@ -951,41 +951,53 @@ def collect_for_client(client_id: str, *, force: bool = False) -> dict:
     }
 
 
+WEEKLY_LAYER1_MAX_USD = Decimal("0.50")
+WEEKLY_LAYER1_SURFACES = ("chatgpt", "gemini", "ai_mode", "perplexity")
+
+
 def run_weekly_for_all_clients() -> dict:
-    """APScheduler entry point (Monday 03:00 BRT): overnight Layer 1 batch collection."""
+    """Preflight the entire weekly batch before submitting any billable tasks."""
     try:
         sb = get_supabase()
-        configs = paginate_query(lambda: (
-            sb
-            .table("dataforseo_configs")
-            .select("client_id")
-            .eq("is_enabled", True)
-        ))
+        configs = paginate_query(lambda: sb.table("dataforseo_configs").select("*").eq("is_enabled", True))
+        plan = []
+        for config in configs:
+            client_id = config["client_id"]
+            modes, _ = resolve_enabled_surfaces(
+                list(WEEKLY_LAYER1_SURFACES), config, supported=set(WEEKLY_LAYER1_SURFACES)
+            )
+            count = len(_get_active_prompts(client_id))
+            if modes and count:
+                estimate = Decimal(str(DataForSEOClient.estimate_layer1_cost(count, modes)))
+                plan.append((client_id, modes, estimate))
+        estimated_total = sum((row[2] for row in plan), Decimal("0"))
+        if estimated_total > WEEKLY_LAYER1_MAX_USD:
+            logger.warning("dataforseo weekly: estimated spend exceeds the batch limit")
+            return {"clients": 0, "rows": 0, "errors": ["weekly_batch_budget_exceeded"]}
+        if plan and DataForSEOClient().get_user_balance() < estimated_total:
+            logger.warning("dataforseo weekly: balance insufficient for the entire batch")
+            return {"clients": 0, "rows": 0, "errors": ["weekly_batch_insufficient_balance"]}
 
-        if not configs:
-            logger.info("dataforseo: no enabled clients, skipping weekly run")
-            return {"clients": 0, "rows": 0, "errors": []}
-
-        logger.info("dataforseo: weekly Layer 1 collection starting for %d client(s)", len(configs))
         total_rows = 0
+        remaining = WEEKLY_LAYER1_MAX_USD
         errors: list[str] = []
-        for cfg in configs:
-            try:
-                result = collect_layer1_for_client(cfg["client_id"], weekly=True)
-                if result.get("error"):
-                    errors.append(f"{cfg['client_id']}: {result['error']}")
-                    logger.warning("dataforseo: client %s — %s", cfg["client_id"], result["error"])
-                else:
-                    total_rows += int(result.get("processed") or 0)
-            except Exception as exc:
-                errors.append(f"{cfg['client_id']}: {type(exc).__name__}")
-                logger.error("dataforseo: unhandled error for client %s: %s", cfg["client_id"], exc)
+        for client_id, modes, estimate in plan:
+            if estimate > remaining:
+                errors.append("weekly_batch_budget_exhausted")
+                break
+            result = collect_layer1_for_client(
+                client_id, platforms=modes, weekly=True, budget_cap_usd=float(estimate)
+            )
+            remaining -= Decimal(str(result.get("cost_usd") or 0))
+            if result.get("error"):
+                errors.append(f"{client_id}: {result['error']}")
+            else:
+                total_rows += int(result.get("processed") or 0)
 
-        return {"clients": len(configs), "rows": total_rows, "errors": errors}
-
+        return {"clients": len(plan), "rows": total_rows, "errors": errors}
     except Exception as exc:
-        logger.error("dataforseo: run_weekly_for_all_clients failed: %s", exc)
-        return {"clients": 0, "rows": 0, "error": f"{type(exc).__name__}: {exc}"}
+        logger.error("dataforseo weekly failed: %s", type(exc).__name__)
+        return {"clients": 0, "rows": 0, "errors": [type(exc).__name__]}
 
 
 def reset_monthly_budgets() -> dict:
