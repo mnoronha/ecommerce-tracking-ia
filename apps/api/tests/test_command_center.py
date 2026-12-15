@@ -144,3 +144,48 @@ def test_load_command_center_view_and_state_transition():
 
     with pytest.raises(ValueError):
         update_action_queue_state("lk-uuid", "shopify_product:1", "INVALID", sb=object())
+
+
+def test_impact_bands_and_grouped_tasks_exclude_op01_op02_from_pmax():
+    from app.core.command_center import _assign_impact_band, build_grouped_tasks
+
+    rev_rank = {"p-salomon": 1, "p-onitsuka": 5, "p-samba": 25, "p-low": 150}
+    rev_share = {"p-salomon": 6.2, "p-onitsuka": 3.5, "p-samba": 1.4, "p-low": 0.2}
+
+    q = [
+        _assign_impact_band(
+            {"action_key": "shopify_product:p-salomon", "subject_type": "shopify_product", "subject_id": "p-salomon", "state": "PENDING_REVIEW", "rules": ["OP-05"], "title": "Tênis Salomon XT-6 Gore-Tex"},
+            rev_rank,
+            rev_share,
+        ),
+        _assign_impact_band(
+            {"action_key": "shopify_product:p-onitsuka", "subject_type": "shopify_product", "subject_id": "p-onitsuka", "state": "PENDING_REVIEW", "rules": ["OP-05", "FEED-GTIN"], "title": "Tênis Onitsuka Tiger Mexico 66"},
+            rev_rank,
+            rev_share,
+        ),
+        # Has OP-01 + OP-05 -> MUST be excluded from PMax Mais vendidos, routed to OP-01/OP-02 review
+        _assign_impact_band(
+            {"action_key": "shopify_product:p-samba", "subject_type": "shopify_product", "subject_id": "p-samba", "state": "PENDING_REVIEW", "rules": ["OP-01", "OP-05"], "title": "Tênis adidas Samba"},
+            rev_rank,
+            rev_share,
+        ),
+        _assign_impact_band(
+            {"action_key": "shopify_product:p-low", "subject_type": "shopify_product", "subject_id": "p-low", "state": "PENDING_REVIEW", "rules": ["OP-02"], "title": "Boné Low"},
+            rev_rank,
+            rev_share,
+        ),
+    ]
+    assert q[0]["impact_band_label"] == "Alto"
+    assert q[2]["impact_band_label"] == "Médio"
+    assert q[3]["impact_band_label"] == "Baixo"
+
+    tasks = build_grouped_tasks(q, sellable_outside_feed=[
+        {"action_key": "outside_feed:p-out", "subject_type": "shopify_product", "subject_id": "p-out", "title": "Fora do feed", "impact_band": "LOW", "impact_band_label": "Baixo"}
+    ])
+    by_key = {t["group_key"]: t for t in tasks}
+    assert by_key["pmax_bestsellers"]["items_count"] == 2
+    assert {ag["name"] for ag in by_key["pmax_bestsellers"]["asset_groups"]} == {"Salomon XT-6", "Onitsuka Mexico 66"}
+    assert by_key["pmax_bestsellers"]["impact_band_label"] == "Alto"
+    assert by_key["feed_gtin_fix"]["items_count"] == 1
+    assert by_key["op01_op02_review"]["items_count"] == 2
+    assert by_key["sellable_outside_feed"]["items_count"] == 1
