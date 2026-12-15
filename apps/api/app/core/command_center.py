@@ -305,13 +305,18 @@ def _compute_tracking_health_status(
     ga4_health: Optional[str],
     open_tracking_alerts: int,
 ) -> tuple[str, bool, Optional[str]]:
-    """Compute tracking card health status and >110% over-capture alert."""
-    capture_alert = bool(cap_rate is not None and cap_rate > 1.10 and orders_7d >= 10)
-    capture_alert_reason = (
-        "Captura GA4 acima de 110% dos pedidos pagos (possível duplicidade ou inclusão de pedidos cancelados/pendentes)."
-        if capture_alert
-        else None
-    )
+    """Compute tracking card health status and out-of-range (<70% or >110%) capture alert."""
+    capture_alert = bool(cap_rate is not None and (cap_rate > 1.10 or cap_rate < 0.70) and orders_7d >= 10)
+    if capture_alert and cap_rate is not None and cap_rate > 1.10:
+        capture_alert_reason = (
+            "Captura GA4 acima de 110% dos pedidos criados (possível duplicidade de disparo)."
+        )
+    elif capture_alert:
+        capture_alert_reason = (
+            "Captura GA4 abaixo de 70% dos pedidos criados (possível perda de rastreamento ou consentimento)."
+        )
+    else:
+        capture_alert_reason = None
     status = "HEALTHY"
     if not has_online_rows:
         status = "NO_DATA"
@@ -340,7 +345,11 @@ def _build_tracking_status(
         return {
             "status": "NO_DATA",
             "orders_7d": None,
+            "orders_created_7d": None,
+            "cancelled_or_refunded_7d": 0,
+            "cancellation_rate_7d": None,
             "ga4_purchases_7d": None,
+            "pagbrasil_purchases_7d": 0,
             "pixel_purchases_7d": None,
             "pixel_status": None,
             "pixel_paused_since": None,
@@ -412,7 +421,11 @@ def _build_tracking_status(
     return {
         "status": status,
         "orders_7d": orders_7d if online_rows_7d else None,
+        "orders_created_7d": None,
+        "cancelled_or_refunded_7d": 0,
+        "cancellation_rate_7d": None,
         "ga4_purchases_7d": ga4_purch_7d,
+        "pagbrasil_purchases_7d": 0,
         "pixel_purchases_7d": pix_purch_7d,
         "pixel_status": pix_status,
         "pixel_paused_since": pix_paused_since,
@@ -834,34 +847,62 @@ def build_grouped_tasks(
         }))
 
     ts = tracking_status or {}
-    cap_rate = ts.get("capture_rate_7d")
-    orders_7d = ts.get("orders_7d") or 0
-    ga4_p_7d = ts.get("ga4_purchases_7d")
-    if cap_rate is not None and cap_rate > 1.10 and orders_7d >= 10:
-        cap_pct = round(float(cap_rate) * 100.0, 1)
+    pb_count = int(ts.get("pagbrasil_purchases_7d") or 0)
+    if pb_count > 0:
         tasks.append(_with_exec({
-            "group_key": "ga4_duplicate_purchase",
-            "title": "Corrigir compra duplicada no GA4",
+            "group_key": "ga4_exclude_pagbrasil",
+            "title": "Excluir pagbrasil.com das referências no GA4",
             "description": (
-                "Taxa de captura GA4 acima de 110% em relação aos pedidos pagos da Shopify. "
-                "Auditar origem do evento purchase e ação importada no Google Ads."
+                "Remover o gateway de pagamento (service.pagbrasil.com) da atribuição de origem de compras no GA4."
             ),
-            "channel": "GA4 + Shopify + Google Ads",
-            "account_label": f"GA4 {ga4_id} · Google {g_cid}",
-            "campaign_type": "Mensuração / Conversões (App Google & YouTube + Google Ads)",
+            "channel": "GA4",
+            "account_label": f"GA4 {ga4_id}",
+            "campaign_type": "Atribuição / Lista de referências indesejadas",
             "steps": [
-                "No GA4 (Explorar / DebugView), conferir se há eventos purchase com transaction_id duplicado ou disparando em pedidos pendentes/cancelados (thank-you page vs server-side).",
-                "Garantir na Shopify (app Google & YouTube, Custom Pixels e GTM) que apenas uma origem dispare o evento purchase no checkout.",
-                "Nos painéis/APIs, usar a métrica ecommercePurchases em vez de transactions (que soma eventos refund junto com purchase).",
-                "No Google Ads (Metas → Conversões), confirmar que a ação importada do GA4 ('Compra - GA4') segue como secundária para não duplicar a meta primária do Simprosys (GSF).",
+                "No GA4, acessar Administrador → Fluxos de dados → fluxo Web → Configurar configurações da tag → Mostrar mais → Listar referências indesejadas.",
+                "Adicionar a condição 'O domínio de referência contém': pagbrasil.com (cobre service.pagbrasil.com).",
+                "Salvar e confirmar no DebugView / Relatório de Aquisição que as compras mantêm a origem original (Google, Meta ou Orgânico).",
             ],
             "why": (
-                f"Captura GA4 em {cap_pct}% ({ga4_p_7d} compras no GA4 vs {orders_7d} pedidos pagos em 7 dias) "
-                "— acima do limite de alerta de 110%."
+                f"{pb_count} compras em 7 dias foram atribuídas ao gateway pagbrasil.com em vez da origem real da venda."
+            ),
+            "how_to_measure": "Compras com origem/referência pagbrasil.com → 0 em 7 dias.",
+            "owner": "NoroLabs",
+            "impact_band": "HIGH",
+            "impact_band_label": _BAND_LABEL["HIGH"],
+            "_agg_weight": 55000.0,
+            "items_count": 0,
+            "asset_groups": [],
+            "items": [],
+            "ads_write": False,
+        }))
+
+    canc_7d = int(ts.get("cancelled_or_refunded_7d") or 0)
+    ord_created_7d = int(ts.get("orders_created_7d") or 0)
+    if ord_created_7d >= 20 and canc_7d >= 5 and (canc_7d / ord_created_7d) >= 0.10:
+        canc_pct = round(canc_7d / ord_created_7d * 100.0, 1)
+        tasks.append(_with_exec({
+            "group_key": "ads_cancellations_gsf",
+            "title": "Entender cancelamentos/reembolsos e ajustar conversões do Google Ads",
+            "description": (
+                "Investigar motivos de cancelamento/reembolso com o cliente e evitar que a meta primária do Google Ads "
+                "(Simprosys GSF na página de obrigado) otimize lances em cima de pedidos cancelados."
+            ),
+            "channel": "Shopify + Google Ads (Simprosys GSF)",
+            "account_label": f"Google {g_cid}",
+            "campaign_type": "Conversão primária (Purchase - GSF) / Qualidade de pedidos",
+            "steps": [
+                "Revisar com o cliente os cancelamentos por desistência/troca ('customer') e cartão recusado ('declined'), separando trocas de pedidos perdidos.",
+                "Validar que a conversão primária 'Purchase - Primary Goal - Data-driven - GSF' dispara no thank-you client-side e inclui pedidos cancelados posteriormente.",
+                "Avaliar envio de retração/ajuste de conversões canceladas via Google Ads API ou migração para conversão server-side apenas de pedidos pagos.",
+            ],
+            "why": (
+                f"{canc_7d} de {ord_created_7d} pedidos ({canc_pct}%) em 7 dias foram reembolsados/cancelados; "
+                "a meta primária (Simprosys GSF) contabiliza esses pedidos na otimização."
             ),
             "how_to_measure": (
-                "Após o ajuste, manter a taxa de captura GA4 (ecommercePurchases ÷ pedidos pagos) entre 85% e 105% "
-                "em 7 e 14 dias, sem transaction_id duplicado."
+                "Redução da diferença entre conversões no Google Ads e pedidos pagos líquidos em 14 e 30 dias, "
+                "além de acompanhamento da taxa de cancelamento."
             ),
             "owner": "NoroLabs + Cliente",
             "impact_band": "HIGH",
@@ -1041,39 +1082,75 @@ def load_command_center_view(
         pass
 
     tracking_status = _build_tracking_status(online_7d, sources, open_tracking_alerts)
-    # Enrich 7d GA4 purchases & Pixel purchases when core_daily_reconciliation has nulls
-    if tracking_status.get("ga4_purchases_7d") is None and account_meta.get("ga4_property_id") and account_meta.get("google_ads_refresh_token"):
+    # Count ALL online orders created in trailing 7d (including cancelled/refunded) for GA4 capture rate
+    try:
+        created_rows = paginate_query(
+            lambda: (
+                db.table("orders")
+                .select("id, financial_status, cancelled_at, order_source_name")
+                .eq("client_id", client_uuid)
+                .gte("created_at", f"{start_7d}T00:00:00+00:00")
+                .lt("created_at", f"{today.isoformat()}T00:00:00+00:00")
+                .order("id")
+            ),
+            order_by=None,
+        )
+        online_created = [o for o in created_rows if str(o.get("order_source_name") or "").lower() != "pos"]
+        if online_created:
+            orders_created_7d = len(online_created)
+            canc_7d = sum(
+                1
+                for o in online_created
+                if o.get("cancelled_at")
+                or o.get("financial_status") in ("refunded", "voided", "partially_refunded")
+            )
+            tracking_status["orders_created_7d"] = orders_created_7d
+            tracking_status["cancelled_or_refunded_7d"] = canc_7d
+            tracking_status["cancellation_rate_7d"] = round(canc_7d / orders_created_7d, 4)
+    except Exception:
+        pass
+
+    # Enrich 7d GA4 purchases & PagBrasil referrals when core_daily_reconciliation has nulls
+    if account_meta.get("ga4_property_id") and account_meta.get("google_ads_refresh_token"):
         try:
             from ..services.crypto import decrypt_secret
-            from ..services.ga4_reporting import fetch_overview
+            from ..services.ga4_reporting import fetch_overview, fetch_referral_purchases
             ga4_tok = decrypt_secret(str(account_meta["google_ads_refresh_token"]))
             if ga4_tok:
-                ov = fetch_overview(str(account_meta["ga4_property_id"]), ga4_tok, today - timedelta(days=7), today - timedelta(days=1))
-                ov_summary = (ov.get("summary") or ov) if isinstance(ov, dict) else {}
-                if ov_summary.get("purchases") is not None:
-                    gp = int(ov_summary["purchases"])
-                    tracking_status["ga4_purchases_7d"] = gp
-                    orders_7d_val = tracking_status.get("orders_7d") or 0
-                    if orders_7d_val > 0:
-                        elig = max(1, orders_7d_val - int(tracking_status.get("lgpd_no_consent_7d") or 0))
-                        cap_rate_val = round(gp / elig, 4)
-                        tracking_status["capture_rate_7d"] = cap_rate_val
-                        new_status, cap_alert, cap_reason = _compute_tracking_health_status(
-                            has_online_rows=bool(online_7d),
-                            orders_7d=orders_7d_val,
-                            cap_rate=cap_rate_val,
-                            wh_rej_pct=tracking_status.get("webhooks_rejected_pct"),
-                            wh_recv=int(tracking_status.get("webhooks_received_7d") or 0),
-                            ss_failed=int(tracking_status.get("ga4_dispatch_failed_7d") or 0),
-                            pix_health=tracking_status.get("pixel_health_state"),
-                            ga4_health=tracking_status.get("ga4_health_state"),
-                            open_tracking_alerts=open_tracking_alerts,
-                        )
-                        tracking_status["status"] = new_status
-                        tracking_status["capture_alert"] = cap_alert
-                        tracking_status["capture_alert_reason"] = cap_reason
+                if tracking_status.get("ga4_purchases_7d") is None:
+                    ov = fetch_overview(str(account_meta["ga4_property_id"]), ga4_tok, today - timedelta(days=7), today - timedelta(days=1))
+                    ov_summary = (ov.get("summary") or ov) if isinstance(ov, dict) else {}
+                    if ov_summary.get("purchases") is not None:
+                        tracking_status["ga4_purchases_7d"] = int(ov_summary["purchases"])
+                tracking_status["pagbrasil_purchases_7d"] = fetch_referral_purchases(
+                    str(account_meta["ga4_property_id"]),
+                    ga4_tok,
+                    today - timedelta(days=7),
+                    today - timedelta(days=1),
+                    "pagbrasil",
+                )
         except Exception:
             pass
+
+    orders_base_7d = tracking_status.get("orders_created_7d") or tracking_status.get("orders_7d") or 0
+    if tracking_status.get("ga4_purchases_7d") is not None and orders_base_7d > 0:
+        elig = max(1, orders_base_7d - int(tracking_status.get("lgpd_no_consent_7d") or 0))
+        cap_rate_val = round(int(tracking_status["ga4_purchases_7d"]) / elig, 4)
+        tracking_status["capture_rate_7d"] = cap_rate_val
+        new_status, cap_alert, cap_reason = _compute_tracking_health_status(
+            has_online_rows=bool(online_7d),
+            orders_7d=orders_base_7d,
+            cap_rate=cap_rate_val,
+            wh_rej_pct=tracking_status.get("webhooks_rejected_pct"),
+            wh_recv=int(tracking_status.get("webhooks_received_7d") or 0),
+            ss_failed=int(tracking_status.get("ga4_dispatch_failed_7d") or 0),
+            pix_health=tracking_status.get("pixel_health_state"),
+            ga4_health=tracking_status.get("ga4_health_state"),
+            open_tracking_alerts=open_tracking_alerts,
+        )
+        tracking_status["status"] = new_status
+        tracking_status["capture_alert"] = cap_alert
+        tracking_status["capture_alert_reason"] = cap_reason
     if tracking_status.get("pixel_purchases_7d") is None:
         try:
             px_res = (

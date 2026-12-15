@@ -40,7 +40,11 @@ interface DataHealthSource {
 interface TrackingStatus {
   status: 'HEALTHY' | 'ATTENTION' | 'DEGRADED' | 'NO_DATA'
   orders_7d: number | null
+  orders_created_7d?: number | null
+  cancelled_or_refunded_7d?: number
+  cancellation_rate_7d?: number | null
   ga4_purchases_7d: number | null
+  pagbrasil_purchases_7d?: number
   pixel_purchases_7d: number | null
   pixel_status?: string | null
   pixel_paused_since?: string | null
@@ -504,17 +508,16 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
               </div>
               <p
                 className={`text-sm font-semibold flex items-center gap-1.5 ${
-                  data.tracking_status.capture_alert ||
-                  (data.tracking_status.capture_rate_7d != null &&
-                    data.tracking_status.capture_rate_7d > 1.1)
+                  data.tracking_status.capture_alert
                     ? 'text-amber-300'
                     : 'text-white'
                 }`}
-                title={data.tracking_status.capture_alert_reason || undefined}
+                title={
+                  data.tracking_status.capture_alert_reason ||
+                  'ecommercePurchases no GA4 ÷ pedidos online criados no período (inclui cancelados/reembolsados)'
+                }
               >
-                {(data.tracking_status.capture_alert ||
-                  (data.tracking_status.capture_rate_7d != null &&
-                    data.tracking_status.capture_rate_7d > 1.1)) && (
+                {data.tracking_status.capture_alert && (
                   <AlertTriangle size={13} className="text-amber-400 shrink-0" />
                 )}
                 <span>
@@ -524,11 +527,9 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
                     : '—'}
                 </span>
               </p>
-              {(data.tracking_status.capture_alert ||
-                (data.tracking_status.capture_rate_7d != null &&
-                  data.tracking_status.capture_rate_7d > 1.1)) && (
+              {data.tracking_status.capture_alert && (
                 <p className="text-[10px] text-amber-300/90">
-                  Alerta: captura acima de 110% (possível duplicidade ou pedidos cancelados)
+                  Alerta: captura fora da faixa esperada (70%–110%)
                 </p>
               )}
               <p className="text-[10px] text-slate-400">
@@ -541,7 +542,13 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
                       .reverse()
                       .join('/')}`
                   : (data.tracking_status.pixel_purchases_7d ?? '—')}{' '}
-                · Pedidos: {data.tracking_status.orders_7d ?? '—'}
+                ·{' '}
+                <span
+                  title="Todos os pedidos online criados em 7d (inclui cancelados/reembolsados)"
+                  className="cursor-help"
+                >
+                  Pedidos: {data.tracking_status.orders_created_7d ?? data.tracking_status.orders_7d ?? '—'}
+                </span>
               </p>
               <p className="text-[10px] text-slate-500">
                 Webhooks rejeitados:{' '}

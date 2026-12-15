@@ -129,7 +129,7 @@ def test_load_command_center_view_and_state_transition():
 
     with patch(
         "app.core.command_center.paginate_query",
-        side_effect=[sources, recon, [], queue],
+        side_effect=[sources, recon, [], [], queue],
     ):
         view = load_command_center_view("lk-uuid", "lk-sneakers", days=30, sb=object())
 
@@ -212,7 +212,7 @@ def test_account_restriction_never_suppresses_queue_and_all_active_items_are_gro
     assert any(t["group_key"] == "other_adjustments" for t in tasks)
 
 
-def test_ga4_overcapture_above_110_triggers_attention_and_grouped_task():
+def test_ga4_capture_alerts_pagbrasil_and_cancellations_tasks():
     from datetime import datetime, timezone
     from app.core.command_center import _build_tracking_status, build_grouped_tasks
 
@@ -233,15 +233,32 @@ def test_ga4_overcapture_above_110_triggers_attention_and_grouped_task():
     ts = _build_tracking_status(online_7d, [], 0)
     assert ts["status"] == "ATTENTION"
     assert ts["capture_alert"] is True
-    assert ts["capture_rate_7d"] == round(87 / 76, 4)
 
-    tasks = build_grouped_tasks([], tracking_status=ts, account_meta={"ga4_property_id": "348553567", "google_ads_customer_id": "162-897-1213"})
-    ga4_task = next((t for t in tasks if t["group_key"] == "ga4_duplicate_purchase"), None)
-    assert ga4_task is not None
-    assert ga4_task["title"] == "Corrigir compra duplicada no GA4"
-    assert ga4_task["channel"]
-    assert len(ga4_task["steps"]) >= 3
-    assert ga4_task["how_to_measure"]
+    # On total created orders base (87 created, 87 GA4 purchases -> 100%), no overcapture alert
+    ts_created = dict(ts)
+    ts_created.update({
+        "orders_created_7d": 87,
+        "cancelled_or_refunded_7d": 19,
+        "cancellation_rate_7d": round(19 / 87, 4),
+        "pagbrasil_purchases_7d": 13,
+        "capture_rate_7d": 1.0,
+    })
+
+    tasks = build_grouped_tasks(
+        [],
+        tracking_status=ts_created,
+        account_meta={"ga4_property_id": "348553567", "google_ads_customer_id": "162-897-1213"},
+    )
+    by_key = {t["group_key"]: t for t in tasks}
+    assert "ga4_duplicate_purchase" not in by_key
+    assert "ga4_exclude_pagbrasil" in by_key
+    assert by_key["ga4_exclude_pagbrasil"]["title"] == "Excluir pagbrasil.com das referências no GA4"
+    assert by_key["ga4_exclude_pagbrasil"]["owner"] == "NoroLabs"
+    assert "pagbrasil" in by_key["ga4_exclude_pagbrasil"]["how_to_measure"].lower()
+
+    assert "ads_cancellations_gsf" in by_key
+    assert by_key["ads_cancellations_gsf"]["title"] == "Entender cancelamentos/reembolsos e ajustar conversões do Google Ads"
+    assert by_key["ads_cancellations_gsf"]["channel"] == "Shopify + Google Ads (Simprosys GSF)"
 
 
 def test_pixel_paused_status_from_core_data_sources():

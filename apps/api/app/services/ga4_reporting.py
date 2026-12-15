@@ -170,6 +170,62 @@ def fetch_overview(
     }
 
 
+def fetch_referral_purchases(
+    property_id: str,
+    refresh_token: str,
+    start_date: date,
+    end_date: date,
+    referrer_substr: str = "pagbrasil",
+) -> int:
+    """Count GA4 `ecommercePurchases` whose `pageReferrer` contains `referrer_substr`."""
+    token = _get_token(refresh_token)
+    if not token:
+        return 0
+    url = _GA4_API_URL.format(property_id=property_id)
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    body = {
+        "dateRanges": [{"startDate": start_date.isoformat(), "endDate": end_date.isoformat()}],
+        "dimensions": [{"name": "pageReferrer"}],
+        "metrics": [{"name": "ecommercePurchases"}],
+        "dimensionFilter": {
+            "andGroup": {
+                "expressions": [
+                    {
+                        "filter": {
+                            "fieldName": "eventName",
+                            "stringFilter": {"matchType": "EXACT", "value": "purchase"},
+                        }
+                    },
+                    {
+                        "filter": {
+                            "fieldName": "pageReferrer",
+                            "stringFilter": {
+                                "matchType": "CONTAINS",
+                                "value": referrer_substr,
+                                "caseSensitive": False,
+                            },
+                        }
+                    },
+                ]
+            }
+        },
+        "limit": 100,
+    }
+    try:
+        resp = httpx.post(url, json=body, headers=headers, timeout=15.0)
+        if resp.status_code != 200:
+            return 0
+        total = 0
+        for row in resp.json().get("rows", []):
+            vals = row.get("metricValues", [])
+            if vals:
+                total += int(vals[0].get("value") or 0)
+        return total
+    except Exception as exc:
+        logger.warning("ga4_reporting: fetch_referral_purchases failed: %s", exc)
+        return 0
+
+
 def fetch_purchase_revenue(
     property_id: str,
     refresh_token: str,

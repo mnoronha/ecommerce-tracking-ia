@@ -58,7 +58,7 @@ def test_op02_uses_break_even_roas_when_margin_configured():
     norm = normalize_action_queue_item(queue_row, avg_margin_pct=25.0)
     assert norm["impact_brl"] == 375.0
 
-    with patch("app.core.command_center.paginate_query", side_effect=[[], [], [], [queue_row]]):
+    with patch("app.core.command_center.paginate_query", side_effect=[[], [], [], [], [queue_row]]):
         view = load_command_center_view(
             "lk-uuid",
             "lk-sneakers",
