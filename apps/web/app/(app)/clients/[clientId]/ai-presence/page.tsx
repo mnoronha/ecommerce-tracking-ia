@@ -301,6 +301,8 @@ const PLATFORM_LABELS: Record<string, string> = {
 
 const CHECK_LABELS: Record<string, string> = {
   'geo.appearance': 'Presença nas IAs (consultas sem marca)',
+  'geo.bing_indexing': 'Presença no índice do Bing',
+  'geo.citable_content': 'Conteúdo citável',
   'feed.disapprovals': 'Aprovação e erros do feed (Merchant Center)',
   'feed.attributes': 'Atributos críticos do feed (GTIN / Marca)',
   'feed.custom_labels': 'Rótulos personalizados (custom_label_0..2)',
