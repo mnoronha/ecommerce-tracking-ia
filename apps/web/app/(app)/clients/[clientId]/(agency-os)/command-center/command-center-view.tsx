@@ -42,7 +42,11 @@ interface TrackingStatus {
   orders_7d: number | null
   ga4_purchases_7d: number | null
   pixel_purchases_7d: number | null
+  pixel_status?: string | null
+  pixel_paused_since?: string | null
   capture_rate_7d: number | null
+  capture_alert?: boolean
+  capture_alert_reason?: string | null
   ga4_dispatch_sent_7d: number
   ga4_dispatch_failed_7d: number
   lgpd_no_consent_7d: number
@@ -498,16 +502,46 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
                   {data.tracking_status.status}
                 </span>
               </div>
-              <p className="text-sm font-semibold text-white">
-                Captura GA4:{' '}
-                {data.tracking_status.capture_rate_7d != null
-                  ? `${(data.tracking_status.capture_rate_7d * 100).toFixed(1)}%`
-                  : '—'}
+              <p
+                className={`text-sm font-semibold flex items-center gap-1.5 ${
+                  data.tracking_status.capture_alert ||
+                  (data.tracking_status.capture_rate_7d != null &&
+                    data.tracking_status.capture_rate_7d > 1.1)
+                    ? 'text-amber-300'
+                    : 'text-white'
+                }`}
+                title={data.tracking_status.capture_alert_reason || undefined}
+              >
+                {(data.tracking_status.capture_alert ||
+                  (data.tracking_status.capture_rate_7d != null &&
+                    data.tracking_status.capture_rate_7d > 1.1)) && (
+                  <AlertTriangle size={13} className="text-amber-400 shrink-0" />
+                )}
+                <span>
+                  Captura GA4:{' '}
+                  {data.tracking_status.capture_rate_7d != null
+                    ? `${(data.tracking_status.capture_rate_7d * 100).toFixed(1)}%`
+                    : '—'}
+                </span>
               </p>
+              {(data.tracking_status.capture_alert ||
+                (data.tracking_status.capture_rate_7d != null &&
+                  data.tracking_status.capture_rate_7d > 1.1)) && (
+                <p className="text-[10px] text-amber-300/90">
+                  Alerta: captura acima de 110% (possível duplicidade ou pedidos cancelados)
+                </p>
+              )}
               <p className="text-[10px] text-slate-400">
                 GA4: {data.tracking_status.ga4_purchases_7d ?? '—'} · Pixel:{' '}
-                {data.tracking_status.pixel_purchases_7d ?? '—'} · Pedidos:{' '}
-                {data.tracking_status.orders_7d ?? '—'}
+                {data.tracking_status.pixel_status === 'PAUSED' &&
+                data.tracking_status.pixel_paused_since
+                  ? `pausado desde ${data.tracking_status.pixel_paused_since
+                      .slice(5, 10)
+                      .split('-')
+                      .reverse()
+                      .join('/')}`
+                  : (data.tracking_status.pixel_purchases_7d ?? '—')}{' '}
+                · Pedidos: {data.tracking_status.orders_7d ?? '—'}
               </p>
               <p className="text-[10px] text-slate-500">
                 Webhooks rejeitados:{' '}
@@ -790,9 +824,11 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
                                 >
                                   Impacto {gt.impact_band_label}
                                 </span>
-                                <span className="text-[10px] px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
-                                  {gt.items_count} {gt.items_count === 1 ? 'produto' : 'produtos'}
-                                </span>
+                                {gt.items_count > 0 && (
+                                  <span className="text-[10px] px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
+                                    {gt.items_count} {gt.items_count === 1 ? 'produto' : 'produtos'}
+                                  </span>
+                                )}
                                 {gt.owner && (
                                   <span className="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
                                     Responsável: {gt.owner}
