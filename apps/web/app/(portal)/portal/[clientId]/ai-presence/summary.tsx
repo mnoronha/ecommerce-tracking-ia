@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import type { projectAiPresencePortalSummary } from '@/lib/ai-presence-portal'
 
 type Summary = ReturnType<typeof projectAiPresencePortalSummary>
+const percent = new Intl.NumberFormat('pt-BR', { style: 'percent', maximumFractionDigits: 1 })
 
 export default function PresenceSummary({ clientId }: { clientId: string }) {
   const [summary, setSummary] = useState<Summary | null>(null)
@@ -31,7 +32,11 @@ export default function PresenceSummary({ clientId }: { clientId: string }) {
         : !summary.available ? <p>Aguardando o primeiro diagnóstico.</p>
         : (
           <section className="space-y-3 rounded-xl border p-5">
-            <p>Nota geral <strong>{summary.score ?? 'Indisponível'}</strong>{summary.provisional && ' (provisória)'}</p>
+            <p>Presença nas IAs em perguntas sem a marca <strong>{summary.appearance ? percent.format(summary.appearance.average) : 'Indisponível'}</strong></p>
+            {summary.appearance && (
+              <p>{summary.appearance.rounds} coleta(s) · {percent.format(summary.appearance.minimum)} a {percent.format(summary.appearance.maximum)}</p>
+            )}
+            <p>Nota do diagnóstico técnico <strong>{summary.score ?? 'Indisponível'}</strong>{summary.provisional && ' (provisória)'}</p>
             <p>Cobertura <strong>{summary.coverage === null ? 'Indisponível' : `${Math.round(summary.coverage * 100)}%`}</strong></p>
             {summary.finishedAt && <p>Diagnóstico de {new Date(summary.finishedAt).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' })}</p>}
             {summary.profilePending && <p>Perfil da Empresa no Google: acesso pendente.</p>}
