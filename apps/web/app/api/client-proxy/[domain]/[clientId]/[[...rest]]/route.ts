@@ -12,10 +12,12 @@
  */
 import type { NextRequest } from 'next/server'
 import { NextResponse } from 'next/server'
+import { isAiPresencePortalEnabled, projectAiPresencePortalSummary } from '@/lib/ai-presence-portal'
 import {
   hasUnsafePathSegments,
   requireAgencyBffAuth,
   requireClientReadBffAuth,
+  verifyAgencyClientAccess,
 } from '@/lib/bff-auth'
 import {
   buildClientProxyUpstreamPath,
@@ -50,8 +52,14 @@ async function handleProxy(
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
+  const presencePortal = domain === 'presence' && rest.join('/') === 'portal-summary'
+  if (presencePortal && !isAiPresencePortalEnabled()) {
+    return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  }
+
   // Internal modules and GA4's agency tabs require an agency session.
-  const agencyOnly = ['technical', 'search-console', 'content', 'presence'].includes(domain)
+  const agencyOnly = ['technical', 'search-console', 'content'].includes(domain)
+    || (domain === 'presence' && !presencePortal)
     || (domain === 'ga4' && ['ai-traffic', 'audience'].includes(rest[0]))
   const check =
     method === 'GET' && !agencyOnly
@@ -60,9 +68,9 @@ async function handleProxy(
   if (!check.ok) return check.response
 
   const key = process.env.AGENCY_API_PLATFORM_KEY || ''
-  const upstreamPath = buildClientProxyUpstreamPath(domain, clientId, rest)
+  const upstreamPath = buildClientProxyUpstreamPath(domain, clientId, presencePortal ? ['latest'] : rest)
   const upstream = new URL(upstreamPath, _BASE)
-  req.nextUrl.searchParams.forEach((v, k) => upstream.searchParams.set(k, v))
+  if (!presencePortal) req.nextUrl.searchParams.forEach((v, k) => upstream.searchParams.set(k, v))
 
   const headers: Record<string, string> = {
     Authorization: `Bearer ${key}`,
@@ -84,6 +92,20 @@ async function handleProxy(
 
   try {
     const res = await fetch(upstream.toString(), { ...init, redirect: 'error' })
+    if (presencePortal) {
+      if (!res.ok) return NextResponse.json({ error: 'presence_unavailable' }, { status: res.status })
+      const payload = await res.json()
+      const resolvedId: unknown = payload?.client?.id
+      const allowed = typeof resolvedId === 'string' && (
+        'kind' in check.auth && check.auth.kind === 'portal'
+          ? check.auth.allowedClientIds.has(resolvedId)
+          : await verifyAgencyClientAccess(check.auth.agencyId, resolvedId)
+      )
+      if (!allowed) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+      return NextResponse.json(projectAiPresencePortalSummary(payload), {
+        headers: { 'Cache-Control': 'no-store' },
+      })
+    }
     const contentType = res.headers.get('content-type') || ''
     const contentDisposition = res.headers.get('content-disposition') || ''
     const isFileDownload =
