@@ -290,6 +290,29 @@ def _load_context(sb, client_id: str, period_start: date, period_end: date) -> d
     return ctx
 
 
+def _load_weekly_value(sb, client_id: str, period_start: date, period_end: date) -> dict | None:
+    """Only attach curated evidence when the exact client explicitly opts in."""
+    try:
+        settings_rows = (
+            sb.table("client_weekly_value_settings").select("enabled")
+            .eq("client_id", client_id).limit(1).execute()
+        ).data or []
+        if not settings_rows or settings_rows[0].get("enabled") is not True:
+            return None
+        inputs = (
+            sb.table("weekly_value_inputs").select("block")
+            .eq("client_id", client_id)
+            .eq("period_start", period_start.isoformat())
+            .eq("period_end", period_end.isoformat())
+            .limit(1).execute()
+        ).data or []
+        block = inputs[0].get("block") if inputs else None
+        return block if isinstance(block, dict) and block else None
+    except Exception as exc:
+        logger.warning("canonical_weekly: value block unavailable (%s)", type(exc).__name__)
+        return None
+
+
 def _build_artifact(client_id: str, period_start: date, period_end: date, sb, version: int = 1) -> dict:
     """
     Build an H7 canonical artifact from core_metric_snapshots.
@@ -435,6 +458,10 @@ def _build_artifact(client_id: str, period_start: date, period_end: date, sb, ve
         "manual_changes_count":  len(context.get("manual_changes") or []),
         "attribution_comparison": attribution_comparison,
     }
+
+    weekly_value = _load_weekly_value(sb, client_id, period_start, period_end)
+    if weekly_value is not None:
+        context_manifest["weekly_value"] = weekly_value
 
     # Analysis layer (Claude) — gated by CANONICAL_ANALYSIS_ENABLED (default: true)
     prev_snapshot = _fetch_prev_week_snapshot(sb, client_id, period_start)
