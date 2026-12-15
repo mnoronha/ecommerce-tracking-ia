@@ -972,6 +972,7 @@ def collect_for_client(client_id: str, *, force: bool = False) -> dict:
 
 
 WEEKLY_LAYER1_MAX_USD = Decimal("0.50")
+WEEKLY_LAYER1_BALANCE_WARNING_WEEKS = 4
 WEEKLY_LAYER1_SURFACES = ("chatgpt", "gemini", "ai_mode", "perplexity")
 
 
@@ -994,9 +995,21 @@ def run_weekly_for_all_clients() -> dict:
         if estimated_total > WEEKLY_LAYER1_MAX_USD:
             logger.warning("dataforseo weekly: estimated spend exceeds the batch limit")
             return {"clients": 0, "rows": 0, "errors": ["weekly_batch_budget_exceeded"]}
-        if plan and DataForSEOClient().get_user_balance() < estimated_total:
-            logger.warning("dataforseo weekly: balance insufficient for the entire batch")
-            return {"clients": 0, "rows": 0, "errors": ["weekly_batch_insufficient_balance"]}
+        warnings = []
+        if plan:
+            balance = DataForSEOClient().get_user_balance()
+            warning_threshold = estimated_total * WEEKLY_LAYER1_BALANCE_WARNING_WEEKS
+            if balance < warning_threshold:
+                warning = (
+                    f"DataForSEO: saldo US$ {balance:.6f} abaixo de "
+                    f"US$ {warning_threshold:.3f} para {WEEKLY_LAYER1_BALANCE_WARNING_WEEKS} semanas "
+                    f"(lote estimado em US$ {estimated_total:.3f})."
+                )
+                logger.warning("%s", warning)
+                warnings.append(warning)
+            if balance < estimated_total:
+                logger.warning("dataforseo weekly: balance insufficient for the entire batch")
+                return {"clients": 0, "rows": 0, "errors": ["weekly_batch_insufficient_balance"], "warnings": warnings}
 
         total_rows = 0
         remaining = WEEKLY_LAYER1_MAX_USD
@@ -1014,7 +1027,7 @@ def run_weekly_for_all_clients() -> dict:
             else:
                 total_rows += int(result.get("processed") or 0)
 
-        return {"clients": len(plan), "rows": total_rows, "errors": errors}
+        return {"clients": len(plan), "rows": total_rows, "errors": errors, "warnings": warnings}
     except Exception as exc:
         logger.error("dataforseo weekly failed: %s", type(exc).__name__)
         return {"clients": 0, "rows": 0, "errors": [type(exc).__name__]}
