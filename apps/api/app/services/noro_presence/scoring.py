@@ -20,6 +20,7 @@ def compute_scores(results: list[CheckResult]) -> dict:
     - PASS=1.0, WARN=0.5, FAIL=0.0; UNKNOWN / NOT_APPLICABLE / NOT_TESTED / ERROR
       do NOT enter the score denominator.
     - `audit_coverage` = weight(executed valid checks) / weight(applicable checks).
+      UNKNOWN has no score and stays in the applicable denominator only.
     - `score_is_provisional` = True whenever `audit_coverage < 0.60`.
     - An area with coverage < 50% returns None ("dados insuficientes").
     - `confidence` = minimum confidence among executed weight-3 checks,
