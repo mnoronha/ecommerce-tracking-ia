@@ -514,7 +514,10 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
                 {data.tracking_status.webhooks_rejected_pct != null
                   ? `${data.tracking_status.webhooks_rejected_pct}%`
                   : '—'}{' '}
-                · Alertas TR/RV: {data.tracking_status.open_tracking_alerts}
+                ·{' '}
+                <span title="Alertas técnicos TR-01 e RV-01" className="cursor-help">
+                  Alertas de rastreamento e receita: {data.tracking_status.open_tracking_alerts}
+                </span>
               </p>
             </div>
           </div>
@@ -528,11 +531,16 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
           {/* Economics Mínimo (editável) */}
           <section className="rounded-xl border border-[#2a2f3e] bg-[#1a1f2e] p-4 flex items-center justify-between gap-4 flex-wrap">
             <div>
-              <h2 className="text-xs font-semibold text-white">Economics Mínimo (OP-02)</h2>
+              <h2
+                title="OP-02 / economics: ROAS de equilíbrio = 1 / margem"
+                className="text-xs font-semibold text-white cursor-help"
+              >
+                Margem e ponto de equilíbrio
+              </h2>
               <p className="text-[11px] text-slate-400 mt-0.5">
                 {data.economics?.configured && data.economics.break_even_roas != null
-                  ? `ROAS de equilíbrio: ${data.economics.break_even_roas.toFixed(2)}× (1 / ${data.economics.avg_margin_pct}% margem) — aplicado automaticamente no OP-02.`
-                  : 'Sem margem cadastrada: OP-02 usa o corte padrão de 40% do ROAS da conta.'}
+                  ? `ROAS de equilíbrio: ${data.economics.break_even_roas.toFixed(2)}× (1 / ${data.economics.avg_margin_pct}% margem).`
+                  : 'Sem margem cadastrada: usando o corte padrão de 40% do ROAS da conta.'}
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -564,8 +572,11 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
             <section className="rounded-xl border border-[#2a2f3e] bg-[#1a1f2e] p-4 space-y-3">
               <div className="flex items-center justify-between gap-3 flex-wrap">
                 <div>
-                  <h2 className="text-xs font-semibold text-white">
-                    Novos × Recorrentes (Receita v2 · email_hash)
+                  <h2
+                    title="Calculado com Receita v2 e identificação por email_hash"
+                    className="text-xs font-semibold text-white cursor-help"
+                  >
+                    Clientes novos × recorrentes
                   </h2>
                   <p className="text-[11px] text-slate-400">
                     Histórico desde{' '}
@@ -638,7 +649,9 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
                         </div>
                         {w.unidentified.orders_count > 0 && (
                           <div className="flex justify-between text-slate-400">
-                            <span>Sem hash ({w.unidentified.orders_count})</span>
+                            <span title="Pedidos sem email_hash identificado" className="cursor-help">
+                              Sem e-mail identificado ({w.unidentified.orders_count})
+                            </span>
                             <span>{fmtBRL(w.unidentified.revenue_v2)}</span>
                           </div>
                         )}
