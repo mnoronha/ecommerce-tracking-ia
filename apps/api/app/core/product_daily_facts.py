@@ -219,31 +219,34 @@ def evaluate_shadow_rules_from_facts(
                 continue
 
         avg_ticket = round(agg["revenue_v2"] / units, 2) if units > 0 else 0.0
-        if (
-            avg_margin_pct is not None
-            and avg_margin_pct > 0
-            and median_promoted_clicks is not None
-            and median_promoted_cvr is not None
-        ):
+        if median_promoted_clicks is not None and median_promoted_cvr is not None:
             expected_inc_units = round(max(1.0, median_promoted_clicks * median_promoted_cvr), 2)
-            est_impact: Optional[float] = round(
-                expected_inc_units * avg_ticket * (float(avg_margin_pct) / 100.0), 2
-            )
-            impact_status = "estimado"
-            impact_formula = (
-                f"{expected_inc_units} unid. incrementais ({median_promoted_clicks:.0f} cliques med. "
-                f"× {median_promoted_cvr*100:.2f}% conv. similares com mídia) × R$ {avg_ticket:.2f} ticket "
-                f"× {avg_margin_pct:.1f}% margem"
-            )
+            gross_potential_rev = round(expected_inc_units * avg_ticket, 2)
+            if avg_margin_pct is not None and avg_margin_pct > 0:
+                est_impact: Optional[float] = round(
+                    gross_potential_rev * (float(avg_margin_pct) / 100.0), 2
+                )
+                impact_status = "estimado"
+                impact_scope = "margem_incremental"
+                impact_formula = (
+                    f"{expected_inc_units} unid. incrementais ({median_promoted_clicks:.0f} cliques med. "
+                    f"× {median_promoted_cvr*100:.2f}% conv. similares com mídia) × R$ {avg_ticket:.2f} ticket "
+                    f"× {avg_margin_pct:.1f}% margem"
+                )
+            else:
+                est_impact = gross_potential_rev
+                impact_status = "receita potencial (sem margem)"
+                impact_scope = "receita_potencial_sem_margem"
+                impact_formula = (
+                    f"{expected_inc_units} unid. incrementais ({median_promoted_clicks:.0f} cliques med. "
+                    f"× {median_promoted_cvr*100:.2f}% conv. similares com mídia) × R$ {avg_ticket:.2f} ticket "
+                    f"(receita potencial sem margem cadastrada)"
+                )
         else:
             est_impact = None
-            reasons = []
-            if avg_margin_pct is None or avg_margin_pct <= 0:
-                reasons.append("sem margem em economics")
-            if median_promoted_clicks is None or median_promoted_cvr is None:
-                reasons.append("sem base de produtos similares com mídia")
             impact_status = "impacto não estimado"
-            impact_formula = f"impacto não estimado ({'; '.join(reasons)})"
+            impact_scope = "sem_base"
+            impact_formula = "impacto não estimado (sem base de produtos similares com mídia)"
 
         findings.append(
             {
@@ -265,6 +268,7 @@ def evaluate_shadow_rules_from_facts(
                     "ads_clicks_30d": agg["ads_clicks"],
                     "ads_cost_share_pct": round(cost_share * 100.0, 2),
                     "impact_status": impact_status,
+                    "impact_scope": impact_scope,
                     "impact_formula": impact_formula,
                     "recommendation": "Aplicar custom_label 'oportunidade' via feed suplementar no Merchant.",
                 },
@@ -431,17 +435,27 @@ def materialize_product_daily_facts_and_shadow(
     )
     sku_to_variant: dict[str, dict[str, Any]] = {}
     vid_to_variant: dict[str, dict[str, Any]] = {}
+    title_to_product: dict[str, str] = {}
+    ambiguous_titles: set[str] = set()
     product_titles: dict[str, str] = {}
     for v in variants:
         vid = str(v.get("source_variant_id") or "")
         pid = str(v.get("source_product_id") or "")
         sku = str(v.get("sku") or "").strip().lower()
+        t_low = str(v.get("title") or "").strip().lower()
         if vid:
             vid_to_variant[vid] = v
         if sku:
             sku_to_variant[sku] = v
         if pid and v.get("title") and pid not in product_titles:
             product_titles[pid] = str(v["title"]).split(" - ")[0]
+        if t_low and pid:
+            if t_low in title_to_product and title_to_product[t_low] != pid:
+                ambiguous_titles.add(t_low)
+            else:
+                title_to_product[t_low] = pid
+    for at in ambiguous_titles:
+        title_to_product.pop(at, None)
 
     offers = paginate_query(
         lambda: (
@@ -578,8 +592,50 @@ def materialize_product_daily_facts_and_shadow(
             end_d.isoformat(),
             manager_id=cmeta.get("google_ads_login_customer_id"),
         )
+        # Fallback title lookup from latest merchant_products for non-standard offer_ids (e.g. 2036757578429075603)
+        unmatched_offers = sorted({
+            gr["product_item_id"]
+            for gr in g_rows
+            if not _resolve_ads_item_ids(gr["product_item_id"], offer_to_variant, vid_to_variant)[2]
+        })
+        offer_title_to_pid: dict[str, str] = {}
+        if unmatched_offers and title_to_product:
+            try:
+                latest_mp = (
+                    db.table("merchant_products")
+                    .select("snapshot_date")
+                    .eq("client_id", client_uuid)
+                    .order("snapshot_date", desc=True)
+                    .limit(1)
+                    .execute()
+                ).data or []
+                if latest_mp:
+                    snap_d = latest_mp[0]["snapshot_date"]
+                    for i in range(0, len(unmatched_offers), 200):
+                        chunk = unmatched_offers[i : i + 200]
+                        mp_rows = paginate_query(
+                            lambda c=chunk: (
+                                db.table("merchant_products")
+                                .select("offer_id, title")
+                                .eq("client_id", client_uuid)
+                                .eq("snapshot_date", snap_d)
+                                .in_("offer_id", c)
+                                .order("offer_id")
+                            ),
+                            order_by=None,
+                        )
+                        for mr in mp_rows:
+                            mt = str(mr.get("title") or "").strip().lower()
+                            if mt in title_to_product:
+                                offer_title_to_pid[str(mr["offer_id"]).lower()] = title_to_product[mt]
+            except Exception as exc:
+                logger.debug("product_daily_facts: offer title fallback warning %s: %s", client_id, exc)
+
         for gr in g_rows:
             svid, spid, matched = _resolve_ads_item_ids(gr["product_item_id"], offer_to_variant, vid_to_variant)
+            if not matched and gr["product_item_id"].lower() in offer_title_to_pid:
+                spid = offer_title_to_pid[gr["product_item_id"].lower()]
+                matched = True
             cost = float(gr.get("cost") or 0.0)
             total_shopping_spend += cost
             if matched:

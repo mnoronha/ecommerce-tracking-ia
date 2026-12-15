@@ -111,7 +111,7 @@ def test_shadow_rules_op05_op06_op09_and_feed_gtin_with_explainable_impact():
     assert by_rule["FEED-GTIN"]["estimated_impact_brl"] is None
     assert by_rule["FEED-GTIN"]["evidence"]["impact_status"] == "impacto não estimado"
 
-    # Without economics margin -> OP-05 must show "impacto não estimado"
+    # Without economics margin -> OP-05 computes gross potential revenue (receita potencial sem margem)
     findings_no_margin = evaluate_shadow_rules_from_facts(
         client_uuid="cid-1",
         parent_facts_30d=parent_facts,
@@ -122,8 +122,9 @@ def test_shadow_rules_op05_op06_op09_and_feed_gtin_with_explainable_impact():
         avg_margin_pct=None,
     )
     op05_no_margin = [f for f in findings_no_margin if f["rule_code"] == "OP-05"][0]
-    assert op05_no_margin["estimated_impact_brl"] is None
-    assert op05_no_margin["evidence"]["impact_status"] == "impacto não estimado"
+    assert op05_no_margin["estimated_impact_brl"] == 10000.0
+    assert op05_no_margin["evidence"]["impact_status"] == "receita potencial (sem margem)"
+    assert op05_no_margin["evidence"]["impact_scope"] == "receita_potencial_sem_margem"
 
 
 def test_promote_shadow_deduplicates_by_parent_and_includes_op05_actions():

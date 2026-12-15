@@ -490,6 +490,15 @@ def load_command_center_view(
             client_id=client_id,
         )
     )
+    rank = 0
+    for item in normalized_queue:
+        if not item.get("memory_suppressed") and item.get("state") in ("PENDING_REVIEW", "APPROVED") and rank < 10:
+            rank += 1
+            item["priority_of_week"] = True
+            item["priority_rank"] = rank
+        else:
+            item["priority_of_week"] = False
+            item["priority_rank"] = None
     queue_summary = {
         "total": len(normalized_queue),
         "pending_review": sum(

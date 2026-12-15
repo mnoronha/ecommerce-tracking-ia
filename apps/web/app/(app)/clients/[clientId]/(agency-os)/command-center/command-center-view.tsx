@@ -64,6 +64,8 @@ interface ActionQueueItem {
   severity: string
   impact_brl: number | null
   regulatory_review: boolean
+  priority_of_week?: boolean
+  priority_rank?: number | null
   memory_suppressed?: boolean
   memory_prioritized?: boolean
   suppressed_by?: Array<{ id?: string; text?: string; reason?: string }>
@@ -661,6 +663,11 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
                             {STATE_LABEL[item.state] || item.state}
                           </span>
+                          {item.priority_of_week && (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/40">
+                              Prioridade da semana #{item.priority_rank}
+                            </span>
+                          )}
                           {item.regulatory_review && (
                             <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
                               Revisão regulatória
