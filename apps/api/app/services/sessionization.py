@@ -17,7 +17,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from ..database import get_supabase
+from ..database import get_supabase, paginate_query
 
 logger = logging.getLogger(__name__)
 
@@ -40,22 +40,23 @@ def _aggregate_client_day(sb, client_id: str, start: str, end: str) -> int:
     """Aggregate one client's events for [start, end) and upsert sessions. Returns rows upserted."""
     # Pull only what we need. Cap at 50k rows/client/day — anything past that
     # likely indicates a bot run that would skew session stats anyway.
-    events = (
-        sb.table("tracking_events")
-        .select(
-            "session_id, visitor_id, event_type, value, created_at, "
-            "utm_source, utm_medium, utm_campaign, utm_content, "
-            "fbclid, gclid, referrer, url, device_type, browser, os, country, city"
-        )
-        .eq("client_id", client_id)
-        .gte("created_at", start)
-        .lt("created_at", end)
-        .not_.is_("session_id", "null")
-        .neq("device_type", "bot")
-        .order("created_at")
-        .limit(50000)
-        .execute()
-    ).data or []
+    events = paginate_query(
+        lambda: (
+            sb.table("tracking_events")
+            .select(
+                "id, session_id, visitor_id, event_type, value, created_at, "
+                "utm_source, utm_medium, utm_campaign, utm_content, "
+                "fbclid, gclid, referrer, url, device_type, browser, os, country, city"
+            )
+            .eq("client_id", client_id)
+            .gte("created_at", start)
+            .lt("created_at", end)
+            .not_.is_("session_id", "null")
+            .neq("device_type", "bot")
+            .order("created_at")
+        ),
+        order_by="id",
+    )
 
     if not events:
         return 0

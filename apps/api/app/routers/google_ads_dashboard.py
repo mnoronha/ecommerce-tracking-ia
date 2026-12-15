@@ -90,20 +90,20 @@ def google_overview(
     d_prev_start = d_prev_end - timedelta(days=days - 1)
 
     def _fetch_orders(d_from, d_to):
-        return (
-            sb.table("orders")
-            .select(
-                "id, total_price, created_at, utm_source, utm_medium, utm_campaign, "
-                "google_sent, google_match_type, google_last_error, platform_source"
+        return paginate_query(
+            lambda: (
+                sb.table("orders")
+                .select(
+                    "id, total_price, created_at, utm_source, utm_medium, utm_campaign, "
+                    "google_sent, google_match_type, google_last_error, platform_source"
+                )
+                .eq("client_id", client_id)
+                .eq("financial_status", "paid")
+                .gt("total_price", 0)
+                .gte("created_at", f"{d_from}T00:00:00+00:00")
+                .lte("created_at", f"{d_to}T23:59:59+00:00")
             )
-            .eq("client_id", client_id)
-            .eq("financial_status", "paid")
-            .gt("total_price", 0)
-            .gte("created_at", f"{d_from}T00:00:00+00:00")
-            .lte("created_at", f"{d_to}T23:59:59+00:00")
-            .limit(5000)
-            .execute()
-        ).data or []
+        )
 
     curr_orders = _fetch_orders(d_start, d_end)
     prev_orders = _fetch_orders(d_prev_start, d_prev_end)

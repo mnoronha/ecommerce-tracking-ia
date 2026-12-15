@@ -100,6 +100,7 @@ interface CohortWindow {
 interface NewVsReturningPayload {
   client_id: string
   history_earliest_date: string | null
+  is_history_under_12m?: boolean
   has_pos_orders: boolean
   scopes: {
     online: Record<string, CohortWindow>
@@ -501,7 +502,15 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
                     Novos × Recorrentes (Receita v2 · email_hash)
                   </h2>
                   <p className="text-[11px] text-slate-400">
-                    Histórico desde {cohortData.history_earliest_date ?? '—'}
+                    Histórico desde{' '}
+                    {cohortData.history_earliest_date
+                      ? cohortData.history_earliest_date.split('-').reverse().join('/')
+                      : '—'}
+                    {cohortData.is_history_under_12m && cohortData.history_earliest_date && (
+                      <span className="ml-1.5 text-amber-300">
+                        (&lt; 12 meses — clientes antigos podem aparecer como novos)
+                      </span>
+                    )}
                   </p>
                 </div>
                 {cohortData.has_pos_orders && (

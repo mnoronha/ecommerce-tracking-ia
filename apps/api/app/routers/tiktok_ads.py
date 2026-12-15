@@ -121,19 +121,20 @@ def tiktok_overview(
     prev_end_excl = (prev_end + timedelta(days=1)).isoformat()
 
     def _q(s: date, e_excl: str) -> list[dict]:
-        return (
-            sb.table("orders")
-            .select("id, created_at, total_price, utm_campaign")
-            .eq("client_id", client_uuid)
-            .eq("financial_status", "paid")
-            .gt("total_price", 0)
-            .ilike("utm_source", "tiktok%")
-            .gte("created_at", s.isoformat())
-            .lt("created_at",  e_excl)
-            .order("created_at")
-            .limit(2000)
-            .execute()
-        ).data or []
+        return paginate_query(
+            lambda: (
+                sb.table("orders")
+                .select("id, created_at, total_price, utm_campaign")
+                .eq("client_id", client_uuid)
+                .eq("financial_status", "paid")
+                .gt("total_price", 0)
+                .ilike("utm_source", "tiktok%")
+                .gte("created_at", s.isoformat())
+                .lt("created_at",  e_excl)
+                .order("created_at")
+            ),
+            order_by="id",
+        )
 
     curr  = _q(d_start,    end_excl)
     prev  = _q(prev_start, prev_end_excl)
@@ -190,16 +191,16 @@ def tiktok_overview(
     capi_total = len(capi_rows)
 
     # ── Funnel — all tracking events in period ────────────────────────────────
-    funnel_rows = (
-        sb.table("tracking_events")
-        .select("event_type")
-        .eq("client_id", client_uuid)
-        .gte("created_at", d_start.isoformat())
-        .lt("created_at",  end_excl)
-        .in_("event_type", ["pageview", "view_product", "add_to_cart", "begin_checkout", "purchase"])
-        .limit(50000)
-        .execute()
-    ).data or []
+    funnel_rows = paginate_query(
+        lambda: (
+            sb.table("tracking_events")
+            .select("id, event_type")
+            .eq("client_id", client_uuid)
+            .gte("created_at", d_start.isoformat())
+            .lt("created_at",  end_excl)
+            .in_("event_type", ["pageview", "view_product", "add_to_cart", "begin_checkout", "purchase"])
+        )
+    )
 
     funnel: dict[str, int] = {}
     for r in funnel_rows:

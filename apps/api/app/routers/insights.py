@@ -462,18 +462,17 @@ def get_campaign_products(
         return {"campaigns": rows, "data_source": "order_items", "total_campaigns": len(rows)}
 
     # ── Fallback: tracking_events purchase (pixel + CAPI) ────────────────────
-    events_res = (
-        sb.table("tracking_events")
-        .select("utm_campaign, utm_source, utm_medium, product_name, product_quantity, product_price")
-        .eq("client_id", client_uuid)
-        .eq("event_type", "purchase")
-        .not_("product_name", "is", None)
-        .gte("created_at", p_start)
-        .lte("created_at", p_end)
-        .limit(5000)
-        .execute()
+    events = paginate_query(
+        lambda: (
+            sb.table("tracking_events")
+            .select("id, utm_campaign, utm_source, utm_medium, product_name, product_quantity, product_price")
+            .eq("client_id", client_uuid)
+            .eq("event_type", "purchase")
+            .not_("product_name", "is", None)
+            .gte("created_at", p_start)
+            .lte("created_at", p_end)
+        )
     )
-    events = events_res.data or []
 
     campaign_map2: dict[str, dict] = {}
     for ev in events:

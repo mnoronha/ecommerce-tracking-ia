@@ -121,6 +121,7 @@ def test_new_vs_returning_classifies_first_order_and_repeat_across_windows():
 
     assert res["has_pos_orders"] is True
     assert res["history_earliest_date"] == "2026-08-01"
+    assert res["is_history_under_12m"] is True
 
     w30 = res["scopes"]["online"]["30d"]
     assert w30["total_orders"] == 4

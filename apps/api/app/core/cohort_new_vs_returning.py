@@ -179,10 +179,15 @@ def compute_new_vs_returning_from_rows(
     if not has_pos_orders:
         scopes_out["all"] = scopes_out["online"]
 
+    is_history_under_12m = bool(
+        earliest_date is not None and earliest_date > (effective_end - timedelta(days=365))
+    )
+
     return {
         "end_date": effective_end.isoformat(),
         "timezone": client_timezone,
         "history_earliest_date": earliest_date.isoformat() if earliest_date else None,
+        "is_history_under_12m": is_history_under_12m,
         "has_pos_orders": has_pos_orders,
         "scopes": scopes_out,
         "notes": {
