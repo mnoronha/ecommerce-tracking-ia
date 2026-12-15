@@ -38,6 +38,7 @@ export default function ClientLayout({ children }: { children: React.ReactNode }
     { href: `${base}/meetings`,           label: 'Reuniões',       icon: Calendar,   match: ['meetings'] },
     { href: `${base}/recommendations`,    label: 'Recomendações',  icon: Lightbulb,  match: ['recommendations'] },
     { href: `${base}/learning-candidates`, label: 'Aprendizados',  icon: BookOpen,   match: ['learning-candidates'] },
+    { href: `${base}/memory`,            label: 'Memória do cliente', icon: BookOpen },
     {
       href: `${base}/settings`,
       label: 'Configurações',
