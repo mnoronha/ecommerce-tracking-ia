@@ -66,6 +66,9 @@ import logging
 import uuid as _uuid_mod
 from datetime import date, datetime, timedelta, timezone
 from typing import Annotated, Optional
+from uuid import UUID
+
+from ...services.client_memory import ClientMemoryInput, expire_memory, list_memory, save_memory
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, Response
 from ...core.ingest_timing import ingest_stage
@@ -7605,3 +7608,54 @@ def replay_weekly_deep_review(
         attempt=1,
         replay_of=replay_of,
     )
+
+
+def _memory_client_uuid(client_id: str, auth: AuthContext) -> str:
+    meta = _load_client_meta(client_id)
+    if not meta:
+        raise HTTPException(404, "Client not found")
+    refs = {str(meta.get(key)) for key in ("id", "client_id", "pixel_id") if meta.get(key)}
+    if auth.client_ids is not None and not refs.intersection(auth.client_ids):
+        raise HTTPException(403, "Access denied for this client")
+    return str(meta["id"])
+
+
+@router.get("/clients/{client_id}/memory", tags=["client-memory"])
+def get_client_memory(
+    client_id: str,
+    auth: Annotated[AuthContext, Depends(SCOPE_CONTEXT_READ)],
+    include_expired: bool = False,
+) -> list[dict]:
+    cid = _memory_client_uuid(client_id, auth)
+    return list_memory(_get_db(), cid, include_expired=include_expired)
+
+
+@router.post("/clients/{client_id}/memory", tags=["client-memory"], status_code=201)
+def create_client_memory(
+    client_id: str,
+    body: ClientMemoryInput,
+    auth: Annotated[AuthContext, Depends(SCOPE_PLATFORM_WRITE)],
+) -> dict:
+    cid = _memory_client_uuid(client_id, auth)
+    return save_memory(_get_db(), cid, body, auth.subject)
+
+
+@router.put("/clients/{client_id}/memory/{memory_id}", tags=["client-memory"])
+def edit_client_memory(
+    client_id: str,
+    memory_id: UUID,
+    body: ClientMemoryInput,
+    auth: Annotated[AuthContext, Depends(SCOPE_PLATFORM_WRITE)],
+) -> dict:
+    cid = _memory_client_uuid(client_id, auth)
+    return save_memory(_get_db(), cid, body, auth.subject, memory_id)
+
+
+@router.post("/clients/{client_id}/memory/{memory_id}/expire", tags=["client-memory"])
+def expire_client_memory(
+    client_id: str,
+    memory_id: UUID,
+    auth: Annotated[AuthContext, Depends(SCOPE_PLATFORM_WRITE)],
+) -> dict:
+    cid = _memory_client_uuid(client_id, auth)
+    return expire_memory(_get_db(), cid, memory_id)
