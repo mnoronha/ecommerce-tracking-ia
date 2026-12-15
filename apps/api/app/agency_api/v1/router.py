@@ -1231,6 +1231,46 @@ def get_client_new_vs_returning_endpoint(
     )
 
 
+@router.post(
+    "/clients/{client_id}/grouped-tasks/{group_key}/complete",
+    summary="Mark a grouped Command Center task as completed with date for 14d/30d measurement",
+)
+def post_complete_grouped_task(
+    client_id: str,
+    group_key: str,
+    payload: dict,
+    _auth: Annotated[AuthContext, Depends(SCOPE_PLATFORM_WRITE)] = None,
+) -> dict:
+    if _auth and _auth.scope == "client_viewer":
+        raise HTTPException(403, "command_center_agency_only")
+
+    client_meta = _load_client_meta(client_id)
+    if not client_meta:
+        raise HTTPException(404, f"client not found: {client_id!r}")
+
+    from ...core.command_center import is_command_center_enabled, mark_grouped_task_completed
+
+    slug = client_meta.get("client_id") or client_id
+    if not is_command_center_enabled(_load_latest_client_truth(slug)):
+        raise HTTPException(403, "command_center_disabled")
+
+    completed_date = str(payload.get("completed_date") or "").strip()
+    if not completed_date:
+        raise HTTPException(422, "completed_date is required (YYYY-MM-DD)")
+    try:
+        return mark_grouped_task_completed(
+            client_uuid=str(client_meta["id"]),
+            group_key=group_key,
+            completed_date_iso=completed_date,
+            completed_by=_auth.subject if _auth else None,
+            item_keys=payload.get("item_keys") if isinstance(payload.get("item_keys"), list) else [],
+            notes=payload.get("notes"),
+            sb=_get_db(),
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 @router.patch(
     "/clients/{client_id}/action-queue/{action_key:path}",
     summary="Update state of an internal_action_queue item (agency-only)",

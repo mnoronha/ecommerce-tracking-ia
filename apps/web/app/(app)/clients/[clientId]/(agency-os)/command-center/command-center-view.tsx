@@ -119,6 +119,20 @@ interface GroupedTask {
   group_key: string
   title: string
   description: string
+  channel?: string
+  account_label?: string
+  campaign_type?: string
+  steps?: string[]
+  why?: string
+  how_to_measure?: string
+  owner?: string
+  priority_tier?: 'WEEK' | 'NEXT'
+  execution?: {
+    completed_date: string
+    measure_14d_date: string
+    measure_30d_date: string
+    completed_by?: string | null
+  } | null
   impact_band: 'HIGH' | 'MEDIUM' | 'LOW'
   impact_band_label: 'Alto' | 'Médio' | 'Baixo'
   items_count: number
@@ -205,7 +219,10 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
   const [cohortData, setCohortData] = useState<NewVsReturningPayload | null>(null)
   const [cohortScope, setCohortScope] = useState<'online' | 'all'>('online')
   const [queueViewMode, setQueueViewMode] = useState<'grouped' | 'items'>('grouped')
-  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({ pmax_bestsellers: true })
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({})
+  const [showNextTasks, setShowNextTasks] = useState(false)
+  const [completionDates, setCompletionDates] = useState<Record<string, string>>({})
+  const [completingGroup, setCompletingGroup] = useState<string | null>(null)
 
   const loadData = useCallback(async () => {
     setLoading(true)
@@ -302,6 +319,30 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
       }
     } finally {
       setSavingMargin(false)
+    }
+  }
+
+  async function handleCompleteGroupedTask(gt: GroupedTask) {
+    const todayIso = new Date().toISOString().slice(0, 10)
+    const cdate = completionDates[gt.group_key] || todayIso
+    setCompletingGroup(gt.group_key)
+    try {
+      const res = await fetch(
+        `/api/command-center/${encodeURIComponent(clientId)}/grouped-tasks/${encodeURIComponent(gt.group_key)}/complete`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            completed_date: cdate,
+            item_keys: gt.items.map((it) => it.action_key),
+          }),
+        },
+      )
+      if (res.ok) {
+        await loadData()
+      }
+    } finally {
+      setCompletingGroup(null)
     }
   }
 
@@ -695,104 +736,196 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
             </div>
 
             {queueViewMode === 'grouped' ? (
-              <div className="space-y-3">
+              <div className="space-y-4">
                 {(data.grouped_tasks || []).length === 0 ? (
                   <p className="text-xs text-slate-500 py-6 text-center">
                     Nenhuma tarefa agrupada disponível.
                   </p>
                 ) : (
-                  (data.grouped_tasks || []).map((gt) => {
-                    const isOpen = !!expandedGroups[gt.group_key]
-                    const bandClass =
-                      gt.impact_band === 'HIGH'
-                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
-                        : gt.impact_band === 'MEDIUM'
-                          ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
-                          : 'bg-slate-700/40 text-slate-300 border-slate-600/40'
-                    return (
-                      <div
-                        key={gt.group_key}
-                        className="rounded-lg border border-[#2a2f3e] bg-[#0f1117] p-4 space-y-3"
-                      >
-                        <div className="flex items-start justify-between gap-4 flex-wrap">
-                          <div className="space-y-1 flex-1 min-w-[260px]">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span
-                                title={
-                                  data.action_queue_summary.impact_band_criterion ||
-                                  'Alto: top 20 receita v2 30d ou ≥5%; Médio: top 21–100 ou 1–5%; Baixo: demais.'
-                                }
-                                className={`text-[10px] font-semibold px-2 py-0.5 rounded border cursor-help ${bandClass}`}
-                              >
-                                Impacto {gt.impact_band_label}
-                              </span>
-                              <span className="text-[10px] px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
-                                {gt.items_count} {gt.items_count === 1 ? 'item' : 'itens'}
-                              </span>
-                              <span className="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-400">
-                                Somente sugestão (sem escrita em Ads)
-                              </span>
-                            </div>
-                            <p className="text-xs font-semibold text-white">{gt.title}</p>
-                            <p className="text-[11px] text-slate-400">{gt.description}</p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setExpandedGroups((prev) => ({
-                                ...prev,
-                                [gt.group_key]: !prev[gt.group_key],
-                              }))
-                            }
-                            className="px-3 py-1.5 rounded-lg border border-[#2a2f3e] bg-[#1a1f2e] text-[11px] text-slate-300 hover:text-white"
-                          >
-                            {isOpen ? 'Ocultar produtos' : `Ver produtos (${gt.items_count})`}
-                          </button>
-                        </div>
-
-                        {isOpen && (
-                          <div className="border-t border-[#2a2f3e] pt-3 space-y-2">
-                            {gt.asset_groups && gt.asset_groups.length > 0 ? (
-                              gt.asset_groups.map((ag) => (
-                                <div key={ag.name} className="space-y-1.5">
-                                  <p className="text-[11px] font-semibold text-indigo-300">
-                                    Grupo de recursos: {ag.name} ({ag.count})
-                                  </p>
-                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                                    {ag.items.map((it) => (
-                                      <div
-                                        key={it.action_key}
-                                        className="rounded border border-[#2a2f3e] bg-[#1a1f2e] px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
-                                      >
-                                        <span className="text-slate-200 truncate">{it.title}</span>
-                                        <span className="text-[10px] text-slate-400 shrink-0">
-                                          {it.impact_band_label || '—'} · #{it.subject_id}
-                                        </span>
-                                      </div>
-                                    ))}
-                                  </div>
-                                </div>
-                              ))
-                            ) : (
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                                {gt.items.map((it) => (
-                                  <div
-                                    key={it.action_key}
-                                    className="rounded border border-[#2a2f3e] bg-[#1a1f2e] px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
-                                  >
-                                    <span className="text-slate-200 truncate">{it.title}</span>
-                                    <span className="text-[10px] text-slate-400 shrink-0">
-                                      {it.impact_band_label || '—'} · #{it.subject_id}
-                                    </span>
-                                  </div>
-                                ))}
+                  (() => {
+                    const allTasks = data.grouped_tasks || []
+                    const weekTasks = allTasks.filter((t, idx) =>
+                      t.priority_tier ? t.priority_tier === 'WEEK' : idx < 3,
+                    )
+                    const nextTasks = allTasks.filter((t, idx) =>
+                      t.priority_tier ? t.priority_tier !== 'WEEK' : idx >= 3,
+                    )
+                    const renderCard = (gt: GroupedTask) => {
+                      const isOpen = !!expandedGroups[gt.group_key]
+                      const todayIso = new Date().toISOString().slice(0, 10)
+                      const dateVal = completionDates[gt.group_key] || gt.execution?.completed_date || todayIso
+                      const bandClass =
+                        gt.impact_band === 'HIGH'
+                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                          : gt.impact_band === 'MEDIUM'
+                            ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                            : 'bg-slate-700/40 text-slate-300 border-slate-600/40'
+                      return (
+                        <div
+                          key={gt.group_key}
+                          className="rounded-lg border border-[#2a2f3e] bg-[#0f1117] p-4 space-y-3"
+                        >
+                          <div className="flex items-start justify-between gap-4 flex-wrap">
+                            <div className="space-y-1.5 flex-1 min-w-[260px]">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span
+                                  title={
+                                    data.action_queue_summary.impact_band_criterion ||
+                                    'Alto: top 20 receita v2 30d ou ≥5%; Médio: top 21–100 ou 1–5%; Baixo: demais.'
+                                  }
+                                  className={`text-[10px] font-semibold px-2 py-0.5 rounded border cursor-help ${bandClass}`}
+                                >
+                                  Impacto {gt.impact_band_label}
+                                </span>
+                                <span className="text-[10px] px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
+                                  {gt.items_count} {gt.items_count === 1 ? 'produto' : 'produtos'}
+                                </span>
+                                {gt.owner && (
+                                  <span className="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
+                                    Responsável: {gt.owner}
+                                  </span>
+                                )}
+                                {gt.execution && (
+                                  <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                                    Feita em {gt.execution.completed_date.split('-').reverse().join('/')} · Medir em{' '}
+                                    {gt.execution.measure_14d_date.split('-').reverse().join('/')} (14d) e{' '}
+                                    {gt.execution.measure_30d_date.split('-').reverse().join('/')} (30d)
+                                  </span>
+                                )}
                               </div>
-                            )}
+                              <p className="text-sm font-semibold text-white">{gt.title}</p>
+                              {(gt.channel || gt.account_label || gt.campaign_type) && (
+                                <p className="text-[11px] text-indigo-200/90">
+                                  <strong>Canal:</strong> {gt.channel || '—'} ·{' '}
+                                  <strong>Conta:</strong> {gt.account_label || '—'} ·{' '}
+                                  <strong>Tipo:</strong> {gt.campaign_type || '—'}
+                                </p>
+                              )}
+                              {gt.why && (
+                                <p className="text-[11px] text-slate-300">
+                                  <strong>Por que:</strong> {gt.why}
+                                </p>
+                              )}
+                              {gt.steps && gt.steps.length > 0 && (
+                                <ul className="text-[11px] text-slate-400 list-disc pl-4 space-y-0.5">
+                                  {gt.steps.map((st, idx) => (
+                                    <li key={idx}>{st}</li>
+                                  ))}
+                                </ul>
+                              )}
+                              {gt.how_to_measure && (
+                                <p className="text-[11px] text-slate-400">
+                                  <strong>Como medir:</strong> {gt.how_to_measure}
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="flex flex-col items-end gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedGroups((prev) => ({
+                                    ...prev,
+                                    [gt.group_key]: !prev[gt.group_key],
+                                  }))
+                                }
+                                className="px-3 py-1.5 rounded-lg border border-[#2a2f3e] bg-[#1a1f2e] text-[11px] text-slate-300 hover:text-white"
+                              >
+                                {isOpen ? 'Ocultar produtos' : `Ver produtos (${gt.items_count})`}
+                              </button>
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="date"
+                                  value={dateVal}
+                                  onChange={(e) =>
+                                    setCompletionDates((prev) => ({
+                                      ...prev,
+                                      [gt.group_key]: e.target.value,
+                                    }))
+                                  }
+                                  className="rounded border border-[#2a2f3e] bg-[#1a1f2e] px-2 py-1 text-[11px] text-slate-200"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={completingGroup === gt.group_key}
+                                  onClick={() => handleCompleteGroupedTask(gt)}
+                                  className="px-2.5 py-1 rounded bg-emerald-600/80 hover:bg-emerald-600 text-[11px] font-medium text-white disabled:opacity-50"
+                                >
+                                  {completingGroup === gt.group_key ? 'Salvando...' : 'Marcar como feita'}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+
+                          {isOpen && (
+                            <div className="border-t border-[#2a2f3e] pt-3 space-y-2">
+                              {gt.asset_groups && gt.asset_groups.length > 0 ? (
+                                gt.asset_groups.map((ag) => (
+                                  <div key={ag.name} className="space-y-1.5">
+                                    <p className="text-[11px] font-semibold text-indigo-300">
+                                      Grupo de recursos: {ag.name} ({ag.count})
+                                    </p>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                      {ag.items.map((it) => (
+                                        <div
+                                          key={it.action_key}
+                                          className="rounded border border-[#2a2f3e] bg-[#1a1f2e] px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                                        >
+                                          <span className="text-slate-200 truncate">{it.title}</span>
+                                          <span className="text-[10px] text-slate-400 shrink-0">
+                                            {it.impact_band_label || '—'} · #{it.subject_id}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                ))
+                              ) : (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                  {gt.items.map((it) => (
+                                    <div
+                                      key={it.action_key}
+                                      className="rounded border border-[#2a2f3e] bg-[#1a1f2e] px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                                    >
+                                      <span className="text-slate-200 truncate">{it.title}</span>
+                                      <span className="text-[10px] text-slate-400 shrink-0">
+                                        {it.impact_band_label || '—'} · #{it.subject_id}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )
+                    }
+                    return (
+                      <>
+                        <div className="space-y-3">
+                          <p className="text-[11px] font-semibold uppercase tracking-wider text-amber-300">
+                            Tarefas da semana ({weekTasks.length})
+                          </p>
+                          {weekTasks.map(renderCard)}
+                        </div>
+                        {nextTasks.length > 0 && (
+                          <div className="pt-2 space-y-3">
+                            <button
+                              type="button"
+                              onClick={() => setShowNextTasks((v) => !v)}
+                              className="w-full flex items-center justify-between rounded-lg border border-[#2a2f3e] bg-[#0f1117] px-4 py-2.5 text-xs font-medium text-slate-300 hover:text-white"
+                            >
+                              <span>Próximas ({nextTasks.length})</span>
+                              <span className="text-[11px] text-slate-500">
+                                {showNextTasks ? 'Recolher' : 'Expandir'}
+                              </span>
+                            </button>
+                            {showNextTasks && <div className="space-y-3">{nextTasks.map(renderCard)}</div>}
                           </div>
                         )}
-                      </div>
+                      </>
                     )
-                  })
+                  })()
                 )}
               </div>
             ) : filteredQueue.length === 0 ? (

@@ -12,11 +12,11 @@ Aggregates per-client operational state from canonical Core tables:
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
 from ..database import get_supabase, paginate_query
-from ..services.client_memory import list_memory
+from ..services.client_memory import check_text_against_blocked_claims, list_memory
 from .collectors.business import MER_ONLINE_INCLUDES_PHYSICAL_NOTE, REVENUE_DEFINITION_NOTE_V2
 from .economics import apply_margin_to_op02, get_client_economics
 
@@ -222,6 +222,12 @@ def apply_client_memory_to_queue(
         copy["suppressed_by"] = suppressed_by
         copy["memory_prioritized"] = bool(priority_boost and not suppressed_by)
         copy["memory_context"] = context_hits
+        blocked_hits = check_text_against_blocked_claims(
+            f"{copy.get('title') or ''} {copy.get('recommendation') or ''}",
+            memory_rows,
+        )
+        copy["claim_blocked"] = bool(blocked_hits)
+        copy["blocked_claims_matched"] = blocked_hits
         out.append(copy)
     return out
 
@@ -529,8 +535,16 @@ def build_grouped_tasks(
     normalized_queue: list[dict[str, Any]],
     *,
     sellable_outside_feed: Optional[list[dict[str, Any]]] = None,
+    account_meta: Optional[dict[str, Any]] = None,
+    executions_by_key: Optional[dict[str, dict[str, Any]]] = None,
 ) -> list[dict[str, Any]]:
-    """Group homogeneous action queue items into actionable grouped tasks (zero Ads writes)."""
+    """Group homogeneous action queue items into detailed, traceable task cards (zero Ads writes)."""
+    meta = account_meta or {}
+    execs = executions_by_key or {}
+    g_cid = meta.get("google_ads_customer_id") or "não vinculado"
+    m_act = meta.get("meta_ad_account_id") or "não vinculado"
+    mc_id = meta.get("merchant_center_id") or "não vinculado"
+
     pmax_items: list[dict[str, Any]] = []
     gtin_items: list[dict[str, Any]] = []
     op01_02_items: list[dict[str, Any]] = []
@@ -566,6 +580,26 @@ def build_grouped_tasks(
             key=lambda b: _BAND_RANK.get(b, 9),
         )
 
+    def _agg_weight(items: list[dict[str, Any]]) -> float:
+        high_bonus = sum(100000.0 for i in items if i.get("impact_band") == "HIGH")
+        med_bonus = sum(10000.0 for i in items if i.get("impact_band") == "MEDIUM")
+        rev_sum = sum(float(i.get("impact_brl") or 0.0) for i in items)
+        return round(high_bonus + med_bonus + rev_sum, 2)
+
+    def _with_exec(task: dict[str, Any]) -> dict[str, Any]:
+        ex = execs.get(task["group_key"])
+        if ex and ex.get("completed_date"):
+            cdate = date.fromisoformat(str(ex["completed_date"])[:10])
+            task["execution"] = {
+                "completed_date": cdate.isoformat(),
+                "measure_14d_date": (cdate + timedelta(days=14)).isoformat(),
+                "measure_30d_date": (cdate + timedelta(days=30)).isoformat(),
+                "completed_by": ex.get("completed_by"),
+            }
+        else:
+            task["execution"] = None
+        return task
+
     tasks: list[dict[str, Any]] = []
 
     if pmax_items:
@@ -573,15 +607,31 @@ def build_grouped_tasks(
         for pit in pmax_items:
             groups.setdefault(pit["asset_group"], []).append(pit)
         band = _max_band(pmax_items)
-        tasks.append({
+        tasks.append(_with_exec({
             "group_key": "pmax_bestsellers",
-            "title": "Criar campanha PMax 'Mais vendidos' com orçamento próprio",
+            "title": "Criar campanha PMax 'Mais vendidos' + Catálogo Meta Advantage+",
             "description": (
-                "Um grupo de recursos por marca (Salomon XT-6; Onitsuka Mexico 66; outras), "
-                "excluindo produtos com OP-02 ativo ou OP-01 por falta de tamanhos principais."
+                "Escalar produtos campeões de venda sem mídia dedicada, excluindo itens com OP-02 ativo "
+                "ou OP-01 por falta de numerações principais."
             ),
+            "channel": "Google Ads + Meta Ads",
+            "account_label": f"Google {g_cid} · Meta {m_act}",
+            "campaign_type": (
+                "Google: PMax própria com grupos de recursos por marca (Salomon XT-6; Onitsuka Mexico 66; Outras) "
+                "via filtro de Item ID ou custom_label | Meta: Catálogo Advantage+ com conjunto 'Mais vendidos'"
+            ),
+            "steps": [
+                "Google Ads: criar campanha PMax 'Mais vendidos' com orçamento próprio e grupos por marca (Item ID / custom_label).",
+                "Excluir da listagem produtos com OP-02 ativo ou OP-01 por falta de tamanhos principais.",
+                "Merchant Center: aplicar custom_label via feed suplementar (não sobrescrever regra da Simprosys).",
+                "Meta Ads: criar/separar conjunto 'Mais vendidos' dentro de campanha de Catálogo Advantage+.",
+            ],
+            "why": f"{len(pmax_items)} produtos com alta venda orgânica em 30d e menos de 2% do gasto atual em Ads.",
+            "how_to_measure": "ROAS incremental, cliques e vendas dos SKUs selecionados em 14 e 30 dias (antes × depois).",
+            "owner": "NoroLabs",
             "impact_band": band,
             "impact_band_label": _BAND_LABEL[band],
+            "_agg_weight": _agg_weight(pmax_items),
             "items_count": len(pmax_items),
             "asset_groups": [
                 {"name": name, "count": len(members), "items": members}
@@ -589,67 +639,157 @@ def build_grouped_tasks(
             ],
             "items": pmax_items,
             "ads_write": False,
-        })
+        }))
 
     if gtin_items:
         band = _max_band(gtin_items)
-        tasks.append({
+        tasks.append(_with_exec({
             "group_key": "feed_gtin_fix",
             "title": "Corrigir GTIN trocado entre tamanhos",
             "description": "Variantes com venda ativa e conflito de GTIN no catálogo Shopify ↔ Merchant.",
+            "channel": "Google Merchant Center + Shopify",
+            "account_label": f"Merchant {mc_id}",
+            "campaign_type": "Qualidade de feed (Shopping / PMax)",
+            "steps": [
+                "Exportar a lista de variantes com conflito de GTIN nesta tarefa.",
+                "Conferir na Shopify se duas numerações do mesmo modelo compartilham o mesmo código de barras.",
+                "Corrigir o GTIN único por variante na Shopify e aguardar reprocessamento do feed.",
+            ],
+            "why": f"{len(gtin_items)} produtos com vendas nos últimos 30d apresentam GTIN duplicado entre variantes.",
+            "how_to_measure": "Zeragem de flags gtin_conflict e aumento de impressões elegíveis em 14 e 30 dias.",
+            "owner": "Cliente",
             "impact_band": band,
             "impact_band_label": _BAND_LABEL[band],
+            "_agg_weight": _agg_weight(gtin_items),
             "items_count": len(gtin_items),
             "asset_groups": [],
             "items": gtin_items,
             "ads_write": False,
-        })
+        }))
 
     if op01_02_items:
         band = _max_band(op01_02_items)
-        tasks.append({
+        tasks.append(_with_exec({
             "group_key": "op01_op02_review",
             "title": "Rever verba de produtos com ROAS baixo/grade quebrada",
             "description": "Produtos com OP-01 (grade quebrada/sem estoque) ou OP-02 (ROAS abaixo da meta).",
+            "channel": "Google Ads",
+            "account_label": f"Google {g_cid}",
+            "campaign_type": "Shopping / PMax (exclusão ou grupo de lance reduzido)",
+            "steps": [
+                "Separar produtos com OP-01 (tamanhos principais esgotados) e verificar reposição com o cliente.",
+                "Para itens sem reposição prevista ou com OP-02 recorrente, excluir do grupo principal ou mover para grupo de lance baixo.",
+                "Registrar a alteração para comparar o desperdício evitado nas próximas janelas.",
+            ],
+            "why": f"{len(op01_02_items)} produtos concentram gasto em grade quebrada ou retorno abaixo da meta nos últimos 30d.",
+            "how_to_measure": "Redução de custo desperdiçado e melhora do ROAS do Shopping/PMax em 14 e 30 dias.",
+            "owner": "NoroLabs",
             "impact_band": band,
             "impact_band_label": _BAND_LABEL[band],
+            "_agg_weight": _agg_weight(op01_02_items),
             "items_count": len(op01_02_items),
             "asset_groups": [],
             "items": op01_02_items,
             "ads_write": False,
-        })
+        }))
 
     outside_items = sellable_outside_feed or []
     if outside_items:
         band = _max_band(outside_items)
-        tasks.append({
+        tasks.append(_with_exec({
             "group_key": "sellable_outside_feed",
             "title": "Incluir no Google os produtos vendáveis fora do feed",
             "description": "Produtos ativos na Shopify sem oferta vinculada no Google Merchant Center.",
+            "channel": "Google Merchant Center + Simprosys",
+            "account_label": f"Merchant {mc_id}",
+            "campaign_type": "Feed principal / Shopping / PMax",
+            "steps": [
+                "Validar se os produtos ativos fora do feed têm estoque e preço corretos na Shopify.",
+                "Verificar na Simprosys se há filtro ou regra excluindo esses produtos do envio ao Merchant.",
+                "Liberar a sincronização no feed e confirmar aprovação em Produtos no Merchant Center.",
+            ],
+            "why": f"{len(outside_items)} produtos ativos na loja estão sem oferta publicada no Google Merchant Center.",
+            "how_to_measure": "Aumento de ofertas ativas aprovadas e primeiras impressões/cliques em 14 e 30 dias.",
+            "owner": "NoroLabs",
             "impact_band": band,
             "impact_band_label": _BAND_LABEL[band],
+            "_agg_weight": _agg_weight(outside_items),
             "items_count": len(outside_items),
             "asset_groups": [],
             "items": outside_items,
             "ads_write": False,
-        })
+        }))
 
     if ai_presence_items:
         band = _max_band(ai_presence_items)
-        tasks.append({
+        tasks.append(_with_exec({
             "group_key": "ai_presence_findings",
             "title": "Executar melhorias de AI Presence",
             "description": "Achados técnicos e de conteúdo do diagnóstico de presença em IAs.",
+            "channel": "Site / Conteúdo + Merchant",
+            "account_label": f"Merchant {mc_id}",
+            "campaign_type": "SEO / Schema / Feed para buscas em IA",
+            "steps": [
+                "Priorizar os achados técnicos críticos (schema Product/Offer, LCP mobile, feed online).",
+                "Aplicar correções estruturais no tema Shopify ou no feed conforme o responsável.",
+                "Reexecutar o diagnóstico de AI Presence após a publicação.",
+            ],
+            "why": f"{len(ai_presence_items)} achados abertos limitam visibilidade em buscas não-marca nas IAs.",
+            "how_to_measure": "Evolução do score de AI Presence e menções sem marca em 14 e 30 dias.",
+            "owner": "Cliente",
             "impact_band": band,
             "impact_band_label": _BAND_LABEL[band],
+            "_agg_weight": _agg_weight(ai_presence_items),
             "items_count": len(ai_presence_items),
             "asset_groups": [],
             "items": ai_presence_items,
             "ads_write": False,
-        })
+        }))
 
-    tasks.sort(key=lambda t: (_BAND_RANK.get(t["impact_band"], 9), -t["items_count"], t["group_key"]))
+    tasks.sort(key=lambda t: (_BAND_RANK.get(t["impact_band"], 9), -float(t.get("_agg_weight") or 0.0), -t["items_count"], t["group_key"]))
+    for idx, t in enumerate(tasks):
+        t.pop("_agg_weight", None)
+        t["priority_tier"] = "WEEK" if idx < 3 else "NEXT"
     return tasks
+
+
+def mark_grouped_task_completed(
+    client_uuid: str,
+    group_key: str,
+    completed_date_iso: str,
+    *,
+    completed_by: Optional[str] = None,
+    item_keys: Optional[list[str]] = None,
+    notes: Optional[str] = None,
+    sb=None,
+) -> dict[str, Any]:
+    """Record completion date of a grouped task for 14d/30d before × after measurement."""
+    cdate = date.fromisoformat(completed_date_iso[:10])
+    db = sb or get_supabase()
+    keys = list(item_keys or [])
+    payload = {
+        "client_id": client_uuid,
+        "group_key": group_key,
+        "completed_date": cdate.isoformat(),
+        "completed_by": completed_by,
+        "items_count": len(keys),
+        "item_keys": keys,
+        "notes": notes,
+    }
+    res = (
+        db.table("grouped_task_executions")
+        .upsert(payload, on_conflict="client_id,group_key,completed_date")
+        .execute()
+    )
+    row = (res.data or [payload])[0]
+    return {
+        "group_key": group_key,
+        "completed_date": cdate.isoformat(),
+        "measure_14d_date": (cdate + timedelta(days=14)).isoformat(),
+        "measure_30d_date": (cdate + timedelta(days=30)).isoformat(),
+        "completed_by": row.get("completed_by"),
+        "items_count": row.get("items_count", len(keys)),
+    }
 
 
 def load_command_center_view(
@@ -792,7 +932,38 @@ def load_command_center_view(
             item["priority_of_week"] = False
             item["priority_rank"] = None
 
-    grouped_tasks = build_grouped_tasks(normalized_queue, sellable_outside_feed=sellable_outside_feed)
+    account_meta: dict[str, Any] = {}
+    executions_by_key: dict[str, dict[str, Any]] = {}
+    try:
+        crow = (
+            db.table("clients")
+            .select("google_ads_customer_id, meta_ad_account_id, merchant_center_id")
+            .eq("id", client_uuid)
+            .limit(1)
+            .execute()
+        ).data or []
+        if crow:
+            account_meta = crow[0]
+        ex_rows = (
+            db.table("grouped_task_executions")
+            .select("group_key, completed_date, completed_by")
+            .eq("client_id", client_uuid)
+            .order("completed_date", desc=True)
+            .execute()
+        ).data or []
+        for ex in ex_rows:
+            gk = str(ex.get("group_key") or "")
+            if gk and gk not in executions_by_key:
+                executions_by_key[gk] = ex
+    except Exception:
+        pass
+
+    grouped_tasks = build_grouped_tasks(
+        normalized_queue,
+        sellable_outside_feed=sellable_outside_feed,
+        account_meta=account_meta,
+        executions_by_key=executions_by_key,
+    )
     band_counts = {
         "HIGH": sum(1 for it in normalized_queue if it.get("impact_band") == "HIGH"),
         "MEDIUM": sum(1 for it in normalized_queue if it.get("impact_band") == "MEDIUM"),
