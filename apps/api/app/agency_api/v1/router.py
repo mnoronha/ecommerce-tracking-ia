@@ -1118,6 +1118,129 @@ def get_client_revenue_variance(
     )
 
 
+@router.get(
+    "/clients/{client_id}/command-center",
+    summary="Internal Command Center per client (flag-gated, agency-only)",
+)
+def get_client_command_center(
+    client_id: str,
+    days: int = Query(30, ge=1, le=90),
+    _auth: Annotated[AuthContext, Depends(SCOPE_READ_ANY)] = None,
+) -> dict:
+    if _auth and _auth.scope == "client_viewer":
+        raise HTTPException(403, "command_center_agency_only")
+
+    client_meta = _load_client_meta(client_id)
+    if not client_meta:
+        raise HTTPException(404, f"client not found: {client_id!r}")
+
+    from ...core.command_center import is_command_center_enabled, load_command_center_view
+
+    slug = client_meta.get("client_id") or client_id
+    client_truth = _load_latest_client_truth(slug)
+    if not is_command_center_enabled(client_truth):
+        raise HTTPException(403, "command_center_disabled")
+
+    return load_command_center_view(
+        client_uuid=str(client_meta["id"]),
+        client_id=slug,
+        days=days,
+        sb=_get_db(),
+    )
+
+
+@router.patch(
+    "/clients/{client_id}/action-queue/{action_key:path}",
+    summary="Update state of an internal_action_queue item (agency-only)",
+)
+def patch_client_action_queue_item(
+    client_id: str,
+    action_key: str,
+    payload: dict,
+    _auth: Annotated[AuthContext, Depends(SCOPE_PLATFORM_WRITE)] = None,
+) -> dict:
+    if _auth and _auth.scope == "client_viewer":
+        raise HTTPException(403, "command_center_agency_only")
+
+    client_meta = _load_client_meta(client_id)
+    if not client_meta:
+        raise HTTPException(404, f"client not found: {client_id!r}")
+
+    from ...core.command_center import is_command_center_enabled, update_action_queue_state
+
+    slug = client_meta.get("client_id") or client_id
+    client_truth = _load_latest_client_truth(slug)
+    if not is_command_center_enabled(client_truth):
+        raise HTTPException(403, "command_center_disabled")
+
+    state = str(payload.get("state") or "").strip().upper()
+    try:
+        return update_action_queue_state(
+            client_uuid=str(client_meta["id"]),
+            action_key=action_key,
+            state=state,
+            sb=_get_db(),
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@router.patch(
+    "/clients/{client_id}/internal-flags",
+    summary="Toggle per-client internal feature flags (agency admin only)",
+)
+def update_client_internal_flags(
+    client_id: str,
+    payload: dict,
+    _auth: Annotated[AuthContext, Depends(SCOPE_ADMIN_ONLY)] = None,
+) -> dict:
+    from ...core.command_center import COMMAND_CENTER_FLAG
+
+    client_meta = _load_client_meta(client_id)
+    if not client_meta:
+        raise HTTPException(404, f"client not found: {client_id!r}")
+
+    if COMMAND_CENTER_FLAG not in payload or not isinstance(payload[COMMAND_CENTER_FLAG], bool):
+        raise HTTPException(422, f"boolean field {COMMAND_CENTER_FLAG!r} is required")
+
+    slug = client_meta.get("client_id") or client_id
+    new_val = bool(payload[COMMAND_CENTER_FLAG])
+    db = _get_db()
+    latest_res = (
+        db.table("core_client_truth")
+        .select("client_version, client_truth, target_version, target_truth, conversion_map_version")
+        .eq("client_id", slug)
+        .order("valid_from", desc=True)
+        .limit(1)
+        .execute()
+    )
+    latest = latest_res.data[0] if latest_res.data else {}
+    updated_truth = dict(latest.get("client_truth") or {})
+    updated_truth[COMMAND_CENTER_FLAG] = new_val
+    next_version = int(latest.get("client_version") or 0) + 1
+    db.table("core_client_truth").insert({
+        "client_id": slug,
+        "client_version": next_version,
+        "client_truth": updated_truth,
+        "target_version": int(latest.get("target_version") or 1),
+        "target_truth": latest.get("target_truth") or {},
+        "conversion_map_version": int(latest.get("conversion_map_version") or 1),
+        "write_meta": {
+            "source": "internal_flags_patch",
+            "flag": COMMAND_CENTER_FLAG,
+            "value": new_val,
+        },
+    }).execute()
+
+    return {
+        "client_id": slug,
+        "client_version": next_version,
+        COMMAND_CENTER_FLAG: new_val,
+    }
+
+
 # ── GET /clients/{client_id}/entity-performance ──────────────────────────────
 
 @router.get(

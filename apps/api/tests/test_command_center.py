@@ -1,0 +1,146 @@
+"""Isolated unit tests for internal Command Center (flag-gated, agency-only, impact sorting)."""
+
+import importlib
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+from fastapi import HTTPException
+
+from app.core.command_center import (
+    is_command_center_enabled,
+    load_command_center_view,
+    normalize_action_queue_item,
+    sort_action_queue,
+    update_action_queue_state,
+)
+
+
+def test_command_center_flag_defaults_off_and_blocks_portal():
+    v1_router = importlib.import_module("app.agency_api.v1.router")
+    assert is_command_center_enabled(None) is False
+    assert is_command_center_enabled({}) is False
+    assert is_command_center_enabled({"command_center_enabled": False}) is False
+    assert is_command_center_enabled({"command_center_enabled": True}) is True
+
+    portal_auth = SimpleNamespace(scope="client_viewer", client_ids=["lk-sneakers"])
+    with pytest.raises(HTTPException) as exc_portal:
+        v1_router.get_client_command_center("lk-sneakers", days=30, _auth=portal_auth)
+    assert exc_portal.value.status_code == 403
+    assert exc_portal.value.detail == "command_center_agency_only"
+
+    agency_auth = SimpleNamespace(scope="platform_web", client_ids=None)
+    with patch.object(v1_router, "_load_client_meta", return_value={"id": "uuid-lk", "client_id": "lk-sneakers"}), \
+         patch.object(v1_router, "_load_latest_client_truth", return_value={"command_center_enabled": False}):
+        with pytest.raises(HTTPException) as exc_off:
+            v1_router.get_client_command_center("lk-sneakers", days=30, _auth=agency_auth)
+        assert exc_off.value.status_code == 403
+        assert exc_off.value.detail == "command_center_disabled"
+
+
+def test_action_queue_normalization_and_impact_sorting():
+    rows = [
+        {
+            "action_key": "presence_finding:1",
+            "subject_type": "presence_finding",
+            "subject_id": "1",
+            "state": "PENDING_REVIEW",
+            "evidence": {"severity": "CRITICAL", "summary": "Merchant feed errors", "regulatory_review": False},
+        },
+        {
+            "action_key": "shopify_product:10",
+            "subject_type": "shopify_product",
+            "subject_id": "10",
+            "state": "PENDING_REVIEW",
+            "evidence": {"rules": {"OP-01": {"produto": "Tênis A", "estimativa_mensal": 95.0}}},
+        },
+        {
+            "action_key": "shopify_product:20",
+            "subject_type": "shopify_product",
+            "subject_id": "20",
+            "state": "PENDING_REVIEW",
+            "evidence": {
+                "rules": {
+                    "OP-01": {"produto": "Tênis B", "estimativa_mensal": 91.7},
+                    "OP-02": {"product_title": "Tênis B", "estimated_impact_brl": 174.18},
+                }
+            },
+        },
+        {
+            "action_key": "shopify_product:30",
+            "subject_type": "shopify_product",
+            "subject_id": "30",
+            "state": "DONE",
+            "evidence": {"rules": {"OP-02": {"product_title": "Tênis Done", "estimated_impact_brl": 999.0}}},
+        },
+    ]
+
+    ordered = sort_action_queue([normalize_action_queue_item(r) for r in rows])
+    assert [it["action_key"] for it in ordered] == [
+        "shopify_product:20",   # PENDING_REVIEW, R$ 265.88 (OP-01 + OP-02)
+        "shopify_product:10",   # PENDING_REVIEW, R$ 95.00 (OP-01)
+        "presence_finding:1",   # PENDING_REVIEW, qualitative CRITICAL
+        "shopify_product:30",   # DONE goes after active items
+    ]
+    assert ordered[0]["rules"] == ["OP-01", "OP-02"]
+    assert ordered[0]["impact_brl"] == 265.88
+
+
+def test_load_command_center_view_and_state_transition():
+    sources = [
+        {"source_system": "shopify", "health_state": "HEALTHY", "source_state": "READY"},
+        {"source_system": "ga4", "health_state": "HEALTHY", "source_state": "READY"},
+    ]
+    recon = [
+        {
+            "date": "2026-12-14",
+            "channel_scope": "online",
+            "orders_count": 20,
+            "net_merchandise_revenue_v2": 10000.0,
+            "legacy_revenue_v1": 10500.0,
+            "ad_spend_total": 1000.0,
+            "ga4_purchases": 18,
+            "pixel_purchase_events": 19,
+            "ga4_dispatch_sent": 18,
+            "ga4_dispatch_failed": 0,
+            "webhooks_received": 40,
+            "webhooks_rejected": 0,
+            "notes": {"mer_scope_note": "pos"},
+        },
+        {
+            "date": "2026-12-14",
+            "channel_scope": "all",
+            "orders_count": 30,
+            "net_merchandise_revenue_v2": 18000.0,
+            "legacy_revenue_v1": 18500.0,
+            "ad_spend_total": 1000.0,
+            "notes": {},
+        },
+    ]
+    queue = [
+        {
+            "action_key": "shopify_product:1",
+            "subject_type": "shopify_product",
+            "subject_id": "1",
+            "state": "PENDING_REVIEW",
+            "evidence": {"rules": {"OP-02": {"product_title": "Sneaker X", "estimated_impact_brl": 400.0}}},
+        }
+    ]
+
+    with patch(
+        "app.core.command_center.paginate_query",
+        side_effect=[sources, recon, [], queue],
+    ):
+        view = load_command_center_view("lk-uuid", "lk-sneakers", days=30, sb=object())
+
+    assert view["revenue_and_mer"]["online"]["net_merchandise_revenue_v2"] == 10000.0
+    assert view["revenue_and_mer"]["online"]["mer_v2"] == 10.0
+    assert view["revenue_and_mer"]["total"]["net_merchandise_revenue_v2"] == 18000.0
+    assert view["revenue_and_mer"]["total"]["mer_v2"] == 18.0
+    assert view["data_health"]["overall_status"] == "HEALTHY"
+    assert view["tracking_status"]["status"] == "HEALTHY"
+    assert view["tracking_status"]["capture_rate_7d"] == 0.9
+    assert view["action_queue_summary"]["total_pending_impact_brl"] == 400.0
+
+    with pytest.raises(ValueError):
+        update_action_queue_state("lk-uuid", "shopify_product:1", "INVALID", sb=object())

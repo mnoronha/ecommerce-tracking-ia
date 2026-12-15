@@ -26,6 +26,7 @@ export default function ClientLayout({ children }: { children: React.ReactNode }
 
   const NAV_ITEMS: NavItem[] = [
     { href: `${base}/dashboard`,         label: 'Visão Geral',   icon: LayoutDashboard },
+    { href: `${base}/command-center`,    label: 'Command Center', icon: Zap,       match: ['command-center'] },
     { href: `${base}/action-center`,     label: 'Action Center', icon: Zap,        match: ['action-center'] },
     { href: `${base}/performance`,       label: 'Performance',   icon: TrendingUp, match: ['performance'] },
     { href: `${base}/meta-ads`,          label: 'Meta Ads',     icon: Share2,     match: ['meta-ads'] },
