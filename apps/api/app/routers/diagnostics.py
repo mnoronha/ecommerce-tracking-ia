@@ -11,7 +11,7 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
-from ..database import get_supabase
+from ..database import get_supabase, paginate_query
 from ..services import health_monitor, notify as notify_svc, whatsapp as wa_svc
 
 logger = logging.getLogger(__name__)
@@ -69,21 +69,21 @@ def get_diagnostics(pixel_id: str):
     )
 
     # ── Orders (paid, last 30d) ───────────────────────────────────────────────
-    orders_q = (
-        sb.table("orders")
-        .select(
-            "id, created_at, capi_sent, capi_last_error, "
-            "google_sent, google_last_error, "
-            "tiktok_sent, tiktok_last_error, "
-            "visitor_id"
+    orders = paginate_query(
+        lambda: (
+            sb.table("orders")
+            .select(
+                "id, created_at, capi_sent, capi_last_error, "
+                "google_sent, google_last_error, "
+                "tiktok_sent, tiktok_last_error, "
+                "visitor_id"
+            )
+            .eq("client_id", cid)
+            .eq("financial_status", "paid")
+            .gt("total_price", 0)
+            .gte("created_at", t30d)
         )
-        .eq("client_id", cid)
-        .eq("financial_status", "paid")
-        .gt("total_price", 0)
-        .gte("created_at", t30d)
-        .execute()
     )
-    orders = orders_q.data or []
     total_orders = len(orders)
 
     # CAPI coverage

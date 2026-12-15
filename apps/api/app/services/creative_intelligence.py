@@ -23,7 +23,7 @@ import anthropic
 import httpx
 
 from ..config import settings
-from ..database import get_supabase
+from ..database import get_supabase, paginate_query
 
 logger = logging.getLogger(__name__)
 
@@ -89,24 +89,30 @@ def _fetch_ad_performance(client_uuid: str) -> list[dict]:
     sb = get_supabase()
     since = (datetime.now(timezone.utc).date() - timedelta(days=LOOKBACK_DAYS)).isoformat()
 
-    creatives = (
-        sb.table("ad_creatives")
-        .select("ad_id, ad_name, image_url, thumbnail_url, body, headline, call_to_action")
-        .eq("client_id", client_uuid)
-        .execute()
-    ).data or []
+    creatives = paginate_query(
+        lambda: (
+            sb.table("ad_creatives")
+            .select("ad_id, ad_name, image_url, thumbnail_url, body, headline, call_to_action")
+            .eq("client_id", client_uuid)
+            .order("ad_id")
+        ),
+        order_by=None,
+    )
     if not creatives:
         return []
     by_ad = {c["ad_id"]: c for c in creatives}
 
-    attributions = (
-        sb.table("meta_ad_attributions")
-        .select("ad_id, spend, clicks, purchases, purchase_value")
-        .eq("client_id", client_uuid)
-        .gte("date", since)
-        .in_("ad_id", list(by_ad.keys()))
-        .execute()
-    ).data or []
+    attributions = paginate_query(
+        lambda: (
+            sb.table("meta_ad_attributions")
+            .select("ad_id, spend, clicks, purchases, purchase_value")
+            .eq("client_id", client_uuid)
+            .gte("date", since)
+            .in_("ad_id", list(by_ad.keys()))
+            .order("ad_id")
+        ),
+        order_by=None,
+    )
 
     agg: dict[str, dict] = {}
     for a in attributions:

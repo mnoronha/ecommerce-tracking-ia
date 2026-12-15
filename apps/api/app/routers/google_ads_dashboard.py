@@ -18,7 +18,7 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException
 
-from ..database import get_supabase
+from ..database import get_supabase, paginate_query
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -293,12 +293,13 @@ def google_overview(
     if curr_google_ids:
         for i in range(0, len(curr_google_ids), 500):
             chunk = curr_google_ids[i:i+500]
-            rows = (
-                sb.table("order_items")
-                .select("order_id, name, sku, quantity, line_total")
-                .in_("order_id", chunk)
-                .execute()
-            ).data or []
+            rows = paginate_query(
+                lambda c=chunk: (
+                    sb.table("order_items")
+                    .select("id, order_id, name, sku, quantity, line_total")
+                    .in_("order_id", c)
+                )
+            )
             for it in rows:
                 items_by_order.setdefault(it["order_id"], []).append(it)
 

@@ -20,7 +20,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from ..database import get_supabase
+from ..database import get_supabase, paginate_query
 from ..services import crypto, meta_attribution_sync, meta_campaigns
 
 logger = logging.getLogger(__name__)
@@ -118,18 +118,20 @@ def _fetch_paid_orders_with_items(
         p_start = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
         p_end   = None
 
-    q = (
-        sb.table("orders")
-        .select("id, total_price, gross_profit, predicted_ltv, utm_source, utm_medium, utm_campaign, "
-                "utm_content, platform_source, shipping_country, created_at")
-        .eq("client_id", client_uuid)
-        .eq("financial_status", "paid")
-        .gt("total_price", 0)
-        .gte("created_at", p_start)
-    )
-    if p_end:
-        q = q.lte("created_at", p_end)
-    orders = q.execute().data or []
+    def _build_orders():
+        q = (
+            sb.table("orders")
+            .select("id, total_price, gross_profit, predicted_ltv, utm_source, utm_medium, utm_campaign, "
+                    "utm_content, platform_source, shipping_country, created_at")
+            .eq("client_id", client_uuid)
+            .eq("financial_status", "paid")
+            .gt("total_price", 0)
+            .gte("created_at", p_start)
+        )
+        if p_end:
+            q = q.lte("created_at", p_end)
+        return q
+    orders = paginate_query(_build_orders)
 
     if not orders:
         return []
@@ -139,13 +141,15 @@ def _fetch_paid_orders_with_items(
     # Supabase has a limit on .in_() — chunk if many orders
     for i in range(0, len(order_ids), 500):
         chunk = order_ids[i : i + 500]
-        r = (
-            sb.table("order_items")
-            .select("order_id, sku, platform_product_id, name, quantity, line_total, cost_price_snapshot")
-            .in_("order_id", chunk)
-            .execute()
+        items.extend(
+            paginate_query(
+                lambda c=chunk: (
+                    sb.table("order_items")
+                    .select("id, order_id, sku, platform_product_id, name, quantity, line_total, cost_price_snapshot")
+                    .in_("order_id", c)
+                )
+            )
         )
-        items.extend(r.data or [])
 
     items_by_order: dict[str, list[dict]] = {}
     for it in items:
@@ -532,16 +536,18 @@ def by_meta_attribution(
         p_start = (datetime.now(timezone.utc).date() - timedelta(days=days)).isoformat()
         p_end   = None
 
-    q = (
-        sb.table("meta_ad_attributions")
-        .select("campaign_id, campaign_name, ad_id, ad_name, "
-                "spend, impressions, clicks, purchases, purchase_value")
-        .eq("client_id", client_uuid)
-        .gte("date", p_start)
-    )
-    if p_end:
-        q = q.lte("date", p_end)
-    rows = q.execute().data or []
+    def _build_meta_attr():
+        q = (
+            sb.table("meta_ad_attributions")
+            .select("campaign_id, campaign_name, ad_id, ad_name, "
+                    "spend, impressions, clicks, purchases, purchase_value")
+            .eq("client_id", client_uuid)
+            .gte("date", p_start)
+        )
+        if p_end:
+            q = q.lte("date", p_end)
+        return q.order("ad_id")
+    rows = paginate_query(_build_meta_attr, order_by=None)
 
     # Roll up to campaign level
     campaigns: dict[str, dict] = {}
@@ -568,17 +574,19 @@ def by_meta_attribution(
     # Cross with our server-side numbers from orders
     o_start = (start + "T00:00:00+00:00") if start else (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
     o_end   = (end   + "T23:59:59+00:00") if end   else None
-    sq = (
-        sb.table("orders")
-        .select("utm_campaign, total_price")
-        .eq("client_id", client_uuid)
-        .eq("financial_status", "paid")
-        .gt("total_price", 0)
-        .gte("created_at", o_start)
-    )
-    if o_end:
-        sq = sq.lte("created_at", o_end)
-    server_rows = sq.execute().data or []
+    def _build_server_orders():
+        sq = (
+            sb.table("orders")
+            .select("id, utm_campaign, total_price")
+            .eq("client_id", client_uuid)
+            .eq("financial_status", "paid")
+            .gt("total_price", 0)
+            .gte("created_at", o_start)
+        )
+        if o_end:
+            sq = sq.lte("created_at", o_end)
+        return sq
+    server_rows = paginate_query(_build_server_orders)
 
     # Build server-side map keyed by campaign_id (when utm is numeric)
     server_by_campaign: dict[str, dict] = {}
@@ -829,12 +837,13 @@ def by_declared_source(
     if order_ids:
         for i in range(0, len(order_ids), 500):
             chunk = order_ids[i:i + 500]
-            r = (
-                sb.table("orders")
-                .select("id, total_price, utm_source, utm_medium")
-                .in_("id", chunk)
-                .execute()
-            ).data or []
+            r = paginate_query(
+                lambda c=chunk: (
+                    sb.table("orders")
+                    .select("id, total_price, utm_source, utm_medium")
+                    .in_("id", c)
+                )
+            )
             for o in r:
                 orders_by_id[o["id"]] = o
 
@@ -912,12 +921,15 @@ def by_ad(
     sb = get_supabase()
 
     # Fetch ad creatives for name resolution
-    creative_rows = (
-        sb.table("ad_creatives")
-        .select("ad_id, ad_name, campaign_id, effective_status, image_url")
-        .eq("client_id", client_uuid)
-        .execute()
-    ).data or []
+    creative_rows = paginate_query(
+        lambda: (
+            sb.table("ad_creatives")
+            .select("ad_id, ad_name, campaign_id, effective_status, image_url")
+            .eq("client_id", client_uuid)
+            .order("ad_id")
+        ),
+        order_by=None,
+    )
     creative_map: dict[str, dict] = {c["ad_id"]: c for c in creative_rows if c.get("ad_id")}
 
     bucket: dict[str, dict] = {}

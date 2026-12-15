@@ -183,8 +183,14 @@ def _batch_duplicates(sb, client_uuid: str, events: list) -> tuple[set[str], set
     if len(ids) < 2:
         return set(), set()
     try:
-        result = tracking_db("db_dedup_batch", sb.table("tracking_events").select("event_id")
-                             .eq("client_id", client_uuid).in_("event_id", sorted(ids)))
+        result = tracking_db(
+            "db_dedup_batch",
+            sb.table("tracking_events")
+            .select("event_id")
+            .eq("client_id", client_uuid)
+            .in_("event_id", sorted(ids))
+            .limit(len(ids)),
+        )
         return ids, {row["event_id"] for row in result.data or []}
     except Exception:
         logger.warning("tracking_batch_dedup_fallback")

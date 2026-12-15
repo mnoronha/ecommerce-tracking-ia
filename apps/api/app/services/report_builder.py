@@ -16,7 +16,7 @@ from typing import Optional
 import httpx
 
 from ..config import settings
-from ..database import get_supabase
+from ..database import get_supabase, paginate_query
 
 logger = logging.getLogger(__name__)
 
@@ -534,14 +534,17 @@ def _fetch_meta_creatives(
     # Fetch creative thumbnails from DB
     try:
         sb = get_supabase()
-        creatives_r = (
-            sb.table("ad_creatives")
-            .select("ad_id, thumbnail_url, image_url, body, headline, call_to_action")
-            .eq("client_id", client_id)
-            .execute()
+        creatives_rows = paginate_query(
+            lambda: (
+                sb.table("ad_creatives")
+                .select("ad_id, thumbnail_url, image_url, body, headline, call_to_action")
+                .eq("client_id", client_id)
+                .order("ad_id")
+            ),
+            order_by=None,
         )
         thumb_map: dict[str, dict] = {
-            c["ad_id"]: c for c in (creatives_r.data or [])
+            c["ad_id"]: c for c in creatives_rows
         }
     except Exception:
         thumb_map = {}

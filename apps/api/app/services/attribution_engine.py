@@ -25,7 +25,7 @@ import math
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Iterable
 
-from ..database import get_supabase
+from ..database import get_supabase, paginate_query
 
 logger = logging.getLogger(__name__)
 
@@ -357,13 +357,14 @@ def recompute_for_client(client_uuid: str, days: int = 90) -> dict:
     visitor_ids = {o['visitor_id'] for o in orders if o.get('visitor_id')}
     visitors_by_id: dict = {}
     if visitor_ids:
-        v_resp = (
-            sb.table('visitors')
-            .select('id, visitor_id, gclid, fbclid, fbc, utm_history, first_utm_source, first_utm_medium, first_utm_campaign, first_seen_at, last_seen_at')
-            .in_('id', list(visitor_ids))
-            .execute()
+        v_rows = paginate_query(
+            lambda: (
+                sb.table('visitors')
+                .select('id, visitor_id, gclid, fbclid, fbc, utm_history, first_utm_source, first_utm_medium, first_utm_campaign, first_seen_at, last_seen_at')
+                .in_('id', list(visitor_ids))
+            )
         )
-        for v in (v_resp.data or []):
+        for v in v_rows:
             visitors_by_id[v['id']] = v
 
     total_attr = 0
@@ -418,15 +419,17 @@ def get_summary(
     rows: list = []
     for i in range(0, len(order_ids), 200):
         chunk = order_ids[i:i + 200]
-        r = (
-            sb.table('order_attributions')
-            .select('platform, source, medium, campaign, attributed_revenue, credit, order_id, total_touchpoints')
-            .eq('client_id', client_uuid)
-            .eq('model', model)
-            .in_('order_id', chunk)
-            .execute()
+        rows.extend(
+            paginate_query(
+                lambda c=chunk: (
+                    sb.table('order_attributions')
+                    .select('id, platform, source, medium, campaign, attributed_revenue, credit, order_id, total_touchpoints')
+                    .eq('client_id', client_uuid)
+                    .eq('model', model)
+                    .in_('order_id', c)
+                )
+            )
         )
-        rows.extend(r.data or [])
 
     total_revenue = round(sum(float(r.get('attributed_revenue') or 0) for r in rows), 2)
 

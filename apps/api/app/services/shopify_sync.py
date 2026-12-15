@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 
-from ..database import get_supabase
+from ..database import get_supabase, paginate_query
 from ..core import send_guard, tracking_reconciliation
 from ..services import crypto, ga4 as ga4_svc, meta_capi, writer
 from ..services.adapters.shopify_adapter import ShopifyAdapter
@@ -229,14 +229,16 @@ def _fetch_existing_orders_map(sb, client_uuid: str, platform_order_ids: list[st
     out: dict[str, dict] = {}
     for i in range(0, len(platform_order_ids), 200):
         chunk = platform_order_ids[i : i + 200]
-        res = (
-            sb.table("orders")
-            .select(_PREFETCH_SELECT_COLS)
-            .eq("client_id", client_uuid)
-            .in_("platform_order_id", chunk)
-            .execute()
+        rows = paginate_query(
+            lambda c=chunk: (
+                sb.table("orders")
+                .select(_PREFETCH_SELECT_COLS)
+                .eq("client_id", client_uuid)
+                .in_("platform_order_id", c)
+            ),
+            order_by="platform_order_id",
         )
-        for row in (res.data or []):
+        for row in rows:
             pid = str(row.get("platform_order_id") or "").strip()
             if pid:
                 out[pid] = row
