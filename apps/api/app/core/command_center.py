@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from ..database import get_supabase, paginate_query
+from ..services.client_memory import list_memory
 from .collectors.business import MER_ONLINE_INCLUDES_PHYSICAL_NOTE, REVENUE_DEFINITION_NOTE_V2
 from .economics import apply_margin_to_op02, get_client_economics
 
@@ -133,12 +134,80 @@ def normalize_action_queue_item(
     }
 
 
+def _memory_matches_item(mem: dict[str, Any], item: dict[str, Any], client_id: str) -> bool:
+    scope = str(mem.get("scope") or "").strip().lower()
+    key = str(mem.get("scope_key") or "").strip().lower()
+    if scope == "account":
+        return not key or key == client_id.lower()
+    if not key:
+        return False
+
+    rules_lower = {str(r).strip().lower() for r in (item.get("rules") or [])}
+    action_key_lower = str(item.get("action_key") or "").lower()
+    subject_lower = str(item.get("subject_id") or "").lower()
+    title_lower = str(item.get("title") or "").lower()
+    rec_lower = str(item.get("recommendation") or "").lower()
+
+    if scope == "rule":
+        return key in rules_lower or key == action_key_lower
+    if scope == "product":
+        return key == subject_lower or key == action_key_lower or key in title_lower
+    if scope in ("campaign", "category"):
+        return key in subject_lower or key in title_lower or key in rec_lower
+    return False
+
+
+def apply_client_memory_to_queue(
+    items: list[dict[str, Any]],
+    memory_rows: list[dict[str, Any]],
+    *,
+    client_id: str = "",
+) -> list[dict[str, Any]]:
+    """Attach `client_memory` suppression and priority context to action queue items."""
+    out: list[dict[str, Any]] = []
+    for item in items:
+        copy = dict(item)
+        suppressed_by: list[dict[str, Any]] = []
+        context_hits: list[dict[str, Any]] = []
+        priority_boost = False
+
+        for mem in memory_rows:
+            if not _memory_matches_item(mem, copy, client_id):
+                continue
+            mtype = str(mem.get("type") or "").strip().lower()
+            mscope = str(mem.get("scope") or "").strip().lower()
+            summary = {
+                "id": mem.get("id"),
+                "type": mtype,
+                "scope": mscope,
+                "scope_key": mem.get("scope_key"),
+                "text": mem.get("text"),
+                "reason": mem.get("reason"),
+                "valid_until": mem.get("valid_until"),
+            }
+            if mtype == "restriction":
+                suppressed_by.append(summary)
+            else:
+                context_hits.append(summary)
+                if mtype in ("decision", "seasonality") and mscope != "account":
+                    priority_boost = True
+
+        copy["memory_suppressed"] = bool(suppressed_by)
+        copy["suppressed_by"] = suppressed_by
+        copy["memory_prioritized"] = bool(priority_boost and not suppressed_by)
+        copy["memory_context"] = context_hits
+        out.append(copy)
+    return out
+
+
 def sort_action_queue(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Sort queue: active states first, then highest BRL impact, then severity."""
+    """Sort queue: unsuppressed first, active states, memory-prioritized, highest BRL impact, severity."""
     return sorted(
         items,
         key=lambda it: (
+            1 if it.get("memory_suppressed") else 0,
             _STATE_RANK.get(str(it.get("state") or "PENDING_REVIEW"), 9),
+            0 if it.get("memory_prioritized") else 1,
             0 if it.get("impact_brl") is not None else 1,
             -(float(it["impact_brl"]) if it.get("impact_brl") is not None else 0.0),
             _SEVERITY_RANK.get(str(it.get("severity") or "MEDIUM"), 9),
@@ -388,20 +457,36 @@ def load_command_center_view(
         ),
         order_by=None,
     )
+    memory_rows: list[dict[str, Any]] = []
+    try:
+        memory_rows = list_memory(db, client_uuid, include_expired=False)
+    except Exception:
+        memory_rows = []
+
     normalized_queue = sort_action_queue(
-        [normalize_action_queue_item(r, avg_margin_pct=avg_margin_pct) for r in queue_rows]
+        apply_client_memory_to_queue(
+            [normalize_action_queue_item(r, avg_margin_pct=avg_margin_pct) for r in queue_rows],
+            memory_rows,
+            client_id=client_id,
+        )
     )
     queue_summary = {
         "total": len(normalized_queue),
-        "pending_review": sum(1 for it in normalized_queue if it["state"] == "PENDING_REVIEW"),
+        "pending_review": sum(
+            1 for it in normalized_queue if it["state"] == "PENDING_REVIEW" and not it.get("memory_suppressed")
+        ),
         "approved": sum(1 for it in normalized_queue if it["state"] == "APPROVED"),
         "done": sum(1 for it in normalized_queue if it["state"] == "DONE"),
         "dismissed": sum(1 for it in normalized_queue if it["state"] == "DISMISSED"),
+        "suppressed_count": sum(1 for it in normalized_queue if it.get("memory_suppressed")),
+        "client_memory_active_count": len(memory_rows),
         "total_pending_impact_brl": round(
             sum(
                 float(it["impact_brl"])
                 for it in normalized_queue
-                if it["state"] in ("PENDING_REVIEW", "APPROVED") and it.get("impact_brl") is not None
+                if it["state"] in ("PENDING_REVIEW", "APPROVED")
+                and not it.get("memory_suppressed")
+                and it.get("impact_brl") is not None
             ),
             2,
         ),
