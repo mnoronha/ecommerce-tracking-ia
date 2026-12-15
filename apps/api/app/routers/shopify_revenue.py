@@ -121,19 +121,19 @@ def shopify_revenue(
     d_prev_start = d_prev_end - timedelta(days=days - 1)
 
     def _fetch(d_from, d_to) -> list[dict]:
-        return (
-            sb.table("orders")
-            .select(
-                "id, total_price, financial_status, created_at, "
-                "utm_source, utm_medium, utm_campaign, "
-                "is_first_purchase, platform_source, shipping_country"
+        return paginate_query(
+            lambda: (
+                sb.table("orders")
+                .select(
+                    "id, total_price, financial_status, created_at, "
+                    "utm_source, utm_medium, utm_campaign, "
+                    "is_first_purchase, platform_source, shipping_country"
+                )
+                .eq("client_id", client_id)
+                .gte("created_at", f"{d_from}T00:00:00+00:00")
+                .lte("created_at", f"{d_to}T23:59:59+00:00")
             )
-            .eq("client_id", client_id)
-            .gte("created_at", f"{d_from}T00:00:00+00:00")
-            .lte("created_at", f"{d_to}T23:59:59+00:00")
-            .limit(5000)
-            .execute()
-        ).data or []
+        )
 
     curr_all = _fetch(d_start, d_end)
     prev_all = _fetch(d_prev_start, d_prev_end)

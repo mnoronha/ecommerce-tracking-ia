@@ -338,17 +338,16 @@ def recompute_for_client(client_uuid: str, days: int = 90) -> dict:
     sb = get_supabase()
     cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
 
-    orders_resp = (
-        sb.table('orders')
-        .select('id, client_id, visitor_id, total_price, created_at, '
-                'utm_source, utm_medium, utm_campaign, utm_content, email_hash, platform_source')
-        .eq('client_id', client_uuid)
-        .eq('financial_status', 'paid')
-        .gte('created_at', cutoff)
-        .limit(5000)
-        .execute()
+    orders = paginate_query(
+        lambda: (
+            sb.table('orders')
+            .select('id, client_id, visitor_id, total_price, created_at, '
+                    'utm_source, utm_medium, utm_campaign, utm_content, email_hash, platform_source')
+            .eq('client_id', client_uuid)
+            .eq('financial_status', 'paid')
+            .gte('created_at', cutoff)
+        )
     )
-    orders = orders_resp.data or []
 
     if not orders:
         return {'orders_processed': 0, 'attributions_written': 0}
@@ -404,17 +403,19 @@ def get_summary(
 
     # Recorta pela data do PEDIDO (não por computed_at — um recompute recente
     # joga computed_at pra hoje em tudo e o período deixava de filtrar).
-    oq = (
-        sb.table('orders')
-        .select('id')
-        .eq('client_id', client_uuid)
-        .eq('financial_status', 'paid')
-        .gt('total_price', 0)
-        .gte('created_at', p_start)
-    )
-    if p_end:
-        oq = oq.lte('created_at', p_end)
-    order_ids = [r['id'] for r in (oq.limit(20000).execute().data or [])]
+    def _build_oq():
+        oq = (
+            sb.table('orders')
+            .select('id')
+            .eq('client_id', client_uuid)
+            .eq('financial_status', 'paid')
+            .gt('total_price', 0)
+            .gte('created_at', p_start)
+        )
+        if p_end:
+            oq = oq.lte('created_at', p_end)
+        return oq
+    order_ids = [r['id'] for r in paginate_query(_build_oq)]
 
     rows: list = []
     for i in range(0, len(order_ids), 200):

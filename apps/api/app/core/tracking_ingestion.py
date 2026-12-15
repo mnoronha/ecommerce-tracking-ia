@@ -191,7 +191,15 @@ def _batch_duplicates(sb, client_uuid: str, events: list) -> tuple[set[str], set
             .in_("event_id", sorted(ids))
             .limit(len(ids)),
         )
-        return ids, {row["event_id"] for row in result.data or []}
+        rows = result.data or []
+        found = {row["event_id"] for row in rows}
+        if len(rows) >= len(ids) and len(found) < len(ids):
+            logger.warning(
+                "tracking_batch_dedup_limit_reached count=%d distinct=%d",
+                len(rows),
+                len(found),
+            )
+        return ids, found
     except Exception:
         logger.warning("tracking_batch_dedup_fallback")
         return set(), set()
