@@ -9,6 +9,10 @@ AUDIT_VERSION = "1"
 SCORING_VERSION = "1"
 CHECKS_VERSION = "1"
 METHODOLOGY_VERSION = "1"
+COLLECTION_VARIATION_NOTE = (
+    "As respostas das IAs variam de um dia para outro. Por isso, acompanhamos "
+    "a média de várias coletas, e não uma medição isolada."
+)
 
 GEO_METHODOLOGY_NOTE = (
     "Coleta de visibilidade em IA (Camada 1) realizada em 4 superfícies ativas: "
@@ -55,20 +59,20 @@ def build_client_methodology_note(
         intro_parts.append(
             f"em {active_surfaces} ferramentas de inteligência artificial: ChatGPT, Gemini, Google AI Mode e Perplexity."
         )
-    intro = ", ".join(intro_parts) if collection_date else f"Consultamos {intro_parts[0]}"
+    intro = ", ".join(intro_parts) if collection_date else f"Fizemos consultas {intro_parts[0]}"
 
     if vertical == "clinica":
         return (
             f"{intro} "
             "No Gemini e no Google AI Mode a consulta foi feita com localização em São Paulo; no ChatGPT e no Perplexity, "
             "em nível Brasil, com 'Jardins, São Paulo' no texto das perguntas. "
-            "O Claude não entrou nesta rodada por decisão de custo-benefício."
+            f"O Claude não entrou nesta rodada por decisão de custo-benefício. {COLLECTION_VARIATION_NOTE}"
         )
     return (
         f"{intro} "
         "No Gemini e no Google AI Mode a consulta foi feita com localização em São Paulo; "
         "no ChatGPT e no Perplexity, em nível Brasil. "
-        "O Claude não entrou nesta rodada por decisão de custo-benefício."
+        f"O Claude não entrou nesta rodada por decisão de custo-benefício. {COLLECTION_VARIATION_NOTE}"
     )
 
 # Status -> numeric score weight (PRD v2, scoring_version 1)

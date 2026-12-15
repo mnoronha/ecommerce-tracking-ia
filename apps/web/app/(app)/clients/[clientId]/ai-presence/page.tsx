@@ -77,6 +77,7 @@ interface AiVisibilityBlock {
   scoring_scope?: string
   thresholds?: { pass_min: number; warn_min: number }
   non_brand_valid_responses?: number | null
+  appearance_period?: { minimum: number; maximum: number; rounds: unknown[] } | null
   non_brand_mentioned_count?: number | null
   non_brand_appearance_rate?: number | null
   non_brand_share_of_voice?: number | null
@@ -806,7 +807,7 @@ export default function AiPresencePage() {
             <div className="bg-[#151b27] border border-[#2a2f3e] rounded-xl p-5 flex flex-col justify-between">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-medium uppercase tracking-wider text-slate-400">
-                  Presence Score
+                  Diagnóstico técnico
                 </span>
                 {audit.score_is_provisional && (
                   <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/40">
@@ -876,7 +877,7 @@ export default function AiPresencePage() {
 
             <div className="bg-[#151b27] border border-[#2a2f3e] rounded-xl p-5 flex flex-col justify-between">
               <span className="text-xs font-medium uppercase tracking-wider text-slate-400">
-                Presença IAs (Sem Marca)
+                Presença nas IAs · média sem marca
               </span>
               <div className="mt-3 flex items-baseline gap-2">
                 <span className="text-3xl font-bold text-white">
@@ -889,8 +890,10 @@ export default function AiPresencePage() {
                 )}
               </div>
               <p className="text-[11px] text-slate-500 mt-2">
-                {aiVis.available
-                  ? `${aiVis.non_brand_mentioned_count ?? 0}/${aiVis.non_brand_valid_responses ?? 0} respostas · PASS ≥ 70% · WARN 30–70%`
+                {aiVis.appearance_period
+                  ? `${aiVis.appearance_period.rounds.length} coleta(s) · ${fmtPct(aiVis.appearance_period.minimum)} a ${fmtPct(aiVis.appearance_period.maximum)}`
+                  : aiVis.available
+                  ? `${aiVis.non_brand_mentioned_count ?? 0}/${aiVis.non_brand_valid_responses ?? 0} respostas no diagnóstico anterior`
                   : aiVis.reason || 'Sem coleta ativa'}
               </p>
             </div>

@@ -110,6 +110,7 @@ interface ReportPayload {
   ai_visibility: {
     available: boolean
     non_brand_appearance_rate?: number | null
+    appearance_period?: { minimum: number; maximum: number; rounds: unknown[] } | null
     non_brand_share_of_voice?: number | null
     non_brand_mentioned_count?: number | null
     non_brand_valid_responses?: number | null
@@ -664,14 +665,19 @@ export default function AiPresenceReportDraftPage() {
             {report.audit && (
               <div className="text-right">
                 <p className="text-[11px] uppercase text-slate-400">
-                  Presence Score{report.audit.score_is_provisional ? ' (Provisório)' : ''}
+                  Presença nas IAs · média do período
                 </p>
                 <p className="text-3xl font-bold text-white">
-                  {fmtScore(report.audit.score_total)}
-                  <span className="text-sm text-slate-500"> / 100</span>
+                  {report.ai_visibility.appearance_period ? fmtPct(report.ai_visibility.non_brand_appearance_rate) : '—'}
                 </p>
+                {report.ai_visibility.appearance_period && (
+                  <p className="text-[11px] text-slate-400">
+                    {report.ai_visibility.appearance_period.rounds.length} coleta(s) ·{' '}
+                    {fmtPct(report.ai_visibility.appearance_period.minimum)} a {fmtPct(report.ai_visibility.appearance_period.maximum)}
+                  </p>
+                )}
                 <p className="text-[11px] text-slate-400">
-                  Cobertura {fmtPct(report.audit.audit_coverage, 0)} · Confiança {report.audit.confidence}
+                  Diagnóstico técnico {fmtScore(report.audit.score_total)}/100 · Cobertura {fmtPct(report.audit.audit_coverage, 0)}
                 </p>
               </div>
             )}

@@ -25,8 +25,10 @@ from xml.etree import ElementTree
 
 import httpx
 
+from ...database import paginate_query
 from .. import core_web_vitals, crypto, ga4_reporting, merchant_center, robots_validator, schema_auditor
 from .anvisa import is_anvisa_regulated_client
+from .appearance_period import compare_appearance_periods, summarize_appearance_period
 from .models import CHECK_CATALOG, CheckResult, FindingSpec
 
 logger = logging.getLogger(__name__)
@@ -410,17 +412,19 @@ def _summarize_geo_bucket(rows: list[dict], own_hosts: set[str]) -> dict[str, An
 # ── 1. geo.appearance (AI Visibility — non-brand score + intent/SoV split) ───
 
 def check_geo_appearance(sb, client: dict, vertical: str, today: date) -> CheckResult:
-    cutoff = (today - timedelta(days=30)).isoformat()
-    rows = (
-        sb.table("ai_visibility_metrics")
+    start = today - timedelta(days=29)
+    previous_start = start - timedelta(days=30)
+    rows = paginate_query(
+        lambda: sb.table("ai_visibility_metrics")
         .select("prompt_id,platform,own_brand_mentioned,cited_sources,date")
         .eq("client_id", client["id"])
-        .gte("date", cutoff)
-        .execute()
-    ).data or []
+        .gte("date", previous_start.isoformat())
+        .lte("date", today.isoformat())
+    )
 
-    valid = [r for r in rows if r.get("own_brand_mentioned") is not None]
-    if not valid:
+    valid = [r for r in rows if r.get("own_brand_mentioned") is not None and r.get("date")]
+    current_rows = [r for r in valid if start.isoformat() <= r["date"] <= today.isoformat()]
+    if not current_rows:
         return _unknown(
             "geo.appearance",
             "Sem coleta DataForSEO / AI Visibility nos últimos 30 dias.",
@@ -428,21 +432,19 @@ def check_geo_appearance(sb, client: dict, vertical: str, today: date) -> CheckR
         )
 
     # Load prompts + own brand/domain metadata for intent classification & competitor filtering
-    prompts_rows = (
-        sb.table("ai_visibility_prompts")
+    prompts_rows = paginate_query(
+        lambda: sb.table("ai_visibility_prompts")
         .select("id,prompt_text,category,intent")
         .eq("client_id", client["id"])
-        .execute()
-    ).data or []
+    )
     prompt_by_id = {p["id"]: p for p in prompts_rows}
 
-    brand_rows = (
-        sb.table("ai_visibility_brands")
+    brand_rows = paginate_query(
+        lambda: sb.table("ai_visibility_brands")
         .select("brand_name,brand_aliases,website_url,is_own_brand")
         .eq("client_id", client["id"])
         .eq("is_own_brand", True)
-        .execute()
-    ).data or []
+    )
 
     brand_names: list[str] = []
     own_hosts: set[str] = set()
@@ -474,6 +476,7 @@ def check_geo_appearance(sb, client: dict, vertical: str, today: date) -> CheckR
         "comparacao": {},
     }
 
+    previous_non_brand = []
     for r in valid:
         p = prompt_by_id.get(r.get("prompt_id") or "") or {}
         intent_bucket = classify_prompt_intent(
@@ -482,6 +485,12 @@ def check_geo_appearance(sb, client: dict, vertical: str, today: date) -> CheckR
             p.get("prompt_text") or "",
             brand_names,
         )
+        if r["date"] < start.isoformat():
+            if intent_bucket != "marca":
+                previous_non_brand.append(r)
+            continue
+        if r["date"] > today.isoformat():
+            continue
         plat = (r.get("platform") or "unknown").lower()
         rows_by_intent[intent_bucket].append(r)
         rows_by_platform.setdefault(plat, []).append(r)
@@ -502,7 +511,7 @@ def check_geo_appearance(sb, client: dict, vertical: str, today: date) -> CheckR
     # Non-brand queries (`categoria` + `comparacao`) drive the check status and score!
     non_brand_rows = rows_by_intent["categoria"] + rows_by_intent["comparacao"]
     non_brand_summary = _summarize_geo_bucket(non_brand_rows, own_hosts)
-    overall_summary = _summarize_geo_bucket(valid, own_hosts)
+    overall_summary = _summarize_geo_bucket(current_rows, own_hosts)
 
     by_platform: dict[str, dict[str, Any]] = {}
     for plat, p_rows in sorted(rows_by_platform.items()):
@@ -540,7 +549,11 @@ def check_geo_appearance(sb, client: dict, vertical: str, today: date) -> CheckR
 
     nb_total = non_brand_summary["total"]
     nb_mentioned = non_brand_summary["mentioned"]
-    nb_rate = float(non_brand_summary["appearance_rate"] or 0.0)
+    current = summarize_appearance_period(non_brand_rows, start, today)
+    previous = summarize_appearance_period(previous_non_brand, previous_start, start - timedelta(days=1))
+    period = current[0]
+    nb_rate = period["average"]
+    collection_note = f"média de {len(period['rounds'])} coletas; {nb_mentioned}/{nb_total} respostas somadas"
 
     # Calibrated non-brand thresholds: PASS >= 70%, WARN 30%–70%, FAIL < 30%
     if nb_rate >= 0.70:
@@ -559,6 +572,9 @@ def check_geo_appearance(sb, client: dict, vertical: str, today: date) -> CheckR
         "non_brand_valid_responses": nb_total,
         "non_brand_mentioned_count": nb_mentioned,
         "non_brand_appearance_rate": nb_rate,
+        "appearance_period": period,
+        "previous_appearance_period": previous[0],
+        "appearance_trend": compare_appearance_periods(current, previous),
         "non_brand_share_of_voice": non_brand_summary["share_of_voice"],
         "non_brand_top_competitors": non_brand_summary["top_competitors"],
         "brand_presence_info": by_intent["marca"],
@@ -581,7 +597,7 @@ def check_geo_appearance(sb, client: dict, vertical: str, today: date) -> CheckR
         if vertical == "clinica":
             summary = (
                 f"Presença da clínica em consultas sem marca (categoria/procedimentos nos Jardins, SP) "
-                f"em {pct}% ({nb_mentioned}/{nb_total} respostas"
+                f"em {pct}% ({collection_note}"
                 + (f"; Share of Voice {sov_pct}%" if sov_pct is not None else "")
                 + ")."
             )
@@ -593,7 +609,7 @@ def check_geo_appearance(sb, client: dict, vertical: str, today: date) -> CheckR
         elif is_anvisa_regulated_client(client):
             summary = (
                 f"Presença em consultas sem marca (categoria e comparação de suplementos/nutrição) em {pct}% "
-                f"({nb_mentioned}/{nb_total} respostas"
+                f"({collection_note}"
                 + (f"; Share of Voice {sov_pct}%" if sov_pct is not None else "")
                 + (f"; concorrentes mais citados: {top_comp_str}" if top_comp_str else "")
                 + ")."
@@ -606,7 +622,7 @@ def check_geo_appearance(sb, client: dict, vertical: str, today: date) -> CheckR
         else:
             summary = (
                 f"Presença em consultas sem marca (categoria e comparação) em {pct}% "
-                f"({nb_mentioned}/{nb_total} respostas"
+                f"({collection_note}"
                 + (f"; Share of Voice {sov_pct}%" if sov_pct is not None else "")
                 + (f"; concorrentes mais citados: {top_comp_str}" if top_comp_str else "")
                 + ")."

@@ -439,6 +439,7 @@ def test_geo_appearance_scores_only_non_brand_and_records_intent_and_sov():
             q.select.return_value = q
             q.eq.return_value = q
             q.gte.return_value = q
+            q.lte.return_value = q
             if name == "ai_visibility_metrics":
                 q.execute.return_value = SimpleNamespace(data=metrics)
             elif name == "ai_visibility_prompts":
@@ -478,6 +479,7 @@ def test_geo_appearance_thresholds_70_pass_30_warn_below_30_fail():
                 q.select.return_value = q
                 q.eq.return_value = q
                 q.gte.return_value = q
+                q.lte.return_value = q
                 data = metrics if name == "ai_visibility_metrics" else (prompts if name == "ai_visibility_prompts" else [])
                 q.execute.return_value = SimpleNamespace(data=data)
                 return q

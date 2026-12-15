@@ -249,6 +249,8 @@ def _build_ai_visibility(checks_by_id: dict[str, dict], vertical: str) -> dict[s
         "non_brand_valid_responses": ev.get("non_brand_valid_responses"),
         "non_brand_mentioned_count": ev.get("non_brand_mentioned_count"),
         "non_brand_appearance_rate": ev.get("non_brand_appearance_rate"),
+        "appearance_period": ev.get("appearance_period"),
+        "appearance_trend": ev.get("appearance_trend"),
         "non_brand_share_of_voice": ev.get("non_brand_share_of_voice"),
         "non_brand_top_competitors": enriched_top_competitors,
         "brand_presence_info": ev.get("brand_presence_info"),
@@ -789,6 +791,9 @@ def _build_client_view(
     collection_date = _fmt_br_date((audit or {}).get("finished_at"))
     if collection_date == "—":
         collection_date = None
+    period = ai_vis.get("appearance_period")
+    if period and period["rounds"]:
+        collection_date = _fmt_br_date(period["rounds"][-1]["date"])
 
     if ai_vis.get("available"):
         nb_rate = ai_vis.get("non_brand_appearance_rate")
@@ -796,7 +801,31 @@ def _build_client_view(
         nb_t = nb_t_total
         out_of_10 = int(round((float(nb_rate) * 10))) if nb_rate is not None else 0
 
-        if is_clinic:
+        if period and nb_rate is not None:
+            def percent(value):
+                return f"{value:.1%}".replace(".", ",")
+
+            rounds = period["rounds"]
+            if len(rounds) == 1:
+                sample = rounds[0]
+                opening.append(
+                    f"Em perguntas sem citar o nome, {client_name} apareceu em {percent(nb_rate)} "
+                    f"das respostas ({sample['mentioned']} de {sample['total']}). "
+                    "Há uma coleta no período."
+                )
+            else:
+                opening.append(
+                    f"Em perguntas sem citar o nome, {client_name} apareceu em média em {percent(nb_rate)} "
+                    f"das respostas de {len(rounds)} coletas "
+                    f"(intervalo de {percent(period['minimum'])} a {percent(period['maximum'])})."
+                )
+            trend = ai_vis.get("appearance_trend")
+            if trend in {"improved", "declined"}:
+                direction = "melhora" if trend == "improved" else "piora"
+                opening.append(f"Houve {direction} em relação ao período anterior, acima da variação entre coletas.")
+            elif trend == "within_variation":
+                opening.append("A diferença entre os períodos ficou dentro da variação observada entre coletas.")
+        elif is_clinic:
             opening.append(
                 f"Em perguntas informativas sobre especialidades e procedimentos sem citar o nome da clínica, "
                 f"{client_name} apareceu em cerca de {out_of_10} de cada 10 respostas ({nb_m} de {nb_t})."
@@ -944,7 +973,7 @@ def _build_client_view(
         ),
         "methodology_plain": build_client_methodology_note(
             vertical,
-            collection_date=collection_date,
+            collection_date=collection_date if not period else None,
             total_queries=valid_total_queries,
             non_brand_queries=nb_t_total if ai_vis.get("available") else None,
             active_surfaces=active_surfaces,
