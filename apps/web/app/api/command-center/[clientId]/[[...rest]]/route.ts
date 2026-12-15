@@ -11,15 +11,20 @@ type Context = { params: Promise<{ clientId: string; rest?: string[] }> }
 async function forward(req: NextRequest, { params }: Context) {
   const { clientId, rest = [] } = await params
   const isGet = req.method === 'GET' && rest.length === 0
+  const isGetCohort =
+    req.method === 'GET' && rest.length === 1 && rest[0] === 'new-vs-returning'
   const isPatchAction =
     req.method === 'PATCH' && rest.length >= 2 && rest[0] === 'action-queue'
   const isPutEconomics =
     req.method === 'PUT' && rest.length === 1 && rest[0] === 'economics'
-  if ((!isGet && !isPatchAction && !isPutEconomics) || !clientId) {
+  const isPostComplete =
+    req.method === 'POST' && rest.length === 3 && rest[0] === 'grouped-tasks' && rest[2] === 'complete'
+  if ((!isGet && !isGetCohort && !isPatchAction && !isPutEconomics && !isPostComplete) || !clientId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
   if (
     !isGet &&
+    !isGetCohort &&
     (req.headers.get('sec-fetch-site') === 'cross-site' ||
       req.headers.get('content-type')?.split(';')[0] !== 'application/json')
   ) {
@@ -29,7 +34,7 @@ async function forward(req: NextRequest, { params }: Context) {
   const access = await requireAgencyBffAuth({
     clientRef: clientId,
     exactPixelId: true,
-    allowedRoles: isGet ? undefined : ['owner', 'admin', 'member'],
+    allowedRoles: isGet || isGetCohort ? undefined : ['owner', 'admin', 'member'],
   })
   if (!access.ok) return access.response
 
@@ -40,12 +45,16 @@ async function forward(req: NextRequest, { params }: Context) {
 
   const path = isGet
     ? `/agency/v1/clients/${encodeURIComponent(clientId)}/command-center`
-    : isPutEconomics
-      ? `/agency/v1/clients/${encodeURIComponent(clientId)}/economics`
-      : `/agency/v1/clients/${encodeURIComponent(clientId)}/action-queue/${rest
-          .slice(1)
-          .map(encodeURIComponent)
-          .join('/')}`
+    : isGetCohort
+      ? `/agency/v1/clients/${encodeURIComponent(clientId)}/new-vs-returning`
+      : isPutEconomics
+        ? `/agency/v1/clients/${encodeURIComponent(clientId)}/economics`
+        : isPostComplete
+          ? `/agency/v1/clients/${encodeURIComponent(clientId)}/grouped-tasks/${encodeURIComponent(rest[1])}/complete`
+          : `/agency/v1/clients/${encodeURIComponent(clientId)}/action-queue/${rest
+              .slice(1)
+              .map(encodeURIComponent)
+              .join('/')}`
 
   const upstream = new URL(path, BASE)
   req.nextUrl.searchParams.forEach((v, k) => upstream.searchParams.set(k, v))
@@ -57,7 +66,7 @@ async function forward(req: NextRequest, { params }: Context) {
         Authorization: `Bearer ${key}`,
         'Content-Type': 'application/json',
       },
-      body: isGet ? undefined : await req.text(),
+      body: isGet || isGetCohort ? undefined : await req.text(),
       cache: 'no-store',
       redirect: 'error',
     })
@@ -74,3 +83,4 @@ async function forward(req: NextRequest, { params }: Context) {
 export const GET = forward
 export const PATCH = forward
 export const PUT = forward
+export const POST = forward

@@ -2,7 +2,7 @@
 
 import re
 from datetime import date, datetime, timezone
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -13,7 +13,7 @@ from ..database import paginate_query
 from .ai_visibility_collector import redact_pii
 
 _CPF = re.compile(r"\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b")
-_FIELDS = "id,client_id,type,scope,scope_key,text,reason,valid_from,valid_until,source,obsidian_link,created_at,updated_at,expired_at"
+_FIELDS = "id,client_id,type,scope,scope_key,text,reason,valid_from,valid_until,source,obsidian_link,notion_page_id,claim_status,created_at,updated_at,expired_at"
 
 
 class ClientMemoryInput(BaseModel):
@@ -24,8 +24,10 @@ class ClientMemoryInput(BaseModel):
     reason: str = Field(min_length=1, max_length=800)
     valid_from: date
     valid_until: date | None = None
-    source: Literal["team", "dismissal", "agency_os"] = "team"
+    source: Literal["team", "dismissal", "agency_os", "notion"] = "team"
     obsidian_link: str | None = Field(default=None, max_length=400)
+    notion_page_id: str | None = Field(default=None, max_length=120)
+    claim_status: Literal["approved", "blocked"] | None = None
 
     @model_validator(mode="after")
     def validate_entry(self):
@@ -87,3 +89,33 @@ def expire_memory(sb, client_id: str, memory_id: UUID) -> dict:
     if existing:
         return existing[0]
     raise HTTPException(404, "Memory item not found")
+
+
+def check_text_against_blocked_claims(
+    text: str | None,
+    memory_rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Return blocked claim memories whose pattern/text matches `text` (case-insensitive)."""
+    if not text or not str(text).strip():
+        return []
+    low = str(text).lower()
+    hits: list[dict[str, Any]] = []
+    for mem in memory_rows:
+        if str(mem.get("claim_status") or "").lower() != "blocked":
+            continue
+        candidate_terms: list[str] = []
+        raw_text = str(mem.get("text") or "").strip()
+        head = raw_text.split("—")[0].split("(")[0].strip()
+        if len(head) >= 4:
+            candidate_terms.append(head.lower())
+        scope_key = str(mem.get("scope_key") or "").strip()
+        if len(scope_key) >= 4:
+            candidate_terms.append(scope_key.lower())
+        if any(term in low for term in candidate_terms):
+            hits.append({
+                "id": mem.get("id"),
+                "text": mem.get("text"),
+                "reason": mem.get("reason"),
+                "notion_page_id": mem.get("notion_page_id"),
+            })
+    return hits
