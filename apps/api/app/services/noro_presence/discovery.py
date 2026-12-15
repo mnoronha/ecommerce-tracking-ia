@@ -5,7 +5,6 @@ import binascii
 import http.client
 import ipaddress
 import json
-import os
 import re
 import socket
 import ssl
@@ -18,6 +17,7 @@ import httpx
 from ...config import settings
 from ..ai_visibility_collector import redact_pii
 from ..model_router import get_model_for_task
+from .bing_webmaster import collect_bing_webmaster
 
 USER_AGENT = "NoroPresenceAudit"
 MAX_BYTES = 1_500_000
@@ -100,25 +100,9 @@ def _result_host(url: str) -> str | None:
 
 def bing_index_evidence(domain: str) -> dict:
     root = f"https://{domain}/"
-    token = os.getenv("BING_WEBMASTER_ACCESS_TOKEN")
-    evidence = {"webmaster": "unconfigured", "public_match": False}
-    if token:
-        try:
-            with httpx.Client(timeout=6, follow_redirects=False, trust_env=False) as client:
-                response = client.get(
-                    "https://ssl.bing.com/webmaster/api.svc/json/GetUrlInfo",
-                    params={"siteUrl": root, "url": json.dumps(root)},
-                    headers={"Authorization": f"Bearer {token}"},
-                )
-            evidence["webmaster"] = "unavailable"
-            if response.is_success:
-                info = response.json().get("d")
-                if isinstance(info, dict) and info.get("Url"):
-                    evidence["webmaster"] = "crawl_metadata"
-                    evidence["webmaster_http_status"] = info.get("HttpStatus")
-                    evidence["webmaster_crawl_recorded"] = bool(info.get("LastCrawledDate"))
-        except (httpx.HTTPError, ValueError, AttributeError):
-            evidence["webmaster"] = "unavailable"
+    evidence = {**collect_bing_webmaster(root), "public_match": None}
+    if evidence.get("webmaster_indexed_pages", 0) > 0:
+        return evidence
 
     hosts = {domain.removeprefix("www."), "www." + domain.removeprefix("www.")}
     query = httpx.QueryParams({"q": f"site:{domain}"})

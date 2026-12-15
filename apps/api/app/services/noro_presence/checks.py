@@ -1906,9 +1906,18 @@ def check_bing_indexing(domain: Optional[str]) -> CheckResult:
     if not domain:
         return _unknown(check_id, "Domínio público indisponível.")
     evidence = bing_index_evidence(domain)
+    indexed = evidence.get("webmaster_indexed_pages")
+    if indexed is not None and indexed > 0:
+        return _make_result(check_id, "PASS", confidence="HIGH", evidence={
+            **evidence, "reason": "O Bing Webmaster registrou páginas do site no índice.",
+        })
     if evidence["public_match"]:
         return _make_result(check_id, "PASS", confidence="MEDIUM", evidence={
             **evidence, "reason": "O domínio apareceu em um resultado orgânico da busca pública do Bing.",
+        })
+    if indexed == 0:
+        return _make_result(check_id, "WARN", confidence="MEDIUM", evidence={
+            **evidence, "reason": "A última medição disponível do Bing Webmaster registrou zero páginas no índice.",
         })
     return _unknown(check_id, "A busca pública não confirmou a presença no índice.", evidence)
 
