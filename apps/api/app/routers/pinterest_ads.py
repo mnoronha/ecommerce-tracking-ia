@@ -14,7 +14,7 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException
 
-from ..database import get_supabase
+from ..database import get_supabase, paginate_query
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/pinterest-ads", tags=["pinterest_ads"])
@@ -165,17 +165,18 @@ def pinterest_overview(
     }
 
     # ── CAPI health — all paid online orders in period ────────────────────────
-    capi_rows = (
-        sb.table("orders")
-        .select("pinterest_sent, pinterest_last_error")
-        .eq("client_id", client_uuid)
-        .eq("financial_status", "paid")
-        .gt("total_price", 0)
-        .or_("utm_source.is.null,utm_source.not.in.(pos,draft)")
-        .gte("created_at", d_start.isoformat())
-        .lt("created_at",  end_excl)
-        .execute()
-    ).data or []
+    capi_rows = paginate_query(
+        lambda: (
+            sb.table("orders")
+            .select("id, pinterest_sent, pinterest_last_error")
+            .eq("client_id", client_uuid)
+            .eq("financial_status", "paid")
+            .gt("total_price", 0)
+            .or_("utm_source.is.null,utm_source.not.in.(pos,draft)")
+            .gte("created_at", d_start.isoformat())
+            .lt("created_at",  end_excl)
+        )
+    )
 
     capi_sent   = sum(1 for r in capi_rows if r.get("pinterest_sent") is True)
     capi_failed = sum(

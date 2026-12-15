@@ -19,7 +19,7 @@ from typing import Optional
 
 import httpx
 
-from ..database import get_supabase
+from ..database import get_supabase, paginate_query
 
 logger = logging.getLogger(__name__)
 
@@ -67,27 +67,29 @@ def _check_one_client(client: dict) -> list[dict]:
 
     # ── Revenue 24h vs avg of trailing 7d ──────────────────────────────────────
     try:
-        recent = (
-            sb.table("orders")
-            .select("total_price")
-            .eq("client_id", client_id)
-            .eq("financial_status", "paid")
-            .gt("total_price", 0)
-            .gte("created_at", last_24h.isoformat())
-            .execute()
-        ).data or []
+        recent = paginate_query(
+            lambda: (
+                sb.table("orders")
+                .select("id, total_price")
+                .eq("client_id", client_id)
+                .eq("financial_status", "paid")
+                .gt("total_price", 0)
+                .gte("created_at", last_24h.isoformat())
+            )
+        )
         recent_rev = sum(float(o["total_price"]) for o in recent)
 
-        baseline = (
-            sb.table("orders")
-            .select("total_price, created_at")
-            .eq("client_id", client_id)
-            .eq("financial_status", "paid")
-            .gt("total_price", 0)
-            .gte("created_at", prev_7d_start.isoformat())
-            .lt("created_at", prev_7d_end.isoformat())
-            .execute()
-        ).data or []
+        baseline = paginate_query(
+            lambda: (
+                sb.table("orders")
+                .select("id, total_price, created_at")
+                .eq("client_id", client_id)
+                .eq("financial_status", "paid")
+                .gt("total_price", 0)
+                .gte("created_at", prev_7d_start.isoformat())
+                .lt("created_at", prev_7d_end.isoformat())
+            )
+        )
         baseline_rev_avg = sum(float(o["total_price"]) for o in baseline) / 7.0 if baseline else 0
 
         if baseline_rev_avg > 0:
@@ -223,15 +225,16 @@ def _check_capi_health_one_client(client: dict) -> Optional[dict]:
     last_hour = now - timedelta(hours=1)
 
     try:
-        rows = (
-            sb.table("orders")
-            .select("id, capi_sent, capi_last_error")
-            .eq("client_id", client_id)
-            .eq("financial_status", "paid")
-            .gt("total_price", 0)
-            .gte("created_at", last_hour.isoformat())
-            .execute()
-        ).data or []
+        rows = paginate_query(
+            lambda: (
+                sb.table("orders")
+                .select("id, capi_sent, capi_last_error")
+                .eq("client_id", client_id)
+                .eq("financial_status", "paid")
+                .gt("total_price", 0)
+                .gte("created_at", last_hour.isoformat())
+            )
+        )
     except Exception as exc:
         logger.debug("capi health probe failed for %s: %s", pixel_id, exc)
         return None

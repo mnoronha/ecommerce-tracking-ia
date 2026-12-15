@@ -22,7 +22,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 
-from ..database import get_supabase
+from ..database import get_supabase, paginate_query
 from ..services import crypto
 from .meta_ads import _pick_action
 
@@ -414,15 +414,16 @@ def probabilistic_match(client_uuid: str, days: int = 30) -> dict:
     cutoff_iso = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
 
     # Step 1: load eligible orders
-    orders = (
-        sb.table("orders")
-        .select("id, created_at, utm_source, utm_campaign, visitor_id")
-        .eq("client_id", client_uuid)
-        .eq("financial_status", "paid")
-        .gt("total_price", 0)
-        .gte("created_at", cutoff_iso)
-        .execute()
-    ).data or []
+    orders = paginate_query(
+        lambda: (
+            sb.table("orders")
+            .select("id, created_at, utm_source, utm_campaign, visitor_id")
+            .eq("client_id", client_uuid)
+            .eq("financial_status", "paid")
+            .gt("total_price", 0)
+            .gte("created_at", cutoff_iso)
+        )
+    )
 
     if not orders:
         return {"orders_scanned": 0, "matched": 0, "skipped_has_utm": 0, "no_data": 0}
@@ -442,13 +443,16 @@ def probabilistic_match(client_uuid: str, days: int = 30) -> dict:
         return {"orders_scanned": len(orders), "matched": 0, "skipped_has_utm": skipped_has_utm, "no_data": 0}
 
     # Step 2: load all ad-day rows for the period — keyed by date
-    attr_rows = (
-        sb.table("meta_ad_attributions")
-        .select("date, ad_id, ad_name, campaign_id, campaign_name, clicks, spend")
-        .eq("client_id", client_uuid)
-        .gte("date", (datetime.now(timezone.utc).date() - timedelta(days=days)).isoformat())
-        .execute()
-    ).data or []
+    attr_rows = paginate_query(
+        lambda: (
+            sb.table("meta_ad_attributions")
+            .select("date, ad_id, ad_name, campaign_id, campaign_name, clicks, spend")
+            .eq("client_id", client_uuid)
+            .gte("date", (datetime.now(timezone.utc).date() - timedelta(days=days)).isoformat())
+            .order("ad_id")
+        ),
+        order_by=None,
+    )
 
     by_date: dict[str, list[dict]] = {}
     for r in attr_rows:

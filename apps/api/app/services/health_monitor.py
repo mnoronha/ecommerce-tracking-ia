@@ -25,7 +25,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from ..config import settings
-from ..database import get_supabase
+from ..database import get_supabase, paginate_query
 from . import resend as email_service
 from . import notify as _notify
 
@@ -115,15 +115,15 @@ def _collect_snippet_health(sb, client_id: str, day_start: str, day_end: str) ->
 
 def _collect_visitor_coverage(sb, client_id: str, day_start: str, day_end: str) -> dict:
     # Fetch visitors active yesterday — select only the id + identifier columns
-    r = (
-        sb.table("visitors")
-        .select("id, fbp, fbc, gclid, ga_client_id")
-        .eq("client_id", client_id)
-        .gte("last_seen_at", day_start)
-        .lt("last_seen_at", day_end)
-        .execute()
+    rows = paginate_query(
+        lambda: (
+            sb.table("visitors")
+            .select("id, fbp, fbc, gclid, ga_client_id")
+            .eq("client_id", client_id)
+            .gte("last_seen_at", day_start)
+            .lt("last_seen_at", day_end)
+        )
     )
-    rows  = r.data or []
     total = len(rows)
     return {
         "total":     total,
@@ -137,21 +137,21 @@ def _collect_visitor_coverage(sb, client_id: str, day_start: str, day_end: str) 
 
 
 def _collect_orders_health(sb, client_id: str, day_start: str, day_end: str) -> dict:
-    r = (
-        sb.table("orders")
-        .select(
-            "platform_order_number, financial_status, utm_source, utm_medium, "
-            "total_price, capi_sent, capi_last_error, google_sent, google_last_error, "
-            "google_match_type, tiktok_sent, tiktok_last_error, browser_ip, browser_ua"
+    rows = paginate_query(
+        lambda: (
+            sb.table("orders")
+            .select(
+                "id, platform_order_number, financial_status, utm_source, utm_medium, "
+                "total_price, capi_sent, capi_last_error, google_sent, google_last_error, "
+                "google_match_type, tiktok_sent, tiktok_last_error, browser_ip, browser_ua"
+            )
+            .eq("client_id", client_id)
+            .gte("created_at", day_start)
+            .lt("created_at", day_end)
+            .not_.is_("platform_order_number", "null")
+            .neq("platform_order_number", "")
         )
-        .eq("client_id", client_id)
-        .gte("created_at", day_start)
-        .lt("created_at", day_end)
-        .not_.is_("platform_order_number", "null")
-        .neq("platform_order_number", "")
-        .execute()
     )
-    rows = r.data or []
 
     paid_pos_count = 0
     voided_count   = 0

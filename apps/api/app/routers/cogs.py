@@ -17,7 +17,7 @@ from typing import List, Optional
 from fastapi import APIRouter, BackgroundTasks, Body, HTTPException
 from pydantic import BaseModel
 
-from ..database import get_supabase
+from ..database import get_supabase, paginate_query
 from ..services import profitability
 
 logger = logging.getLogger(__name__)
@@ -191,14 +191,15 @@ def coverage_report(pixel_id: str, days: int = 30):
     sb = get_supabase()
     cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
 
-    orders = (
-        sb.table("orders")
-        .select("id, total_price, gross_profit, financial_status")
-        .eq("client_id", client_uuid)
-        .eq("financial_status", "paid")
-        .gte("created_at", cutoff)
-        .execute()
-    ).data or []
+    orders = paginate_query(
+        lambda: (
+            sb.table("orders")
+            .select("id, total_price, gross_profit, financial_status")
+            .eq("client_id", client_uuid)
+            .eq("financial_status", "paid")
+            .gte("created_at", cutoff)
+        )
+    )
 
     total_orders     = len(orders)
     with_margin      = sum(1 for o in orders if o.get("gross_profit") is not None)

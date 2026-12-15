@@ -12,7 +12,7 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException
 
-from ..database import get_supabase
+from ..database import get_supabase, paginate_query
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -201,12 +201,13 @@ def shopify_revenue(
         for i in range(0, len(paid_ids), 500):
             chunk = paid_ids[i : i + 500]
             try:
-                items = (
-                    sb.table("order_items")
-                    .select("name, sku, quantity, line_total")
-                    .in_("order_id", chunk)
-                    .execute()
-                ).data or []
+                items = paginate_query(
+                    lambda c=chunk: (
+                        sb.table("order_items")
+                        .select("id, name, sku, quantity, line_total")
+                        .in_("order_id", c)
+                    )
+                )
                 for it in items:
                     name = (it.get("name") or "Produto desconhecido").strip()
                     if name not in products_map:

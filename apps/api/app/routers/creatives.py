@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException
 
-from ..database import get_supabase
+from ..database import get_supabase, paginate_query
 from ..services import creative_intelligence, creative_sync, crypto
 
 logger = logging.getLogger(__name__)
@@ -55,13 +55,16 @@ def list_creatives(
         since = (datetime.now(timezone.utc).date() - timedelta(days=days)).isoformat()
         until = None
 
-    creatives = (
-        sb.table("ad_creatives")
-        .select("ad_id, ad_name, campaign_id, image_url, thumbnail_url, "
-                "body, headline, call_to_action, effective_status, last_synced_at")
-        .eq("client_id", client_uuid)
-        .execute()
-    ).data or []
+    creatives = paginate_query(
+        lambda: (
+            sb.table("ad_creatives")
+            .select("ad_id, ad_name, campaign_id, image_url, thumbnail_url, "
+                    "body, headline, call_to_action, effective_status, last_synced_at")
+            .eq("client_id", client_uuid)
+            .order("ad_id")
+        ),
+        order_by=None,
+    )
     if not creatives:
         return {"days": days, "creatives": [], "total_spend": 0, "total_revenue": 0}
 
@@ -71,16 +74,17 @@ def list_creatives(
     perf_rows: list[dict] = []
     for i in range(0, len(ad_ids), 200):
         chunk = ad_ids[i:i + 200]
-        q = (
-            sb.table("meta_ad_attributions")
-            .select("ad_id, spend, clicks, impressions, purchases, purchase_value")
-            .eq("client_id", client_uuid)
-            .gte("date", since)
-        )
-        if until:
-            q = q.lte("date", until)
-        r = q.in_("ad_id", chunk).execute()
-        perf_rows.extend(r.data or [])
+        def _build_perf(c=chunk):
+            q = (
+                sb.table("meta_ad_attributions")
+                .select("ad_id, spend, clicks, impressions, purchases, purchase_value")
+                .eq("client_id", client_uuid)
+                .gte("date", since)
+            )
+            if until:
+                q = q.lte("date", until)
+            return q.in_("ad_id", c).order("ad_id")
+        perf_rows.extend(paginate_query(_build_perf, order_by=None))
 
     agg: dict[str, dict] = {}
     for r in perf_rows:

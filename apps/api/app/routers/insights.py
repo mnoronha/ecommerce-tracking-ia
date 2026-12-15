@@ -7,7 +7,7 @@ import logging
 from fastapi import APIRouter, BackgroundTasks, HTTPException
 from pydantic import BaseModel
 
-from ..database import get_supabase
+from ..database import get_supabase, paginate_query
 from ..services import ai_analyst, alerts, notify as _notify, reports, spend_sync
 from ..services.writer import resolve_client_uuid
 
@@ -409,17 +409,17 @@ def get_campaign_products(
     p_end   = end   + "T23:59:59+00:00"
 
     # ── Tentativa 1: orders → order_items (server-side, mais confiável) ───────
-    orders_res = (
-        sb.table("orders")
-        .select("id, utm_campaign, utm_source, utm_medium, order_items(name, quantity, unit_price, line_total)")
-        .eq("client_id", client_uuid)
-        .eq("financial_status", "paid")
-        .gt("total_price", 0)
-        .gte("created_at", p_start)
-        .lte("created_at", p_end)
-        .execute()
+    orders = paginate_query(
+        lambda: (
+            sb.table("orders")
+            .select("id, utm_campaign, utm_source, utm_medium, order_items(name, quantity, unit_price, line_total)")
+            .eq("client_id", client_uuid)
+            .eq("financial_status", "paid")
+            .gt("total_price", 0)
+            .gte("created_at", p_start)
+            .lte("created_at", p_end)
+        )
     )
-    orders = orders_res.data or []
     has_items = any(o.get("order_items") for o in orders)
 
     if has_items:

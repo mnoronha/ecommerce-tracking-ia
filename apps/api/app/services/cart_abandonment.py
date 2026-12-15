@@ -15,7 +15,7 @@ Cheap: bounded to last 48h. Idempotent.
 import logging
 from datetime import datetime, timedelta, timezone
 
-from ..database import get_supabase
+from ..database import get_supabase, paginate_query
 
 logger = logging.getLogger(__name__)
 
@@ -51,14 +51,15 @@ def _mark_abandoned(sb) -> int:
     visitor_ids = list({r["visitor_id"] for r in rows if r.get("visitor_id")})
     purchases_by_visitor: dict[str, str] = {}
     if visitor_ids:
-        purchases = (
-            sb.table("orders")
-            .select("visitor_id, created_at")
-            .in_("visitor_id", visitor_ids)
-            .gte("created_at", lookback)
-            .execute()
+        purchases = paginate_query(
+            lambda: (
+                sb.table("orders")
+                .select("id, visitor_id, created_at")
+                .in_("visitor_id", visitor_ids)
+                .gte("created_at", lookback)
+            )
         )
-        for o in (purchases.data or []):
+        for o in purchases:
             v = o.get("visitor_id")
             if v and v not in purchases_by_visitor:
                 purchases_by_visitor[v] = o["created_at"]
@@ -110,13 +111,14 @@ def _mark_recovered(sb) -> int:
     visitor_ids = list({r["visitor_id"] for r in rows if r.get("visitor_id")})
     purchases: list[dict] = []
     if visitor_ids:
-        purchases = (
-            sb.table("orders")
-            .select("id, visitor_id, created_at")
-            .in_("visitor_id", visitor_ids)
-            .gte("created_at", lookback)
-            .execute()
-        ).data or []
+        purchases = paginate_query(
+            lambda: (
+                sb.table("orders")
+                .select("id, visitor_id, created_at")
+                .in_("visitor_id", visitor_ids)
+                .gte("created_at", lookback)
+            )
+        )
 
     # First purchase per visitor wins (recovers the earliest abandoned cart).
     first_order_by_visitor: dict[str, dict] = {}

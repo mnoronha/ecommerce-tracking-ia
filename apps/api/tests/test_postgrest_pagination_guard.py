@@ -270,45 +270,9 @@ _SAFE_PAGINATION_TOKENS = (
     "count='exact'",
 )
 
-# Existing legacy call sites tracked for prioritized cleanup (shrink-only allowlist).
-# Any NEW unpaginated query on a high-volume table — or regression in core modules —
-# fails CI immediately.
-_LEGACY_UNPAGINATED_ALLOWLIST = frozenset({
-    ("app/core/tracking_ingestion.py", "_batch_duplicates", "tracking_events"),
-    ("app/routers/cogs.py", "coverage_report", "orders"),
-    ("app/routers/creatives.py", "list_creatives", "ad_creatives"),
-    ("app/routers/creatives.py", "list_creatives", "meta_ad_attributions"),
-    ("app/routers/diagnostics.py", "get_diagnostics", "orders"),
-    ("app/routers/google_ads_dashboard.py", "google_overview", "order_items"),
-    ("app/routers/insights.py", "get_campaign_products", "orders"),
-    ("app/routers/journey.py", "_fetch_paid_orders_with_items", "order_items"),
-    ("app/routers/journey.py", "_fetch_paid_orders_with_items", "orders"),
-    ("app/routers/journey.py", "by_ad", "ad_creatives"),
-    ("app/routers/journey.py", "by_declared_source", "orders"),
-    ("app/routers/journey.py", "by_meta_attribution", "meta_ad_attributions"),
-    ("app/routers/journey.py", "by_meta_attribution", "orders"),
-    ("app/routers/pinterest_ads.py", "pinterest_overview", "orders"),
-    ("app/routers/shopify_revenue.py", "shopify_revenue", "order_items"),
-    ("app/routers/tiktok_ads.py", "tiktok_overview", "orders"),
-    ("app/services/anomalies.py", "_check_capi_health_one_client", "orders"),
-    ("app/services/anomalies.py", "_check_one_client", "orders"),
-    ("app/services/attribution_engine.py", "get_summary", "order_attributions"),
-    ("app/services/attribution_engine.py", "recompute_for_client", "visitors"),
-    ("app/services/capi_retry.py", "retry_failed_capi", "orders"),
-    ("app/services/cart_abandonment.py", "_mark_abandoned", "orders"),
-    ("app/services/cart_abandonment.py", "_mark_recovered", "orders"),
-    ("app/services/creative_intelligence.py", "_fetch_ad_performance", "ad_creatives"),
-    ("app/services/creative_intelligence.py", "_fetch_ad_performance", "meta_ad_attributions"),
-    ("app/services/health_monitor.py", "_collect_orders_health", "orders"),
-    ("app/services/health_monitor.py", "_collect_visitor_coverage", "visitors"),
-    ("app/services/meta_attribution_sync.py", "probabilistic_match", "meta_ad_attributions"),
-    ("app/services/meta_attribution_sync.py", "probabilistic_match", "orders"),
-    ("app/services/profitability.py", "backfill_items_from_events", "order_items"),
-    ("app/services/profitability.py", "backfill_items_from_events", "orders"),
-    ("app/services/profitability.py", "recompute_all_orders", "order_items"),
-    ("app/services/report_builder.py", "_fetch_meta_creatives", "ad_creatives"),
-    ("app/services/shopify_sync.py", "_fetch_existing_orders_map", "orders"),
-})
+# All P1/P2/P3 high-volume PostgREST queries have been migrated to `paginate_query`
+# or explicit `.limit()` bounds — this allowlist must remain empty.
+_LEGACY_UNPAGINATED_ALLOWLIST: frozenset[tuple[str, str, str]] = frozenset()
 
 
 def _scan_unpaginated_high_volume_queries(api_root: Path) -> set[tuple[str, str, str]]:
@@ -335,7 +299,7 @@ def _scan_unpaginated_high_volume_queries(api_root: Path) -> set[tuple[str, str,
                     if tbl not in _HIGH_VOLUME_TABLES:
                         continue
                     w_start = max(0, node.lineno - 6)
-                    w_end = min(len(lines), node.lineno + 18)
+                    w_end = min(len(lines), node.lineno + 24)
                     window = "\n".join(lines[w_start:w_end])
                     after_window = "\n".join(
                         lines[max(0, node.lineno - 1) : min(len(lines), node.lineno + 10)]

@@ -15,7 +15,7 @@ Called from writer.write_order after the order row is upserted.
 import logging
 from typing import Optional
 
-from ..database import get_supabase
+from ..database import get_supabase, paginate_query
 from ..models.events import NormalizedEvent
 
 logger = logging.getLogger(__name__)
@@ -243,13 +243,14 @@ def backfill_items_from_events(client_uuid: str, pixel_id: str, days: int = 365)
     cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
 
     # Orders in scope. Pull a moderately wide window — caller controls `days`.
-    orders = (
-        sb.table("orders")
-        .select("id, platform_order_id, total_price, currency")
-        .eq("client_id", client_uuid)
-        .gte("created_at", cutoff)
-        .execute()
-    ).data or []
+    orders = paginate_query(
+        lambda: (
+            sb.table("orders")
+            .select("id, platform_order_id, total_price, currency")
+            .eq("client_id", client_uuid)
+            .gte("created_at", cutoff)
+        )
+    )
     if not orders:
         return {"orders_scanned": 0, "items_inserted": 0, "skipped_existing": 0, "no_event": 0}
 
@@ -259,12 +260,13 @@ def backfill_items_from_events(client_uuid: str, pixel_id: str, days: int = 365)
     existing_with_items: set[str] = set()
     for i in range(0, len(order_ids), 500):
         chunk = order_ids[i : i + 500]
-        r = (
-            sb.table("order_items")
-            .select("order_id")
-            .in_("order_id", chunk)
-            .execute()
-        ).data or []
+        r = paginate_query(
+            lambda c=chunk: (
+                sb.table("order_items")
+                .select("id, order_id")
+                .in_("order_id", c)
+            )
+        )
         for row in r:
             existing_with_items.add(row["order_id"])
 
@@ -383,13 +385,14 @@ def recompute_all_orders(client_uuid: str, days: int = 365) -> dict:
     sb     = get_supabase()
     cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
 
-    items = (
-        sb.table("order_items")
-        .select("order_id, sku, platform_product_id, quantity, line_total, unit_price")
-        .eq("client_id", client_uuid)
-        .gte("created_at", cutoff)
-        .execute()
-    ).data or []
+    items = paginate_query(
+        lambda: (
+            sb.table("order_items")
+            .select("id, order_id, sku, platform_product_id, quantity, line_total, unit_price")
+            .eq("client_id", client_uuid)
+            .gte("created_at", cutoff)
+        )
+    )
 
     if not items:
         return {"updated": 0, "skipped": 0, "missing_cost": 0}
