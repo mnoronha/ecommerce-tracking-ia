@@ -124,3 +124,80 @@ def test_shadow_rules_op05_op06_op09_and_feed_gtin_with_explainable_impact():
     op05_no_margin = [f for f in findings_no_margin if f["rule_code"] == "OP-05"][0]
     assert op05_no_margin["estimated_impact_brl"] is None
     assert op05_no_margin["evidence"]["impact_status"] == "impacto não estimado"
+
+
+def test_promote_shadow_deduplicates_by_parent_and_includes_op05_actions():
+    from app.core.product_daily_facts import OP05_SUGGESTED_ACTIONS, promote_shadow_to_action_queue
+
+    class _FakeQ:
+        def __init__(self, rows, table_name, store):
+            self._rows = list(rows)
+            self._t = table_name
+            self._s = store
+            self._upsert_rows = None
+
+        def select(self, *_a, **_k): return self
+        def eq(self, *_a, **_k): return self
+        def in_(self, *_a, **_k): return self
+        def order(self, *_a, **_k): return self
+        def range(self, a, b):
+            self._rows = self._rows[a : b + 1]
+            return self
+        def upsert(self, rows, **_k):
+            self._upsert_rows = rows
+            return self
+        def execute(self):
+            if self._upsert_rows is not None:
+                self._s.setdefault(self._t, []).extend(self._upsert_rows)
+                return type("R", (), {"data": self._upsert_rows})()
+            return type("R", (), {"data": self._rows})()
+
+    class _FakeSB:
+        def __init__(self, tables):
+            self.tables = tables
+            self.upserted = {}
+
+        def table(self, name):
+            return _FakeQ(self.tables.get(name, []), name, self.upserted)
+
+    sb = _FakeSB({
+        "shadow_opportunities": [
+            {
+                "rule_code": "OP-05",
+                "subject_type": "shopify_parent_product",
+                "subject_id": "prod-1",
+                "title": "Produto 1",
+                "estimated_impact_brl": None,
+                "evidence": {"units_sold_30d": 10, "revenue_v2_30d": 2000.0, "ads_cost_30d": 5.0, "ads_cost_share_pct": 0.1, "ads_clicks_30d": 10},
+            },
+            {
+                "rule_code": "FEED-GTIN",
+                "subject_type": "shopify_variant",
+                "subject_id": "var-1a",
+                "title": "Produto 1 - 40",
+                "estimated_impact_brl": None,
+                "evidence": {"quality_flags": ["gtin_conflict"], "units_sold_30d": 2, "revenue_v2_30d": 400.0},
+            },
+        ],
+        "catalog_variants": [
+            {"source_variant_id": "var-1a", "source_product_id": "prod-1", "title": "Produto 1 - 40"},
+        ],
+        "internal_action_queue": [
+            {
+                "action_key": "shopify_product:prod-1",
+                "subject_type": "shopify_product",
+                "subject_id": "prod-1",
+                "state": "APPROVED",
+                "evidence": {"rules": {"OP-01": {"produto": "Produto 1", "estimativa_mensal": 100.0}}},
+            }
+        ],
+    })
+
+    res = promote_shadow_to_action_queue("cid-1", "lk-sneakers", sb=sb)
+    assert res["merged_with_existing"] == 1
+    assert res["inserted_new"] == 0
+    up = sb.upserted["internal_action_queue"][0]
+    assert up["state"] == "APPROVED"
+    assert set(up["evidence"]["rules"].keys()) == {"OP-01", "OP-05", "FEED-GTIN"}
+    assert up["evidence"]["rules"]["OP-05"]["actions_suggested"] == list(OP05_SUGGESTED_ACTIONS)
+    assert up["evidence"]["rules"]["OP-05"]["ads_write"] is False
