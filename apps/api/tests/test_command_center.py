@@ -210,3 +210,47 @@ def test_account_restriction_never_suppresses_queue_and_all_active_items_are_gro
     active_keys = {it["action_key"] for it in enriched if not it.get("memory_suppressed")}
     assert active_keys.issubset(grouped_action_keys), "Every active item must belong to a grouped task"
     assert any(t["group_key"] == "other_adjustments" for t in tasks)
+
+
+def test_ga4_overcapture_above_110_triggers_attention_and_grouped_task():
+    from datetime import datetime, timezone
+    from app.core.command_center import _build_tracking_status, build_grouped_tasks
+
+    today_str = datetime.now(timezone.utc).date().isoformat()
+    online_7d = [
+        {
+            "date": today_str,
+            "orders_count": 76,
+            "ga4_purchases": 87,
+            "pixel_purchase_events": 0,
+            "ga4_dispatch_sent": 0,
+            "ga4_dispatch_failed": 0,
+            "webhooks_received": 520,
+            "webhooks_rejected": 0,
+            "notes": {},
+        }
+    ]
+    ts = _build_tracking_status(online_7d, [], 0)
+    assert ts["status"] == "ATTENTION"
+    assert ts["capture_alert"] is True
+    assert ts["capture_rate_7d"] == round(87 / 76, 4)
+
+    tasks = build_grouped_tasks([], tracking_status=ts, account_meta={"ga4_property_id": "348553567", "google_ads_customer_id": "162-897-1213"})
+    ga4_task = next((t for t in tasks if t["group_key"] == "ga4_duplicate_purchase"), None)
+    assert ga4_task is not None
+    assert ga4_task["title"] == "Corrigir compra duplicada no GA4"
+    assert ga4_task["channel"]
+    assert len(ga4_task["steps"]) >= 3
+    assert ga4_task["how_to_measure"]
+
+
+def test_pixel_paused_status_from_core_data_sources():
+    from datetime import datetime, timezone
+    from app.core.command_center import _build_tracking_status
+
+    today_str = datetime.now(timezone.utc).date().isoformat()
+    sources = [{"source_system": "pixel", "source_state": "PAUSED", "health_state": "PAUSED", "last_data_at": "2026-10-15T15:58:59+00:00"}]
+    online_7d = [{"date": today_str, "orders_count": 20, "ga4_purchases": 19, "pixel_purchase_events": 0, "notes": {}}]
+    ts = _build_tracking_status(online_7d, sources, 0)
+    assert ts["pixel_status"] == "PAUSED"
+    assert ts["pixel_paused_since"] == "2026-10-15"

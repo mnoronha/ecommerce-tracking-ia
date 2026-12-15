@@ -82,7 +82,7 @@ def fetch_overview(
             {"name": "activeUsers"},
             {"name": "conversions"},
             {"name": "purchaseRevenue"},
-            {"name": "transactions"},
+            {"name": "ecommercePurchases"},
         ],
         "orderBys": [{"metric": {"metricName": "sessions"}, "desc": True}],
         "limit": 20,
@@ -192,7 +192,7 @@ def fetch_purchase_revenue(
         "dateRanges": [{"startDate": start_date.isoformat(), "endDate": end_date.isoformat()}],
         "metrics": [
             {"name": "purchaseRevenue"},
-            {"name": "transactions"},
+            {"name": "ecommercePurchases"},
         ],
         "metricAggregations": ["TOTAL"],
     }

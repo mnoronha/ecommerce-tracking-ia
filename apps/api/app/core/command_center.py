@@ -293,6 +293,44 @@ def _summarize_reconciliation_scope(rows: list[dict[str, Any]]) -> dict[str, Any
     }
 
 
+def _compute_tracking_health_status(
+    *,
+    has_online_rows: bool,
+    orders_7d: int,
+    cap_rate: Optional[float],
+    wh_rej_pct: Optional[float],
+    wh_recv: int,
+    ss_failed: int,
+    pix_health: Optional[str],
+    ga4_health: Optional[str],
+    open_tracking_alerts: int,
+) -> tuple[str, bool, Optional[str]]:
+    """Compute tracking card health status and >110% over-capture alert."""
+    capture_alert = bool(cap_rate is not None and cap_rate > 1.10 and orders_7d >= 10)
+    capture_alert_reason = (
+        "Captura GA4 acima de 110% dos pedidos pagos (possível duplicidade ou inclusão de pedidos cancelados/pendentes)."
+        if capture_alert
+        else None
+    )
+    status = "HEALTHY"
+    if not has_online_rows:
+        status = "NO_DATA"
+    elif (
+        open_tracking_alerts > 0
+        or (wh_rej_pct is not None and wh_rej_pct > 5.0 and wh_recv >= 20)
+        or (cap_rate is not None and cap_rate < 0.50 and orders_7d >= 10)
+        or ga4_health == "FAILED"
+    ):
+        status = "DEGRADED"
+    elif (
+        (cap_rate is not None and (cap_rate < 0.70 or cap_rate > 1.10) and orders_7d >= 10)
+        or ss_failed > 0
+        or pix_health in ("FAILED", "DELAYED")
+    ):
+        status = "ATTENTION"
+    return status, capture_alert, capture_alert_reason
+
+
 def _build_tracking_status(
     online_rows_7d: list[dict[str, Any]],
     sources: list[dict[str, Any]],
@@ -304,7 +342,11 @@ def _build_tracking_status(
             "orders_7d": None,
             "ga4_purchases_7d": None,
             "pixel_purchases_7d": None,
+            "pixel_status": None,
+            "pixel_paused_since": None,
             "capture_rate_7d": None,
+            "capture_alert": False,
+            "capture_alert_reason": None,
             "ga4_dispatch_sent_7d": 0,
             "ga4_dispatch_failed_7d": 0,
             "lgpd_no_consent_7d": 0,
@@ -338,38 +380,45 @@ def _build_tracking_status(
 
     wh_rej_pct = round(wh_rej / wh_recv * 100.0, 2) if wh_recv > 0 else None
 
-    pix_health = next(
-        (str(s.get("health_state") or "").upper() for s in sources if s.get("source_system") == "pixel"),
-        None,
-    )
+    pix_source = next((s for s in sources if s.get("source_system") == "pixel"), None)
+    pix_health = str(pix_source.get("health_state") or "").upper() if pix_source else None
     ga4_health = next(
         (str(s.get("health_state") or "").upper() for s in sources if s.get("source_system") == "ga4"),
         None,
     )
 
-    status = "HEALTHY"
-    if not online_rows_7d:
-        status = "NO_DATA"
-    elif (
-        open_tracking_alerts > 0
-        or (wh_rej_pct is not None and wh_rej_pct > 5.0 and wh_recv >= 20)
-        or (cap_rate is not None and cap_rate < 0.50 and orders_7d >= 10)
-        or ga4_health == "FAILED"
+    status, capture_alert, capture_alert_reason = _compute_tracking_health_status(
+        has_online_rows=bool(online_rows_7d),
+        orders_7d=orders_7d,
+        cap_rate=cap_rate,
+        wh_rej_pct=wh_rej_pct,
+        wh_recv=wh_recv,
+        ss_failed=ss_failed,
+        pix_health=pix_health,
+        ga4_health=ga4_health,
+        open_tracking_alerts=open_tracking_alerts,
+    )
+
+    pix_status: Optional[str] = None
+    pix_paused_since: Optional[str] = None
+    if pix_source and (
+        str(pix_source.get("source_state") or "").upper() == "PAUSED"
+        or pix_health == "PAUSED"
     ):
-        status = "DEGRADED"
-    elif (
-        (cap_rate is not None and (cap_rate < 0.70 or cap_rate > 1.25) and orders_7d >= 10)
-        or ss_failed > 0
-        or pix_health in ("FAILED", "DELAYED")
-    ):
-        status = "ATTENTION"
+        pix_status = "PAUSED"
+        if pix_source.get("last_data_at"):
+            pix_paused_since = str(pix_source["last_data_at"])[:10]
 
     return {
         "status": status,
         "orders_7d": orders_7d if online_rows_7d else None,
         "ga4_purchases_7d": ga4_purch_7d,
         "pixel_purchases_7d": pix_purch_7d,
+        "pixel_status": pix_status,
+        "pixel_paused_since": pix_paused_since,
         "capture_rate_7d": cap_rate,
+        "capture_alert": capture_alert,
+        "capture_alert_reason": capture_alert_reason,
         "ga4_dispatch_sent_7d": ss_sent,
         "ga4_dispatch_failed_7d": ss_failed,
         "lgpd_no_consent_7d": no_consent,
@@ -537,6 +586,7 @@ def build_grouped_tasks(
     sellable_outside_feed: Optional[list[dict[str, Any]]] = None,
     account_meta: Optional[dict[str, Any]] = None,
     executions_by_key: Optional[dict[str, dict[str, Any]]] = None,
+    tracking_status: Optional[dict[str, Any]] = None,
 ) -> list[dict[str, Any]]:
     """Group homogeneous action queue items into detailed, traceable task cards (zero Ads writes)."""
     meta = account_meta or {}
@@ -544,6 +594,7 @@ def build_grouped_tasks(
     g_cid = meta.get("google_ads_customer_id") or "não vinculado"
     m_act = meta.get("meta_ad_account_id") or "não vinculado"
     mc_id = meta.get("merchant_center_id") or "não vinculado"
+    ga4_id = meta.get("ga4_property_id") or "não vinculado"
 
     pmax_items: list[dict[str, Any]] = []
     gtin_items: list[dict[str, Any]] = []
@@ -782,6 +833,46 @@ def build_grouped_tasks(
             "ads_write": False,
         }))
 
+    ts = tracking_status or {}
+    cap_rate = ts.get("capture_rate_7d")
+    orders_7d = ts.get("orders_7d") or 0
+    ga4_p_7d = ts.get("ga4_purchases_7d")
+    if cap_rate is not None and cap_rate > 1.10 and orders_7d >= 10:
+        cap_pct = round(float(cap_rate) * 100.0, 1)
+        tasks.append(_with_exec({
+            "group_key": "ga4_duplicate_purchase",
+            "title": "Corrigir compra duplicada no GA4",
+            "description": (
+                "Taxa de captura GA4 acima de 110% em relação aos pedidos pagos da Shopify. "
+                "Auditar origem do evento purchase e ação importada no Google Ads."
+            ),
+            "channel": "GA4 + Shopify + Google Ads",
+            "account_label": f"GA4 {ga4_id} · Google {g_cid}",
+            "campaign_type": "Mensuração / Conversões (App Google & YouTube + Google Ads)",
+            "steps": [
+                "No GA4 (Explorar / DebugView), conferir se há eventos purchase com transaction_id duplicado ou disparando em pedidos pendentes/cancelados (thank-you page vs server-side).",
+                "Garantir na Shopify (app Google & YouTube, Custom Pixels e GTM) que apenas uma origem dispare o evento purchase no checkout.",
+                "Nos painéis/APIs, usar a métrica ecommercePurchases em vez de transactions (que soma eventos refund junto com purchase).",
+                "No Google Ads (Metas → Conversões), confirmar que a ação importada do GA4 ('Compra - GA4') segue como secundária para não duplicar a meta primária do Simprosys (GSF).",
+            ],
+            "why": (
+                f"Captura GA4 em {cap_pct}% ({ga4_p_7d} compras no GA4 vs {orders_7d} pedidos pagos em 7 dias) "
+                "— acima do limite de alerta de 110%."
+            ),
+            "how_to_measure": (
+                "Após o ajuste, manter a taxa de captura GA4 (ecommercePurchases ÷ pedidos pagos) entre 85% e 105% "
+                "em 7 e 14 dias, sem transaction_id duplicado."
+            ),
+            "owner": "NoroLabs + Cliente",
+            "impact_band": "HIGH",
+            "impact_band_label": _BAND_LABEL["HIGH"],
+            "_agg_weight": 50000.0,
+            "items_count": 0,
+            "asset_groups": [],
+            "items": [],
+            "ads_write": False,
+        }))
+
     tasks.sort(key=lambda t: (_BAND_RANK.get(t["impact_band"], 9), -float(t.get("_agg_weight") or 0.0), -t["items_count"], t["group_key"]))
     for idx, t in enumerate(tasks):
         t.pop("_agg_weight", None)
@@ -965,7 +1056,22 @@ def load_command_center_view(
                     orders_7d_val = tracking_status.get("orders_7d") or 0
                     if orders_7d_val > 0:
                         elig = max(1, orders_7d_val - int(tracking_status.get("lgpd_no_consent_7d") or 0))
-                        tracking_status["capture_rate_7d"] = round(gp / elig, 4)
+                        cap_rate_val = round(gp / elig, 4)
+                        tracking_status["capture_rate_7d"] = cap_rate_val
+                        new_status, cap_alert, cap_reason = _compute_tracking_health_status(
+                            has_online_rows=bool(online_7d),
+                            orders_7d=orders_7d_val,
+                            cap_rate=cap_rate_val,
+                            wh_rej_pct=tracking_status.get("webhooks_rejected_pct"),
+                            wh_recv=int(tracking_status.get("webhooks_received_7d") or 0),
+                            ss_failed=int(tracking_status.get("ga4_dispatch_failed_7d") or 0),
+                            pix_health=tracking_status.get("pixel_health_state"),
+                            ga4_health=tracking_status.get("ga4_health_state"),
+                            open_tracking_alerts=open_tracking_alerts,
+                        )
+                        tracking_status["status"] = new_status
+                        tracking_status["capture_alert"] = cap_alert
+                        tracking_status["capture_alert_reason"] = cap_reason
         except Exception:
             pass
     if tracking_status.get("pixel_purchases_7d") is None:
@@ -980,6 +1086,23 @@ def load_command_center_view(
             )
             if getattr(px_res, "count", None) is not None:
                 tracking_status["pixel_purchases_7d"] = int(px_res.count)
+        except Exception:
+            pass
+    if not tracking_status.get("pixel_status") and (tracking_status.get("pixel_purchases_7d") or 0) == 0:
+        try:
+            last_px = (
+                db.table("tracking_events")
+                .select("created_at")
+                .eq("client_id", client_uuid)
+                .order("created_at", desc=True)
+                .limit(1)
+                .execute()
+            ).data or []
+            if last_px and last_px[0].get("created_at"):
+                last_date = str(last_px[0]["created_at"])[:10]
+                if last_date < start_7d:
+                    tracking_status["pixel_status"] = "PAUSED"
+                    tracking_status["pixel_paused_since"] = last_date
         except Exception:
             pass
 
@@ -1031,6 +1154,7 @@ def load_command_center_view(
         sellable_outside_feed=sellable_outside_feed,
         account_meta=account_meta,
         executions_by_key=executions_by_key,
+        tracking_status=tracking_status,
     )
     band_counts = {
         "HIGH": sum(1 for it in normalized_queue if it.get("impact_band") == "HIGH"),
