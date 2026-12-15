@@ -64,6 +64,10 @@ interface ActionQueueItem {
   severity: string
   impact_brl: number | null
   regulatory_review: boolean
+  memory_suppressed?: boolean
+  memory_prioritized?: boolean
+  suppressed_by?: Array<{ id?: string; text?: string; reason?: string }>
+  memory_context?: Array<{ id?: string; type?: string; text?: string }>
   created_at?: string | null
 }
 
@@ -649,6 +653,22 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
                           {item.regulatory_review && (
                             <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
                               Revisão regulatória
+                            </span>
+                          )}
+                          {item.memory_suppressed && (
+                            <span
+                              title={item.suppressed_by?.[0]?.reason || item.suppressed_by?.[0]?.text || ''}
+                              className="text-[10px] px-1.5 py-0.5 rounded bg-slate-700/60 text-slate-300 border border-slate-600"
+                            >
+                              Suprimido pela memória
+                            </span>
+                          )}
+                          {item.memory_prioritized && !item.memory_suppressed && (
+                            <span
+                              title={item.memory_context?.[0]?.text || ''}
+                              className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                            >
+                              Priorizado pela memória
                             </span>
                           )}
                         </div>
