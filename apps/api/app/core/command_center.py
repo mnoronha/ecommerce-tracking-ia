@@ -17,6 +17,7 @@ from typing import Any, Optional
 
 from ..database import get_supabase, paginate_query
 from .collectors.business import MER_ONLINE_INCLUDES_PHYSICAL_NOTE, REVENUE_DEFINITION_NOTE_V2
+from .economics import apply_margin_to_op02, get_client_economics
 
 logger = logging.getLogger(__name__)
 
@@ -43,13 +44,17 @@ def _safe_float(val: Any) -> Optional[float]:
         return None
 
 
-def normalize_action_queue_item(row: dict[str, Any]) -> dict[str, Any]:
+def normalize_action_queue_item(
+    row: dict[str, Any],
+    *,
+    avg_margin_pct: Optional[float] = None,
+) -> dict[str, Any]:
     """Normalize an `internal_action_queue` row for impact-ordered Command Center display."""
     subject_type = str(row.get("subject_type") or "")
     subject_id = str(row.get("subject_id") or "")
     action_key = str(row.get("action_key") or "")
     state = str(row.get("state") or "PENDING_REVIEW").upper()
-    evidence = row.get("evidence") if isinstance(row.get("evidence"), dict) else {}
+    evidence = dict(row.get("evidence")) if isinstance(row.get("evidence"), dict) else {}
 
     rules: list[str] = []
     title = subject_id
@@ -67,7 +72,7 @@ def normalize_action_queue_item(row: dict[str, Any]) -> dict[str, Any]:
         sev_raw = str(evidence.get("severity") or "MEDIUM").upper()
         severity = sev_raw if sev_raw in _SEVERITY_RANK else "MEDIUM"
     else:
-        rules_dict = evidence.get("rules") if isinstance(evidence.get("rules"), dict) else {}
+        rules_dict = dict(evidence.get("rules")) if isinstance(evidence.get("rules"), dict) else {}
         impact_sum = 0.0
         has_impact = False
 
@@ -86,7 +91,9 @@ def normalize_action_queue_item(row: dict[str, Any]) -> dict[str, Any]:
                 has_impact = True
 
         if "OP-02" in rules_dict and isinstance(rules_dict["OP-02"], dict):
-            op2 = rules_dict["OP-02"]
+            op2 = apply_margin_to_op02(rules_dict["OP-02"], avg_margin_pct)
+            rules_dict["OP-02"] = op2
+            evidence["rules"] = rules_dict
             rules.append("OP-02")
             if op2.get("product_title") and title == subject_id:
                 title = str(op2["product_title"])
@@ -279,10 +286,13 @@ def load_command_center_view(
     client_id: str,
     *,
     days: int = 30,
+    client_truth: Optional[dict[str, Any]] = None,
     sb=None,
 ) -> dict[str, Any]:
     """Assemble internal Command Center payload for one client."""
     db = sb or get_supabase()
+    economics = get_client_economics(client_truth)
+    avg_margin_pct = economics["avg_margin_pct"]
     n = max(1, min(int(days), 90))
     today = datetime.now(timezone.utc).date()
     start_date = (today - timedelta(days=n)).isoformat()
@@ -378,7 +388,9 @@ def load_command_center_view(
         ),
         order_by=None,
     )
-    normalized_queue = sort_action_queue([normalize_action_queue_item(r) for r in queue_rows])
+    normalized_queue = sort_action_queue(
+        [normalize_action_queue_item(r, avg_margin_pct=avg_margin_pct) for r in queue_rows]
+    )
     queue_summary = {
         "total": len(normalized_queue),
         "pending_review": sum(1 for it in normalized_queue if it["state"] == "PENDING_REVIEW"),
@@ -399,6 +411,7 @@ def load_command_center_view(
         "client_id": client_id,
         "days": n,
         "command_center_enabled": True,
+        "economics": economics,
         "revenue_definition_note": REVENUE_DEFINITION_NOTE_V2,
         "mer_scope_note": MER_ONLINE_INCLUDES_PHYSICAL_NOTE if has_pos else None,
         "revenue_and_mer": {

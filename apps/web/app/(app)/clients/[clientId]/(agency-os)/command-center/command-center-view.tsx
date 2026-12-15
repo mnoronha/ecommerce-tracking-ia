@@ -67,10 +67,17 @@ interface ActionQueueItem {
   created_at?: string | null
 }
 
+interface EconomicsSummary {
+  avg_margin_pct: number | null
+  break_even_roas: number | null
+  configured: boolean
+}
+
 interface CommandCenterPayload {
   client_id: string
   days: number
   command_center_enabled: boolean
+  economics?: EconomicsSummary
   revenue_definition_note?: string | null
   mer_scope_note?: string | null
   revenue_and_mer: {
@@ -135,6 +142,8 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [filter, setFilter] = useState<QueueFilter>('all')
   const [busyKey, setBusyKey] = useState<string | null>(null)
+  const [marginInput, setMarginInput] = useState<string>('')
+  const [savingMargin, setSavingMargin] = useState(false)
 
   const loadData = useCallback(async () => {
     setLoading(true)
@@ -161,6 +170,11 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
       }
       const payload = (await res.json()) as CommandCenterPayload
       setData(payload)
+      setMarginInput(
+        payload.economics?.avg_margin_pct != null
+          ? String(payload.economics.avg_margin_pct)
+          : '',
+      )
     } catch {
       setErrorMsg('Falha de conexão ao carregar Command Center.')
     } finally {
@@ -189,6 +203,33 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
       }
     } finally {
       setBusyKey(null)
+    }
+  }
+
+  async function handleSaveMargin() {
+    setSavingMargin(true)
+    try {
+      const trimmed = marginInput.trim().replace(',', '.')
+      const parsed = trimmed === '' ? null : Number(trimmed)
+      if (parsed !== null && (!Number.isFinite(parsed) || parsed <= 0 || parsed > 100)) {
+        setErrorMsg('Margem média deve estar entre 0,01% e 100%.')
+        return
+      }
+      const res = await fetch(
+        `/api/command-center/${encodeURIComponent(clientId)}/economics`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ avg_margin_pct: parsed }),
+        },
+      )
+      if (res.ok) {
+        await loadData()
+      } else {
+        setErrorMsg(`Falha ao salvar margem (HTTP ${res.status}).`)
+      }
+    } finally {
+      setSavingMargin(false)
     }
   }
 
@@ -370,6 +411,40 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
               {data.mer_scope_note}
             </div>
           )}
+
+          {/* Economics Mínimo (editável) */}
+          <section className="rounded-xl border border-[#2a2f3e] bg-[#1a1f2e] p-4 flex items-center justify-between gap-4 flex-wrap">
+            <div>
+              <h2 className="text-xs font-semibold text-white">Economics Mínimo (OP-02)</h2>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                {data.economics?.configured && data.economics.break_even_roas != null
+                  ? `ROAS de equilíbrio: ${data.economics.break_even_roas.toFixed(2)}× (1 / ${data.economics.avg_margin_pct}% margem) — aplicado automaticamente no OP-02.`
+                  : 'Sem margem cadastrada: OP-02 usa o corte padrão de 40% do ROAS da conta.'}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <label className="text-[11px] text-slate-400" htmlFor="avg-margin-input">
+                Margem média (%)
+              </label>
+              <input
+                id="avg-margin-input"
+                type="text"
+                inputMode="decimal"
+                placeholder="ex: 25"
+                value={marginInput}
+                onChange={(e) => setMarginInput(e.target.value)}
+                className="w-24 rounded-lg border border-[#2a2f3e] bg-[#0f1117] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500"
+              />
+              <button
+                type="button"
+                disabled={savingMargin}
+                onClick={handleSaveMargin}
+                className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white disabled:opacity-50"
+              >
+                {savingMargin ? 'Salvando...' : 'Salvar'}
+              </button>
+            </div>
+          </section>
 
           {/* Action Queue */}
           <section className="rounded-xl border border-[#2a2f3e] bg-[#1a1f2e] p-5 space-y-4">
