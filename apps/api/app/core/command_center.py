@@ -914,6 +914,67 @@ def build_grouped_tasks(
             "ads_write": False,
         }))
 
+    if ts.get("ga4_atc_item_missing"):
+        med_pct = ts.get("ga4_atc_median_pct")
+        med_str = f"{med_pct}%" if med_pct is not None else "< 0,5%"
+        tasks.append(_with_exec({
+            "group_key": "ga4_atc_missing_items",
+            "title": "add_to_cart do GA4 sem dados de produto",
+            "description": (
+                "A maioria dos itens visualizados no GA4 registra add_to_cart = 0, impedindo a ativação do OP-03."
+            ),
+            "channel": "GA4",
+            "account_label": f"GA4 {ga4_id}",
+            "campaign_type": "Mensuração / Eventos de e-commerce (items[])",
+            "steps": [
+                "No GA4 (DebugView / Relatório de E-commerce), verificar se o evento add_to_cart envia o array items[] com item_id.",
+                "Conferir se o item_id enviado no add_to_cart é idêntico ao de view_item e purchase (app Google & YouTube, tema Shopify ou GTM).",
+                "Corrigir o payload do evento e aguardar 7 dias para validar o preenchimento por item (OP-03 permanece suspenso até a correção).",
+            ],
+            "why": (
+                f"Mediana de adição ao carrinho por item em {med_str} (maioria dos produtos com 0 no GA4), "
+                "indicando evento add_to_cart sem items[] ou com item_id divergente."
+            ),
+            "how_to_measure": "% de itens visualizados com add_to_cart > 0 em 7 dias (mediana ≥ 1%).",
+            "owner": "NoroLabs + Cliente",
+            "impact_band": "MEDIUM",
+            "impact_band_label": _BAND_LABEL["MEDIUM"],
+            "_agg_weight": 25000.0,
+            "items_count": 0,
+            "asset_groups": [],
+            "items": [],
+            "ads_write": False,
+        }))
+
+    for op4 in ts.get("op04_alerts") or []:
+        ev4 = op4.get("evidence") or {}
+        tasks.append(_with_exec({
+            "group_key": f"op04_checkout_drop_{op4.get('subject_id') or 'all'}",
+            "title": str(op4.get("title") or "Investigar queda no checkout (OP-04)"),
+            "description": "Queda estatisticamente relevante na conversão checkout → compra (> 2 desvios abaixo da média de 4 semanas).",
+            "channel": "Checkout / Pagamento / Frete",
+            "account_label": f"GA4 {ga4_id}",
+            "campaign_type": "Funil de checkout (OP-04 ativo)",
+            "steps": [
+                "Testar o fluxo completo de checkout (mobile e desktop), simulando PIX, cartão e cálculo de frete.",
+                "Conferir erros recentes de gateway, webhooks rejeitados ou alterações no tema/checkout na Shopify.",
+                "Acompanhar a taxa checkout → compra nos próximos 7 dias.",
+            ],
+            "why": (
+                f"Taxa checkout → compra em {ev4.get('current_rate_pct')}% vs média de {ev4.get('baseline_mean_pct')}% "
+                f"({ev4.get('current_checkouts_7d')} checkouts e {ev4.get('current_purchases_7d')} compras em 7d)."
+            ),
+            "how_to_measure": "Retorno da taxa checkout → compra para a faixa média de 4 semanas em 7 dias.",
+            "owner": "NoroLabs + Cliente",
+            "impact_band": "HIGH",
+            "impact_band_label": _BAND_LABEL["HIGH"],
+            "_agg_weight": 60000.0,
+            "items_count": 0,
+            "asset_groups": [],
+            "items": [],
+            "ads_write": False,
+        }))
+
     tasks.sort(key=lambda t: (_BAND_RANK.get(t["impact_band"], 9), -float(t.get("_agg_weight") or 0.0), -t["items_count"], t["group_key"]))
     for idx, t in enumerate(tasks):
         t.pop("_agg_weight", None)
@@ -1139,8 +1200,53 @@ def load_command_center_view(
                     today - timedelta(days=1),
                     "pagbrasil",
                 )
+                # Check if GA4 add_to_cart item signal is missing/subnotified (median < 0.5%)
+                try:
+                    import httpx as _httpx
+                    import statistics as _stats
+                    from ..services.ga4_reporting import _GA4_API_URL, _get_token
+                    _tok = _get_token(ga4_tok)
+                    if _tok:
+                        _r_atc = _httpx.post(
+                            _GA4_API_URL.format(property_id=str(account_meta["ga4_property_id"])),
+                            json={
+                                "dateRanges": [{"startDate": (today - timedelta(days=30)).isoformat(), "endDate": (today - timedelta(days=1)).isoformat()}],
+                                "dimensions": [{"name": "itemName"}],
+                                "metrics": [{"name": "itemsViewed"}, {"name": "itemsAddedToCart"}],
+                                "orderBys": [{"metric": {"metricName": "itemsViewed"}, "desc": True}],
+                                "limit": 100,
+                            },
+                            headers={"Authorization": f"Bearer {_tok}", "Content-Type": "application/json"},
+                            timeout=12.0,
+                        )
+                        if _r_atc.status_code == 200:
+                            _rates = [
+                                int(rw["metricValues"][1]["value"]) / int(rw["metricValues"][0]["value"])
+                                for rw in _r_atc.json().get("rows", [])
+                                if int(rw["metricValues"][0]["value"]) >= 100
+                            ]
+                            if _rates:
+                                _med = _stats.median(_rates)
+                                tracking_status["ga4_atc_median_pct"] = round(_med * 100.0, 2)
+                                if _med < 0.005:
+                                    tracking_status["ga4_atc_item_missing"] = True
+                except Exception:
+                    pass
         except Exception:
             pass
+    # Auto-promote active OP-04 triggers from shadow_opportunities
+    try:
+        op4_rows = (
+            db.table("shadow_opportunities")
+            .select("subject_id, title, evidence")
+            .eq("client_id", client_uuid)
+            .eq("rule_code", "OP-04")
+            .execute()
+        ).data or []
+        if op4_rows:
+            tracking_status["op04_alerts"] = op4_rows
+    except Exception:
+        pass
 
     orders_base_7d = tracking_status.get("orders_created_7d") or tracking_status.get("orders_7d") or 0
     if tracking_status.get("ga4_purchases_7d") is not None and orders_base_7d > 0:

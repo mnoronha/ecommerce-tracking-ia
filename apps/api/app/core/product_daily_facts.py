@@ -412,7 +412,14 @@ def evaluate_op03_page_conversion(
     if not eligible_rates:
         return []
     median_atc = statistics.median(eligible_rates)
+    if stats_out is not None:
+        stats_out["median_atc_pct"] = round(median_atc * 100.0, 3)
     if median_atc <= 0:
+        return []
+    if median_atc < 0.005:
+        # Subnotified GA4 add_to_cart signal (<0.5% median) — suspend OP-03 until fixed
+        if stats_out is not None:
+            stats_out["suspended_low_atc_signal"] = True
         return []
 
     total_atc = sum(int(it.get("add_to_carts") or 0) for it in page_items_30d)
@@ -697,19 +704,76 @@ def _fetch_op03_op04_inputs(
     return page_items, funnel_by_device
 
 
+def _price_tier(price: Optional[float]) -> str:
+    if price is None or price <= 0:
+        return "sem_preco"
+    if price <= 400:
+        return "ate_400"
+    if price <= 800:
+        return "400_a_800"
+    return "acima_800"
+
+
+_COLOR_WORDS = {
+    "preto", "preta", "branco", "branca", "azul", "verde", "vermelho", "vermelha",
+    "bege", "marrom", "cinza", "rosa", "roxo", "amarelo", "laranja", "dourado",
+    "prata", "black", "white", "blue", "green", "red", "beige", "brown", "grey", "gray",
+    "cream", "birch", "peacoat", "safari", "french", "vin", "clay", "stout",
+}
+_GENDER_WORDS = {
+    "masculino", "masculina", "feminino", "feminina", "unissex", "infantil",
+    "kids", "men", "women", "mens", "womens", "unisex", "youth",
+}
+_MATERIAL_WORDS = {
+    "couro", "camurca", "camurça", "suede", "leather", "mesh", "gore-tex", "goretex",
+    "canvas", "lona", "nylon", "malha", "knit", "sintetico", "sintético", "borracha",
+}
+
+
+def _missing_title_attributes(title: str, meta: dict[str, Any]) -> list[str]:
+    low = f" {title.lower()} "
+    missing: list[str] = []
+    brand = str(meta.get("brand") or "").strip().lower()
+    if not (brand and brand in low) and len(title.split()) < 3:
+        missing.append("marca")
+    elif brand and brand not in low:
+        missing.append("marca")
+    # Model: at least one specific alphanumeric token or >3 words beyond brand
+    words = [w for w in low.split() if len(w) >= 2 and w != brand]
+    if len(words) < 2:
+        missing.append("modelo")
+    has_color = bool(meta.get("color")) or any(c in low for c in _COLOR_WORDS)
+    if not has_color:
+        missing.append("cor")
+    has_gender = bool(meta.get("gender")) or any(g in low for g in _GENDER_WORDS)
+    if not has_gender:
+        missing.append("gênero")
+    has_material = bool(meta.get("material")) or any(m in low for m in _MATERIAL_WORDS)
+    if not has_material:
+        missing.append("material")
+    return missing
+
+
 def evaluate_op08_weak_feed_title(
     client_uuid: str,
     parent_facts_30d: list[dict[str, Any]],
     *,
     product_titles: Optional[dict[str, str]] = None,
+    product_meta: Optional[dict[str, dict[str, Any]]] = None,
+    op06_pids: Optional[set[str]] = None,
     min_impressions: int = 1000,
 ) -> list[dict[str, Any]]:
     """Pure shadow evaluator for OP-08 ("Título fraco no feed").
 
-    Triggers on parent products with `ads_impressions >= 1000` in 30d and
-    `CTR < 50%` of the eligible account median CTR (`impressions >= 500`).
+    Compares each parent product's CTR (`ads_impressions >= 1000`) against the
+    median CTR of its same `(category, price_tier)` peer group (falling back to
+    `category` or account median when <3 eligible peers exist). Lists missing
+    title attributes and flags `prioritize_op06` when OP-06 also applies.
     """
     titles = product_titles or {}
+    meta_map = product_meta or {}
+    op6_set = {str(p) for p in (op06_pids or set()) if p}
+
     agg: dict[str, dict[str, Any]] = {}
     tot_units = 0
     tot_clicks = 0
@@ -718,21 +782,36 @@ def evaluate_op08_weak_feed_title(
         pid = str(row.get("source_product_id") or "").strip()
         if not pid:
             continue
-        b = agg.setdefault(pid, {"impr": 0, "clicks": 0, "cost": 0.0, "units": 0, "rev": 0.0})
+        b = agg.setdefault(pid, {"impr": 0, "clicks": 0, "cost": 0.0, "units": 0, "rev": 0.0, "price": None})
         b["impr"] += int(row.get("ads_impressions") or 0)
         b["clicks"] += int(row.get("ads_clicks") or 0)
         b["cost"] += float(row.get("ads_cost") or 0.0)
         b["units"] += int(row.get("units_sold") or 0)
         b["rev"] += float(row.get("revenue_v2") or 0.0)
+        if row.get("price") is not None:
+            b["price"] = float(row["price"])
         tot_units += int(row.get("units_sold") or 0)
         tot_clicks += int(row.get("ads_clicks") or 0)
         tot_rev += float(row.get("revenue_v2") or 0.0)
 
-    eligible_ctrs = [b["clicks"] / b["impr"] for b in agg.values() if b["impr"] >= 500]
-    if not eligible_ctrs:
+    by_cat_tier: dict[tuple[str, str], list[float]] = {}
+    by_cat: dict[str, list[float]] = {}
+    all_ctrs: list[float] = []
+    for pid, b in agg.items():
+        if b["impr"] < 500:
+            continue
+        ctr_val = b["clicks"] / b["impr"]
+        m = meta_map.get(pid, {})
+        cat = str(m.get("category") or m.get("brand") or "geral").strip().lower() or "geral"
+        tier = _price_tier(m.get("price") if m.get("price") is not None else b.get("price"))
+        by_cat_tier.setdefault((cat, tier), []).append(ctr_val)
+        by_cat.setdefault(cat, []).append(ctr_val)
+        all_ctrs.append(ctr_val)
+
+    if not all_ctrs:
         return []
-    median_ctr = statistics.median(eligible_ctrs)
-    if median_ctr <= 0:
+    global_median = statistics.median(all_ctrs)
+    if global_median <= 0:
         return []
 
     account_cvr = (tot_units / tot_clicks) if tot_clicks > 0 else None
@@ -745,15 +824,36 @@ def evaluate_op08_weak_feed_title(
         clicks = b["clicks"]
         if impr < min_impressions:
             continue
+        m = meta_map.get(pid, {})
+        cat = str(m.get("category") or m.get("brand") or "geral").strip().lower() or "geral"
+        tier = _price_tier(m.get("price") if m.get("price") is not None else b.get("price"))
+
+        peer_scope = "categoria_faixa_preco"
+        peers = by_cat_tier.get((cat, tier), [])
+        if len(peers) < 3:
+            peers = by_cat.get(cat, [])
+            peer_scope = "categoria"
+        if len(peers) < 3:
+            peers = all_ctrs
+            peer_scope = "conta"
+        median_ctr = statistics.median(peers)
+        if median_ctr <= 0:
+            continue
+
         ctr = clicks / impr
         if ctr >= 0.50 * median_ctr:
             continue
+
+        current_title = str(m.get("title") or titles.get(pid) or pid)
+        missing_attrs = _missing_title_attributes(current_title, m)
+        has_op06 = pid in op6_set
+
         add_clicks = (median_ctr - ctr) * impr
         impact_brl: Optional[float] = None
         formula = "impacto não estimado (sem base de CVR ou ticket)"
         if account_cvr and avg_ticket and account_cvr > 0 and avg_ticket > 0:
             impact_brl = round(add_clicks * account_cvr * avg_ticket, 2)
-            formula = "(mediana_ctr - ctr_atual) × impressoes × cvr_conta × ticket"
+            formula = f"(mediana_ctr_{peer_scope} - ctr_atual) × impressoes × cvr_conta × ticket"
 
         out.append({
             "client_id": client_uuid,
@@ -761,12 +861,24 @@ def evaluate_op08_weak_feed_title(
             "fingerprint": _fingerprint(client_uuid, "OP-08", pid),
             "subject_type": "shopify_product",
             "subject_id": pid,
-            "title": str(titles.get(pid) or pid),
+            "title": current_title,
             "estimated_impact_brl": impact_brl,
             "evaluation_window_days": 30,
             "evaluated_at": now_iso,
             "evidence": {
                 "shadow_mode": True,
+                "current_title": current_title,
+                "category": cat,
+                "price_tier": tier,
+                "peer_scope": peer_scope,
+                "peer_count": len(peers),
+                "missing_attributes": missing_attrs,
+                "prioritize_op06": has_op06,
+                "op06_priority_note": (
+                    "Produto também tem preço acima do mercado (OP-06) — priorizar OP-06 antes de editar título."
+                    if has_op06
+                    else None
+                ),
                 "ads_impressions_30d": impr,
                 "ads_clicks_30d": clicks,
                 "ctr_pct": round(ctr * 100.0, 3),
@@ -776,10 +888,136 @@ def evaluate_op08_weak_feed_title(
                 "units_sold_30d": b["units"],
                 "revenue_v2_30d": round(b["rev"], 2),
                 "impact_formula": formula,
-                "recommendation": "Reescrever título e descrição (Product Studio), priorizado por receita e Ads.",
+                "recommendation": (
+                    "Priorizar ajuste de preço (OP-06) e depois completar atributos no título."
+                    if has_op06
+                    else "Reescrever título e descrição (Product Studio) incluindo atributos ausentes."
+                ),
             },
         })
     return out
+
+
+def sync_shopify_catalog_variants(db, client_uuid: str) -> dict[str, Any]:
+    """Read-only Shopify products sync -> `catalog_variants` & `catalog_variant_offers`."""
+    import httpx
+    from ..services.crypto import decrypt_secret
+
+    crow = (
+        db.table("clients")
+        .select("shopify_domain, shopify_access_token")
+        .eq("id", client_uuid)
+        .limit(1)
+        .execute()
+    ).data or []
+    if not crow or not crow[0].get("shopify_domain") or not crow[0].get("shopify_access_token"):
+        return {"ok": False, "reason": "missing_shopify_credentials"}
+
+    domain = str(crow[0]["shopify_domain"]).strip()
+    token = decrypt_secret(str(crow[0]["shopify_access_token"]))
+    if not token:
+        return {"ok": False, "reason": "decrypt_failed"}
+
+    variants_rows: list[dict[str, Any]] = []
+    next_url: Optional[str] = f"https://{domain}/admin/api/2024-10/products.json?limit=250"
+    while next_url:
+        r = httpx.get(next_url, headers={"X-Shopify-Access-Token": token}, timeout=25.0)
+        if r.status_code != 200:
+            break
+        for p in r.json().get("products", []):
+            pid = str(p.get("id") or "")
+            ptitle = str(p.get("title") or "").strip()
+            is_active = str(p.get("status") or "").lower() == "active"
+            for v in p.get("variants") or []:
+                vid = str(v.get("id") or "")
+                if not vid:
+                    continue
+                vtitle = str(v.get("title") or "").strip()
+                full_title = f"{ptitle} - {vtitle}" if (vtitle and vtitle.lower() != "default title") else ptitle
+                variants_rows.append({
+                    "client_id": client_uuid,
+                    "source_platform": "shopify",
+                    "source_variant_id": vid,
+                    "source_product_id": pid,
+                    "sku": (v.get("sku") or None),
+                    "gtin": (v.get("barcode") or None),
+                    "size_label": vtitle if vtitle.lower() != "default title" else None,
+                    "title": full_title,
+                    "is_active": is_active,
+                    "source_updated_at": v.get("updated_at") or p.get("updated_at"),
+                })
+        link_hdr = r.headers.get("Link") or ""
+        next_url = None
+        for part in link_hdr.split(","):
+            if 'rel="next"' in part and "<" in part and ">" in part:
+                next_url = part.split("<", 1)[1].split(">", 1)[0]
+                break
+
+    written_variants = _batch_upsert(db, "catalog_variants", variants_rows, "client_id,source_platform,source_variant_id")
+
+    # Match latest merchant_products to catalog_variants (platform_id > variant_link > unique_gtin)
+    snap = (
+        db.table("merchant_products")
+        .select("snapshot_date")
+        .eq("client_id", client_uuid)
+        .order("snapshot_date", desc=True)
+        .limit(1)
+        .execute()
+    ).data or []
+    written_offers = 0
+    if snap:
+        sdate = snap[0]["snapshot_date"]
+        mps = paginate_query(
+            lambda: (
+                db.table("merchant_products")
+                .select("product_id, link, gtin")
+                .eq("client_id", client_uuid)
+                .eq("snapshot_date", sdate)
+                .order("product_id")
+            ),
+            order_by=None,
+        )
+        by_vid = {v["source_variant_id"]: v for v in variants_rows}
+        gtin_counts: dict[str, list[str]] = {}
+        for v in variants_rows:
+            g = str(v.get("gtin") or "").strip()
+            if g:
+                gtin_counts.setdefault(g, []).append(v["source_variant_id"])
+
+        offers_rows: list[dict[str, Any]] = []
+        for mp in mps:
+            mpid = str(mp.get("product_id") or "")
+            matched_vid: Optional[str] = None
+            method: Optional[str] = None
+            # 1. platform_id (shopify_XX_<pid>_<vid>)
+            tail = mpid.rsplit("_", 1)[-1] if "_" in mpid else ""
+            if tail in by_vid:
+                matched_vid = tail
+                method = "platform_id"
+            # 2. variant_link (?variant=<vid>)
+            if not matched_vid and mp.get("link") and "variant=" in str(mp["link"]):
+                vparam = str(mp["link"]).split("variant=", 1)[1].split("&", 1)[0].strip()
+                if vparam in by_vid:
+                    matched_vid = vparam
+                    method = "variant_link"
+            # 3. unique_gtin
+            if not matched_vid and mp.get("gtin"):
+                g_cands = gtin_counts.get(str(mp["gtin"]).strip(), [])
+                if len(g_cands) == 1:
+                    matched_vid = g_cands[0]
+                    method = "unique_gtin"
+            if matched_vid and method:
+                offers_rows.append({
+                    "client_id": client_uuid,
+                    "merchant_product_id": mpid,
+                    "source_platform": "shopify",
+                    "source_variant_id": matched_vid,
+                    "match_method": method,
+                    "quality_flags": [],
+                })
+        written_offers = _batch_upsert(db, "catalog_variant_offers", offers_rows, "client_id,merchant_product_id")
+
+    return {"ok": True, "variants_synced": written_variants, "offers_matched": written_offers}
 
 
 def materialize_product_daily_facts_and_shadow(
@@ -1151,8 +1389,14 @@ def materialize_product_daily_facts_and_shadow(
     except Exception as exc:
         logger.debug("product_daily_facts: OP-03/OP-04 shadow skipped %s: %s", client_id, exc)
 
+    op06_pids = {str(r.get("subject_id") or "") for r in shadow_rows if r.get("rule_code") == "OP-06"}
     shadow_rows.extend(
-        evaluate_op08_weak_feed_title(client_uuid, parent_rows, product_titles=product_titles)
+        evaluate_op08_weak_feed_title(
+            client_uuid,
+            parent_rows,
+            product_titles=product_titles,
+            op06_pids=op06_pids,
+        )
     )
 
     # Replace current shadow snapshot cleanly so old triggers (or renamed OP-09->FEED-GTIN) don't linger
