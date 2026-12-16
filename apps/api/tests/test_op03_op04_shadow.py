@@ -119,49 +119,68 @@ def test_op05_reallocation_and_stock_cap():
     from app.core.product_daily_facts import evaluate_shadow_rules_from_facts
 
     parent_facts = [
-        # Promoted item: high clicks (10,000), 100 units -> 1% CVR, R$ 1,000 cost (CPC R$ 0.10)
+        # Promoted item: 10,000 clicks, 200 Ads conversions -> 2.0% Ads CVR (even though 1000 units sold total)
         {
             "source_product_id": "promo_1",
-            "units_sold": 100,
-            "revenue_v2": 20000.0,
+            "units_sold": 1000,
+            "revenue_v2": 200000.0,
             "ads_cost": 1000.0,
             "ads_clicks": 10000,
+            "ads_conversions": 200.0,
             "ads_impressions": 100000,
             "ga4_views": 0,
         },
-        # Hidden item: 10 units, R$ 2,000 rev (ticket R$ 200), R$ 10 cost, 5 clicks (CPC R$ 2.00)
+        # Hidden item A: 10 units, R$ 2,000 rev (ticket R$ 200), R$ 10 cost, 5 clicks (CPC R$ 2.00)
         {
             "source_product_id": "hidden_1",
             "units_sold": 10,
             "revenue_v2": 2000.0,
             "ads_cost": 10.0,
             "ads_clicks": 5,
+            "ads_conversions": 0.0,
             "ads_impressions": 100,
             "ga4_views": 0,
         },
+        # Hidden item B: 30 units, R$ 6,000 rev, R$ 10 cost, 10 clicks (CPC R$ 1.00 -> more clicks than A!)
+        {
+            "source_product_id": "hidden_2",
+            "units_sold": 30,
+            "revenue_v2": 6000.0,
+            "ads_cost": 10.0,
+            "ads_clicks": 10,
+            "ads_conversions": 0.0,
+            "ads_impressions": 200,
+            "ga4_views": 0,
+        },
     ]
-    # Total account cost = 1010 -> 20% cap = 202.0; hidden_1 CPC = 2.0 -> max_clicks = 101 (vs 10,000 uncapped)
-    # 101 * 0.01 = 1.01 incremental units (instead of 100 units!)
     findings = evaluate_shadow_rules_from_facts(
         client_uuid="c1",
         parent_facts_30d=parent_facts,
         variant_facts_30d=[],
-        product_titles={"promo_1": "Promo", "hidden_1": "Fresubin 2 Kcal"},
+        product_titles={"promo_1": "Promo", "hidden_1": "Fresubin 2 Kcal", "hidden_2": "Fresubin Energy"},
     )
-    op05 = [f for f in findings if f["rule_code"] == "OP-05"]
-    assert len(op05) == 1
-    ev = op05[0]["evidence"]
-    assert ev["capped_clicks"] == 101.0
-    assert op05[0]["estimated_impact_brl"] < 500.0
+    op05 = {f["subject_id"]: f for f in findings if f["rule_code"] == "OP-05"}
+    assert len(op05) == 2
+    ev1 = op05["hidden_1"]["evidence"]
+    ev2 = op05["hidden_2"]["evidence"]
+    # Ads CVR is ~2% (200 / 10015), never units_sold / clicks (>10%)
+    assert ev1["ads_cvr_pct"] < 5.0
+    assert ev1["cvr_source"] == "ads_categoria_conta"
+    # Clicks are proportional to demand & CPC (not equal for all)
+    assert ev2["capped_clicks"] > ev1["capped_clicks"]
+    # Units capped at 1x monthly units sold
+    assert op05["hidden_1"]["estimated_impact_brl"] <= 10 * 200.0
 
     # With stock_by_pid capping units or skipping 0-stock
     findings_zero = evaluate_shadow_rules_from_facts(
         client_uuid="c1",
         parent_facts_30d=parent_facts,
         variant_facts_30d=[],
-        stock_by_pid={"hidden_1": 0},
+        stock_by_pid={"hidden_1": 0, "hidden_2": 1},
     )
-    assert [f for f in findings_zero if f["rule_code"] == "OP-05"] == []
+    op05_z = {f["subject_id"]: f for f in findings_zero if f["rule_code"] == "OP-05"}
+    assert "hidden_1" not in op05_z
+    assert op05_z["hidden_2"]["estimated_impact_brl"] == 200.0  # capped to 1 unit in stock!
 
 
 def test_op08_nutrition_vs_apparel_attributes():

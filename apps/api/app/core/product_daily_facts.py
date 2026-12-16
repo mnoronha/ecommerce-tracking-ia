@@ -148,6 +148,7 @@ def evaluate_shadow_rules_from_facts(
     total_account_cost = 0.0
     total_account_units = 0
     total_account_clicks = 0
+    total_account_ads_conversions = 0.0
 
     for row in parent_facts_30d:
         pid = str(row.get("source_product_id") or "").strip()
@@ -161,6 +162,7 @@ def evaluate_shadow_rules_from_facts(
                 "ads_cost": 0.0,
                 "ads_clicks": 0,
                 "ads_impressions": 0,
+                "ads_conversions": 0.0,
                 "ga4_views": 0,
                 "price": None,
                 "benchmark_price": None,
@@ -172,6 +174,7 @@ def evaluate_shadow_rules_from_facts(
         p["ads_cost"] += float(row.get("ads_cost") or 0.0)
         p["ads_clicks"] += int(row.get("ads_clicks") or 0)
         p["ads_impressions"] += int(row.get("ads_impressions") or 0)
+        p["ads_conversions"] += float(row.get("ads_conversions") or 0.0)
         p["ga4_views"] += int(row.get("ga4_views") or 0)
         if row.get("price_diff_pct") is not None:
             p["price"] = row.get("price")
@@ -181,30 +184,19 @@ def evaluate_shadow_rules_from_facts(
         total_account_cost += float(row.get("ads_cost") or 0.0)
         total_account_units += int(row.get("units_sold") or 0)
         total_account_clicks += int(row.get("ads_clicks") or 0)
+        total_account_ads_conversions += float(row.get("ads_conversions") or 0.0)
 
     account_cvr = (total_account_units / total_account_clicks) if total_account_clicks > 0 else None
-
-    # Baseline of similar promoted products (ads_cost >= 2% of account cost or clicks >= 20 with >= 2% spend)
-    promoted_clicks = [
-        agg["ads_clicks"]
-        for agg in parent_agg.values()
-        if agg["ads_cost"] > 0
-        and agg["ads_clicks"] >= 20
-        and agg["units_sold"] > 0
-        and (total_account_cost <= 0 or (agg["ads_cost"] / total_account_cost) >= 0.02)
-    ]
-    promoted_cvrs = [
-        agg["units_sold"] / agg["ads_clicks"]
-        for agg in parent_agg.values()
-        if agg["ads_cost"] > 0
-        and agg["ads_clicks"] >= 20
-        and agg["units_sold"] > 0
-        and (total_account_cost <= 0 or (agg["ads_cost"] / total_account_cost) >= 0.02)
-    ]
-    median_promoted_clicks = statistics.median(promoted_clicks) if promoted_clicks else None
-    median_promoted_cvr = statistics.median(promoted_cvrs) if promoted_cvrs else None
+    account_ads_cvr = (
+        (total_account_ads_conversions / total_account_clicks)
+        if (total_account_clicks > 0 and total_account_ads_conversions > 0)
+        else None
+    )
+    account_cpc = (total_account_cost / total_account_clicks) if (total_account_cost > 0 and total_account_clicks > 0) else None
+    reallocation_budget_cap = round(0.20 * total_account_cost, 2) if total_account_cost > 0 else None
 
     # OP-05: Produto "escondido"
+    op05_candidates: list[tuple[str, dict[str, Any], float]] = []
     for pid, agg in parent_agg.items():
         units = agg["units_sold"]
         if units < 5:
@@ -212,35 +204,52 @@ def evaluate_shadow_rules_from_facts(
         cost_share = (agg["ads_cost"] / total_account_cost) if total_account_cost > 0 else 0.0
         if total_account_cost > 0 and cost_share >= 0.02:
             continue
+        stock_cap = (stock_by_pid or {}).get(pid)
+        if stock_cap is not None and int(stock_cap) <= 0:
+            continue
 
         denom = agg["ads_clicks"] if agg["ads_clicks"] > 0 else agg["ga4_views"]
         if account_cvr is not None and denom > 0:
             prod_cvr = units / denom
             if prod_cvr < 1.5 * account_cvr:
                 continue
+        op05_candidates.append((pid, agg, cost_share))
 
-        avg_ticket = round(agg["revenue_v2"] / units, 2) if units > 0 else 0.0
-        account_cpc = (total_account_cost / total_account_clicks) if (total_account_cost > 0 and total_account_clicks > 0) else None
-        product_cpc = (agg["ads_cost"] / agg["ads_clicks"]) if (agg["ads_cost"] > 0 and agg["ads_clicks"] > 0) else account_cpc
-        reallocation_budget_cap = round(0.20 * total_account_cost, 2) if total_account_cost > 0 else None
+    sum_op05_units = sum(agg["units_sold"] for _, agg, _ in op05_candidates)
+    for pid, agg, cost_share in op05_candidates:
+        units = agg["units_sold"]
         stock_cap = (stock_by_pid or {}).get(pid)
-        if stock_cap is not None and int(stock_cap) <= 0:
-            continue
+        avg_ticket = round(agg["revenue_v2"] / units, 2) if units > 0 else 0.0
+        product_cpc = (agg["ads_cost"] / agg["ads_clicks"]) if (agg["ads_cost"] > 0 and agg["ads_clicks"] > 0) else account_cpc
+        demand_share = (units / sum_op05_units) if sum_op05_units > 0 else 0.0
+        allocated_budget = (
+            round(reallocation_budget_cap * demand_share, 2)
+            if reallocation_budget_cap is not None
+            else None
+        )
+        inc_clicks = (
+            (allocated_budget / product_cpc)
+            if (allocated_budget is not None and allocated_budget > 0 and product_cpc is not None and product_cpc > 0)
+            else None
+        )
 
-        if median_promoted_clicks is not None and median_promoted_cvr is not None:
-            max_clicks_by_budget = (
-                (reallocation_budget_cap / product_cpc)
-                if (reallocation_budget_cap is not None and product_cpc is not None and product_cpc > 0)
-                else median_promoted_clicks
-            )
-            capped_clicks = min(median_promoted_clicks, max_clicks_by_budget)
-            raw_inc_units = max(1.0, capped_clicks * median_promoted_cvr)
+        # Conversão: sempre Ads conversions / Ads clicks (produto se >= 30 cliques, senão categoria/conta)
+        if agg["ads_clicks"] >= 30 and agg["ads_conversions"] > 0:
+            ads_cvr: Optional[float] = agg["ads_conversions"] / agg["ads_clicks"]
+            cvr_source = "ads_produto"
+        else:
+            ads_cvr = account_ads_cvr
+            cvr_source = "ads_categoria_conta"
+
+        if inc_clicks is not None and ads_cvr is not None and ads_cvr > 0:
+            raw_inc_units = inc_clicks * ads_cvr
+            capped_units = min(raw_inc_units, float(units))
             if stock_cap is not None:
-                expected_inc_units = round(min(raw_inc_units, float(int(stock_cap))), 2)
+                expected_inc_units = round(min(capped_units, float(int(stock_cap))), 2)
             else:
-                expected_inc_units = round(raw_inc_units, 2)
+                expected_inc_units = round(capped_units, 2)
             gross_potential_rev = round(expected_inc_units * avg_ticket, 2)
-            cap_note = "teto 20% verba Shopping/PMax" + (" + estoque" if stock_cap is not None else "")
+            cap_note = "teto 20% verba × demanda/CPC, máx. 1× vendas" + (" + estoque" if stock_cap is not None else "")
             if avg_margin_pct is not None and avg_margin_pct > 0:
                 est_impact: Optional[float] = round(
                     gross_potential_rev * (float(avg_margin_pct) / 100.0), 2
@@ -248,8 +257,8 @@ def evaluate_shadow_rules_from_facts(
                 impact_status = "estimado"
                 impact_scope = "margem_incremental"
                 impact_formula = (
-                    f"{expected_inc_units} unid. incrementais ({capped_clicks:.0f} cliques ({cap_note}) "
-                    f"× {median_promoted_cvr*100:.2f}% conv. similares com mídia) × R$ {avg_ticket:.2f} ticket "
+                    f"{expected_inc_units} unid. incrementais ({inc_clicks:.1f} cliques prop. ({cap_note}) "
+                    f"× {ads_cvr*100:.2f}% conv. {cvr_source}) × R$ {avg_ticket:.2f} ticket "
                     f"× {avg_margin_pct:.1f}% margem"
                 )
             else:
@@ -257,16 +266,15 @@ def evaluate_shadow_rules_from_facts(
                 impact_status = "receita potencial (sem margem)"
                 impact_scope = "receita_potencial_sem_margem"
                 impact_formula = (
-                    f"{expected_inc_units} unid. incrementais ({capped_clicks:.0f} cliques ({cap_note}) "
-                    f"× {median_promoted_cvr*100:.2f}% conv. similares com mídia) × R$ {avg_ticket:.2f} ticket "
+                    f"{expected_inc_units} unid. incrementais ({inc_clicks:.1f} cliques prop. ({cap_note}) "
+                    f"× {ads_cvr*100:.2f}% conv. {cvr_source}) × R$ {avg_ticket:.2f} ticket "
                     f"(receita potencial sem margem cadastrada)"
                 )
         else:
-            capped_clicks = None
             est_impact = None
             impact_status = "impacto não estimado"
             impact_scope = "sem_base"
-            impact_formula = "impacto não estimado (sem base de produtos similares com mídia)"
+            impact_formula = "impacto não estimado (sem base de conversão de Ads)"
 
         findings.append(
             {
@@ -286,10 +294,15 @@ def evaluate_shadow_rules_from_facts(
                     "avg_ticket_brl": avg_ticket,
                     "ads_cost_30d": round(agg["ads_cost"], 2),
                     "ads_clicks_30d": agg["ads_clicks"],
+                    "ads_conversions_30d": round(agg["ads_conversions"], 2),
                     "ads_cost_share_pct": round(cost_share * 100.0, 2),
+                    "ads_cvr_pct": round(ads_cvr * 100.0, 2) if ads_cvr is not None else None,
+                    "cvr_source": cvr_source,
                     "reallocation_budget_cap_brl": reallocation_budget_cap,
+                    "allocated_budget_brl": allocated_budget,
                     "effective_cpc_brl": round(product_cpc, 4) if product_cpc is not None else None,
-                    "capped_clicks": round(capped_clicks, 2) if capped_clicks is not None else None,
+                    "capped_clicks": round(inc_clicks, 2) if inc_clicks is not None else None,
+                    "units_cap_1x": units,
                     "stock_cap_units": int(stock_cap) if stock_cap is not None else None,
                     "impact_status": impact_status,
                     "impact_scope": impact_scope,
@@ -1021,6 +1034,11 @@ def sync_shopify_catalog_variants(db, client_uuid: str) -> dict[str, Any]:
                     "size_label": vtitle if vtitle.lower() != "default title" else None,
                     "title": full_title,
                     "is_active": is_active,
+                    "inventory_quantity": (
+                        int(v["inventory_quantity"])
+                        if v.get("inventory_quantity") is not None
+                        else None
+                    ),
                     "source_updated_at": v.get("updated_at") or p.get("updated_at"),
                 })
         link_hdr = r.headers.get("Link") or ""
@@ -1137,7 +1155,7 @@ def materialize_product_daily_facts_and_shadow(
     variants = paginate_query(
         lambda: (
             db.table("catalog_variants")
-            .select("source_variant_id, source_product_id, sku, title, is_active")
+            .select("source_variant_id, source_product_id, sku, title, is_active, inventory_quantity")
             .eq("client_id", client_uuid)
             .order("source_variant_id")
         ),
@@ -1148,11 +1166,14 @@ def materialize_product_daily_facts_and_shadow(
     title_to_product: dict[str, str] = {}
     ambiguous_titles: set[str] = set()
     product_titles: dict[str, str] = {}
+    stock_by_pid: dict[str, int] = {}
     for v in variants:
         vid = str(v.get("source_variant_id") or "")
         pid = str(v.get("source_product_id") or "")
         sku = str(v.get("sku") or "").strip().lower()
         t_low = str(v.get("title") or "").strip().lower()
+        if pid and v.get("is_active") is not False and v.get("inventory_quantity") is not None:
+            stock_by_pid[pid] = stock_by_pid.get(pid, 0) + max(0, int(v["inventory_quantity"]))
         if vid:
             vid_to_variant[vid] = v
         if sku:
@@ -1427,6 +1448,7 @@ def materialize_product_daily_facts_and_shadow(
         product_titles=product_titles,
         avg_margin_pct=avg_margin_pct,
         variance_diagnosis=variance_diag,
+        stock_by_pid=stock_by_pid or None,
     )
 
     op03_stats: dict[str, Any] = {}
