@@ -36,6 +36,7 @@ interface MissedExample {
   platform_label: string
   prompt: string
   excerpt: string
+  date?: string
 }
 
 interface PlainActionItem {
@@ -54,6 +55,7 @@ interface ClientViewPayload {
   opening_highlights: string[]
   collection_rounds?: Array<{ date: string; mentioned: number; total: number }>
   collection_rounds_label?: string | null
+  collection_heading?: string | null
   site_source_rounds?: Array<{ date: string; cited: number; total: number }>
   analytics_consent_note?: string | null
   catalog_destinations?: {
@@ -490,7 +492,7 @@ export default function AiPresenceReportDraftPage() {
                 </p>
                 <h1 className="text-2xl font-bold text-white mt-1">{clientName}</h1>
                 <p className="text-xs text-slate-400 mt-1">
-                  {cv.ai_collection_date ? `Coleta nas IAs em ${cv.ai_collection_date} · ` : ''}
+                  {cv.collection_heading ? `${cv.collection_heading} · ` : ''}
                   Google Analytics: {cv.ga4_period_label || cv.period_label} · O que encontramos
                 </p>
               </div>
@@ -601,7 +603,7 @@ export default function AiPresenceReportDraftPage() {
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 font-semibold text-[11px]">
-                          {ex.platform_label}
+                          {ex.platform_label}{ex.date ? ` · ${ex.date.split('-').reverse().join('/')}` : ''}
                         </span>
                         <span className="text-[11px] text-amber-300">Sem menção à marca</span>
                       </div>
@@ -681,7 +683,7 @@ export default function AiPresenceReportDraftPage() {
                     )}
                   </>
                 ) : <p>Status por destino sem dados neste retrato.</p>}
-                {report.feed_by_channel.online.missing_gtin != null && (
+                {!isEnutri && report.feed_by_channel.online.missing_gtin != null && (
                   <p>{fmtInt(report.feed_by_channel.online.missing_gtin)} itens online sem código de barras registrado.</p>
                 )}
                 {report.feed_by_channel.local?.products_blocked_or_pending != null && (

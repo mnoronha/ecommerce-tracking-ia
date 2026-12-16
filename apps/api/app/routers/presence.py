@@ -30,7 +30,8 @@ from ..core.security_audit import record_admin_audit
 from ..database import get_supabase, paginate_query
 from ..services.ai_visibility_collector import redact_pii
 from ..services.noro_presence.client_plan import build_client_plan, round_source_counts, stored_report_methodology
-from ..services.noro_presence.report_catalog import build_report_catalog, placeholder_variant_count
+from ..services.noro_presence.report_catalog import build_report_catalog, placeholder_variant_counts
+from ..services.noro_presence.anvisa import is_anvisa_compliant
 from ..services.noro_presence.report_delivery import is_approved, record_decision, report_version
 from ..services.noro_presence.engine import resolve_domain, resolve_vertical, run_presence_audit
 from ..services.noro_presence.business_profile import BusinessProfileError, connect, connection_status
@@ -586,9 +587,47 @@ def _split_competitors(top_competitors: list[dict], vertical: str) -> dict[str, 
     }
 
 
+_ENUTRI_COMMERCIAL_EXCERPTS = {
+    "fresubin": re.compile(
+        r"Acesse a página Onde Comprar da Fresubin para filtrar distribuidores e parceiros autorizados no seu estado\.",
+        re.IGNORECASE,
+    ),
+    "isosource 1.5": re.compile(
+        r"Isosource 1\.5\s*\(1 Litro\)\s*[-–—·]\s*Nestl[eé](?:\s+\d{1,7})?\s*[-–—·]\s*Drogasil",
+        re.IGNORECASE,
+    ),
+}
+
+
+def _regulated_food_examples(metrics: list[dict], prompts: dict) -> list[dict[str, str]]:
+    examples = []
+    for product, pattern in _ENUTRI_COMMERCIAL_EXCERPTS.items():
+        for row in metrics:
+            prompt = prompts.get(row.get("prompt_id")) or {}
+            question = (prompt.get("prompt_text") or "").strip()
+            response = (row.get("response_text") or "").strip()
+            if (prompt.get("category") or "").lower() != "categoria" or product not in question.lower():
+                continue
+            if not response or any(marker in response.lower() for marker in _REFUSAL_MARKERS):
+                continue
+            match = pattern.search(_clean_response_excerpt(response, max_len=len(response) + 1))
+            if not match or not is_anvisa_compliant(f"{question} {match.group()}"):
+                continue
+            platform = row["platform"]
+            examples.append({
+                "platform": platform,
+                "platform_label": _PLATFORM_FRIENDLY.get(platform, platform.title()),
+                "prompt": redact_pii(question),
+                "excerpt": match.group(),
+                "date": row["date"],
+            })
+            break
+    return examples
+
+
 def _fetch_missed_ai_examples(sb, client_id: str, vertical: str, limit: int = 2, *, collection_day: str | None = None, regulated_food: bool = False) -> list[dict[str, str]]:
     """Fetch 1-2 real non-brand prompt + response excerpts where the client was NOT mentioned."""
-    if not collection_day or vertical == "clinica" or regulated_food:
+    if not collection_day or vertical == "clinica":
         return []
     try:
         metrics_rows = paginate_query(lambda:
@@ -609,6 +648,8 @@ def _fetch_missed_ai_examples(sb, client_id: str, vertical: str, limit: int = 2,
             .order("id")
         )
         prompts_by_id = {p["id"]: p for p in prompt_rows}
+        if regulated_food:
+            return _regulated_food_examples(metrics_rows, prompts_by_id)[:limit]
 
         candidates: list[tuple[int, int, dict[str, str]]] = []
         seen_prompts: set[str] = set()
@@ -860,6 +901,12 @@ def _build_client_view(
         f"{len(rounds)} coletas ({round_dates[0]} a {round_dates[-1]})" if len(rounds) > 2 else None
     )
     combined = f"Nas {rounds_label}, " if rounds_label else ""
+    if len(round_dates) == 2 and round_dates[0][2:] == round_dates[1][2:]:
+        collection_heading = f"Coletas nas IAs em {round_dates[0][:2]} e {round_dates[1]}"
+    elif rounds_label:
+        collection_heading = f"Coletas nas IAs: {round_dates[0]} a {round_dates[-1]}"
+    else:
+        collection_heading = f"Coleta nas IAs em {collection_date}" if collection_date else None
 
     if ai_vis.get("available"):
         nb_rate = ai_vis.get("non_brand_appearance_rate")
@@ -1013,18 +1060,23 @@ def _build_client_view(
         else:
             norolabs_items.append(item)
     if is_enutri:
-        variants = placeholder_variant_count(sb, str(client["id"]), feed["snapshot_date"]) if feed.get("snapshot_date") else 0
+        variants, test_without_gtin = (
+            placeholder_variant_counts(sb, str(client["id"]), feed["snapshot_date"])
+            if feed.get("snapshot_date") else (0, 0)
+        )
         if variants:
             client_items.append({
                 "title": f"Despublicar o produto 'teste' ({variants} {'variação' if variants == 1 else 'variações'}) da loja",
                 "why": "Retirar o item de teste da vitrine e conferir se as variações saíram do catálogo.",
                 "regulatory_review": False,
             })
-        missing_gtin = (feed.get("online") or {}).get("missing_gtin")
+        tracked_missing_gtin = (feed.get("online") or {}).get("missing_gtin")
+        missing_gtin = max(0, tracked_missing_gtin - test_without_gtin) if tracked_missing_gtin is not None else None
         if missing_gtin:
             client_items.append({
                 "title": f"Completar o código de barras de {_fmt_br_int(missing_gtin)} {'produto' if missing_gtin == 1 else 'produtos'}",
-                "why": "Cadastrar as caixas de Isosource como kit e marcar os acessórios sem código como sem GTIN.",
+                "why": "Contagem após a saída das variações de teste. Cadastrar as caixas de Isosource como kit "
+                       "e marcar os acessórios sem código como sem GTIN.",
                 "regulatory_review": False,
             })
 
@@ -1049,6 +1101,7 @@ def _build_client_view(
         "opening_highlights": opening,
         "collection_rounds": (period or {}).get("rounds") or [],
         "collection_rounds_label": rounds_label,
+        "collection_heading": collection_heading,
         "site_source_rounds": round_source_counts(sb, str(client["id"]), client.get("domain") or "", rounds),
         "catalog_destinations": catalog,
         "analytics_consent_note": (
@@ -1084,9 +1137,10 @@ def _build_client_view(
             "norolabs_team_items": norolabs_items,
         },
         "next_steps": (
-            f"Novo diagnóstico completo em 30 dias, comparado diretamente a esta linha de base "
-            f"(coleta das IAs em {collection_date or 'esta rodada'} e Google Analytics de {ga4_period_label}), "
-            f"para medir a evolução da presença nas IAs, a saúde do catálogo e as visitas vindas de ferramentas de IA."
+            f"No próximo diagnóstico, em 30 dias, comparar a presença nas IAs com "
+            f"{f'a média das {rounds_label}' if rounds_label else 'a rodada de referência'}. "
+            f"Acompanhar também a saúde do catálogo e as visitas vindas das IAs "
+            f"(Google Analytics de {ga4_period_label})."
         ),
         "methodology_plain": methodology,
         "_methodology_annex": methodology_annex,
