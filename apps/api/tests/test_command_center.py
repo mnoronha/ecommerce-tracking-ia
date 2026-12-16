@@ -271,3 +271,19 @@ def test_pixel_paused_status_from_core_data_sources():
     ts = _build_tracking_status(online_7d, sources, 0)
     assert ts["pixel_status"] == "PAUSED"
     assert ts["pixel_paused_since"] == "2026-10-15"
+
+
+def test_op08_merged_into_pmax_bestsellers_without_separate_task():
+    from app.core.command_center import build_grouped_tasks
+
+    q = [
+        {"action_key": "shopify_product:p1", "subject_type": "shopify_product", "subject_id": "p1", "state": "PENDING_REVIEW", "rules": ["OP-05"], "title": "Salomon XT-6", "impact_band": "HIGH", "impact_band_label": "Alto"}
+    ]
+    tasks = build_grouped_tasks(
+        q,
+        tracking_status={"op08_by_pid": {"p1": {"evidence": {"missing_attributes": ["gênero", "material"]}}}},
+    )
+    assert len(tasks) == 1
+    assert tasks[0]["group_key"] == "pmax_bestsellers"
+    assert any("gênero e material" in st for st in tasks[0]["steps"])
+    assert tasks[0]["items"][0]["has_op08"] is True
