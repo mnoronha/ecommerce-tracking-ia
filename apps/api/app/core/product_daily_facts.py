@@ -387,6 +387,279 @@ def evaluate_shadow_rules_from_facts(
     return findings
 
 
+def evaluate_op03_page_conversion(
+    client_uuid: str,
+    page_items_30d: list[dict[str, Any]],
+    *,
+    min_views: int = 300,
+) -> list[dict[str, Any]]:
+    """Pure shadow evaluator for OP-03 ("Página que não converte").
+
+    Triggers when a product has `views >= 300` in 30d and its add-to-cart rate is
+    below 50% of the account/category median (`views >= 100` baseline).
+    """
+    eligible_rates = [
+        float(it["add_to_carts"]) / float(it["views"])
+        for it in (page_items_30d or [])
+        if int(it.get("views") or 0) >= 100 and float(it.get("add_to_carts") or 0) >= 0
+    ]
+    if not eligible_rates:
+        return []
+    median_atc = statistics.median(eligible_rates)
+    if median_atc <= 0:
+        return []
+
+    total_atc = sum(int(it.get("add_to_carts") or 0) for it in page_items_30d)
+    total_pur = sum(int(it.get("purchases") or 0) for it in page_items_30d)
+    total_rev = sum(float(it.get("revenue") or 0.0) for it in page_items_30d)
+    cart_to_purchase = (total_pur / total_atc) if total_atc > 0 else None
+    avg_ticket = (total_rev / total_pur) if total_pur > 0 else None
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    out: list[dict[str, Any]] = []
+    for it in page_items_30d:
+        views = int(it.get("views") or 0)
+        atc = int(it.get("add_to_carts") or 0)
+        if views < min_views:
+            continue
+        atc_rate = atc / views
+        if atc_rate >= 0.50 * median_atc:
+            continue
+        subj_id = str(it.get("product_id") or it.get("title") or "").strip()
+        if not subj_id:
+            continue
+        impact_brl: Optional[float] = None
+        formula = "impacto não estimado (sem base de conversão carrinho→compra ou ticket)"
+        if cart_to_purchase and avg_ticket and cart_to_purchase > 0 and avg_ticket > 0:
+            impact_brl = round((median_atc - atc_rate) * views * cart_to_purchase * avg_ticket, 2)
+            formula = "(mediana_atc - taxa_atc) × views × conv_carrinho_compra × ticket"
+
+        out.append({
+            "client_id": client_uuid,
+            "rule_code": "OP-03",
+            "fingerprint": _fingerprint(client_uuid, "OP-03", subj_id),
+            "subject_type": "shopify_product",
+            "subject_id": subj_id,
+            "title": str(it.get("title") or subj_id),
+            "estimated_impact_brl": impact_brl,
+            "evaluation_window_days": 30,
+            "evaluated_at": now_iso,
+            "evidence": {
+                "shadow_mode": True,
+                "source": it.get("source") or "ga4_or_pixel",
+                "views_30d": views,
+                "add_to_carts_30d": atc,
+                "atc_rate_pct": round(atc_rate * 100.0, 2),
+                "median_atc_rate_pct": round(median_atc * 100.0, 2),
+                "ratio_to_median": round(atc_rate / median_atc, 3),
+                "impact_formula": formula,
+                "recommendation": "Revisar preço, fotos, grade, estoque e descrição",
+            },
+        })
+    return out
+
+
+def evaluate_op04_checkout_drop(
+    client_uuid: str,
+    weekly_series_by_device: dict[str, list[dict[str, Any]]],
+    *,
+    min_checkouts: int = 20,
+) -> list[dict[str, Any]]:
+    """Pure shadow evaluator for OP-04 ("Queda no checkout").
+
+    Compares current 7d checkout->purchase rate against the prior 4-week mean - 2 stdev
+    per device (or overall `'all'`), sourced from `funnel_stats` (`visitor_cookie_id`) or GA4.
+    """
+    now_iso = datetime.now(timezone.utc).isoformat()
+    out: list[dict[str, Any]] = []
+    for device, weeks in (weekly_series_by_device or {}).items():
+        if len(weeks) < 5:
+            continue
+        prior_4 = weeks[:-1]
+        curr = weeks[-1]
+        curr_chk = int(curr.get("begin_checkout") or 0)
+        curr_pur = int(curr.get("purchases") or 0)
+        if curr_chk < min_checkouts:
+            continue
+
+        prior_rates = [
+            float(w.get("purchases") or 0) / float(w.get("begin_checkout") or 0)
+            for w in prior_4
+            if int(w.get("begin_checkout") or 0) >= 10
+        ]
+        if len(prior_rates) < 3:
+            continue
+
+        mean_rate = statistics.mean(prior_rates)
+        stdev_rate = statistics.stdev(prior_rates) if len(prior_rates) >= 2 else 0.0
+        if stdev_rate <= 0:
+            continue
+
+        curr_rate = curr_pur / curr_chk
+        threshold = mean_rate - (2.0 * stdev_rate)
+        if curr_rate >= threshold:
+            continue
+
+        prior_pur = sum(int(w.get("purchases") or 0) for w in prior_4)
+        prior_rev = sum(float(w.get("revenue") or 0.0) for w in prior_4)
+        avg_ticket = (prior_rev / prior_pur) if prior_pur > 0 else None
+        lost_orders = max(0.0, (mean_rate - curr_rate) * curr_chk)
+        impact_brl = round(lost_orders * avg_ticket, 2) if (avg_ticket and avg_ticket > 0) else None
+
+        out.append({
+            "client_id": client_uuid,
+            "rule_code": "OP-04",
+            "fingerprint": _fingerprint(client_uuid, "OP-04", f"checkout:{device}"),
+            "subject_type": "client_funnel",
+            "subject_id": str(device),
+            "title": f"Queda no checkout ({device}: {curr_rate*100:.1f}% vs {mean_rate*100:.1f}%)",
+            "estimated_impact_brl": impact_brl,
+            "evaluation_window_days": 7,
+            "evaluated_at": now_iso,
+            "evidence": {
+                "shadow_mode": True,
+                "device": device,
+                "source": curr.get("source") or "pixel_or_ga4",
+                "current_checkouts_7d": curr_chk,
+                "current_purchases_7d": curr_pur,
+                "current_rate_pct": round(curr_rate * 100.0, 2),
+                "baseline_mean_pct": round(mean_rate * 100.0, 2),
+                "baseline_stdev_pct": round(stdev_rate * 100.0, 2),
+                "threshold_pct": round(threshold * 100.0, 2),
+                "lost_orders_est": round(lost_orders, 2),
+                "impact_formula": "pedidos_perdidos_est × ticket_medio" if impact_brl is not None else "impacto não estimado (sem ticket médio)",
+                "recommendation": "Investigar pagamento, frete, erro de página",
+            },
+        })
+    return out
+
+
+def _fetch_op03_op04_inputs(
+    db,
+    client_uuid: str,
+    ref_today: date,
+) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+    """Best-effort fetch of 30d product page metrics (GA4) and 5-week checkout funnel (Pixel RPC / GA4)."""
+    page_items: list[dict[str, Any]] = []
+    funnel_by_device: dict[str, list[dict[str, Any]]] = {}
+    try:
+        crow = (
+            db.table("clients")
+            .select("ga4_property_id, google_ads_refresh_token")
+            .eq("id", client_uuid)
+            .limit(1)
+            .execute()
+        ).data or []
+        cmeta = crow[0] if crow else {}
+    except Exception:
+        cmeta = {}
+
+    # OP-04 Pixel funnel via RPC `funnel_stats` (uses visitor_cookie_id)
+    try:
+        pixel_weeks: list[dict[str, Any]] = []
+        for idx in range(4, -1, -1):
+            w_end = ref_today - timedelta(days=1 + idx * 7)
+            w_start = w_end - timedelta(days=6)
+            res = db.rpc("funnel_stats", {
+                "p_client_id": client_uuid,
+                "p_start": f"{w_start.isoformat()}T00:00:00+00:00",
+                "p_end": f"{w_end.isoformat()}T23:59:59+00:00",
+                "p_device": None,
+            }).execute()
+            f = res.data or {}
+            chk = int(f.get("begin_checkout") or 0)
+            pur = int(f.get("purchase") or 0)
+            pixel_weeks.append({
+                "begin_checkout": chk,
+                "purchases": pur,
+                "revenue": 0.0,
+                "source": "pixel_visitor_cookie_id",
+            })
+        if any(w["begin_checkout"] >= 20 for w in pixel_weeks):
+            funnel_by_device["all"] = pixel_weeks
+    except Exception:
+        pass
+
+    # GA4 fallback / enrichment for OP-03 (items) and OP-04 (if pixel inactive)
+    if cmeta.get("ga4_property_id") and cmeta.get("google_ads_refresh_token"):
+        try:
+            import httpx
+            from ..services.crypto import decrypt_secret
+            from ..services.ga4_reporting import _GA4_API_URL, _get_token
+
+            rt = decrypt_secret(str(cmeta["google_ads_refresh_token"]))
+            tok = _get_token(rt) if rt else None
+            if tok:
+                url = _GA4_API_URL.format(property_id=str(cmeta["ga4_property_id"]))
+                hdrs = {"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}
+                s30 = (ref_today - timedelta(days=30)).isoformat()
+                e30 = (ref_today - timedelta(days=1)).isoformat()
+                r = httpx.post(
+                    url,
+                    json={
+                        "dateRanges": [{"startDate": s30, "endDate": e30}],
+                        "dimensions": [{"name": "itemId"}, {"name": "itemName"}],
+                        "metrics": [
+                            {"name": "itemsViewed"},
+                            {"name": "itemsAddedToCart"},
+                            {"name": "itemsPurchased"},
+                            {"name": "itemRevenue"},
+                        ],
+                        "orderBys": [{"metric": {"metricName": "itemsViewed"}, "desc": True}],
+                        "limit": 200,
+                    },
+                    headers=hdrs,
+                    timeout=15.0,
+                )
+                if r.status_code == 200:
+                    for row in r.json().get("rows", []):
+                        dims = row.get("dimensionValues", [])
+                        vals = row.get("metricValues", [])
+                        page_items.append({
+                            "product_id": dims[0]["value"] if len(dims) > 0 else "",
+                            "title": dims[1]["value"] if len(dims) > 1 else "",
+                            "views": int(vals[0]["value"]) if len(vals) > 0 else 0,
+                            "add_to_carts": int(vals[1]["value"]) if len(vals) > 1 else 0,
+                            "purchases": int(vals[2]["value"]) if len(vals) > 2 else 0,
+                            "revenue": float(vals[3]["value"]) if len(vals) > 3 else 0.0,
+                            "source": "ga4_items_30d",
+                        })
+
+                if "all" not in funnel_by_device:
+                    ga4_weeks: list[dict[str, Any]] = []
+                    for idx in range(4, -1, -1):
+                        w_end = ref_today - timedelta(days=1 + idx * 7)
+                        w_start = w_end - timedelta(days=6)
+                        rf = httpx.post(
+                            url,
+                            json={
+                                "dateRanges": [{"startDate": w_start.isoformat(), "endDate": w_end.isoformat()}],
+                                "metrics": [
+                                    {"name": "checkouts"},
+                                    {"name": "ecommercePurchases"},
+                                    {"name": "purchaseRevenue"},
+                                ],
+                            },
+                            headers=hdrs,
+                            timeout=15.0,
+                        )
+                        if rf.status_code == 200:
+                            rows_f = rf.json().get("rows", [])
+                            vals_f = rows_f[0].get("metricValues", []) if rows_f else []
+                            ga4_weeks.append({
+                                "begin_checkout": int(vals_f[0]["value"]) if len(vals_f) > 0 else 0,
+                                "purchases": int(vals_f[1]["value"]) if len(vals_f) > 1 else 0,
+                                "revenue": float(vals_f[2]["value"]) if len(vals_f) > 2 else 0.0,
+                                "source": "ga4_checkout_funnel",
+                            })
+                    if len(ga4_weeks) == 5:
+                        funnel_by_device["all"] = ga4_weeks
+        except Exception:
+            pass
+
+    return page_items, funnel_by_device
+
+
 def materialize_product_daily_facts_and_shadow(
     client_uuid: str,
     client_id: str,
@@ -719,6 +992,13 @@ def materialize_product_daily_facts_and_shadow(
         variance_diagnosis=variance_diag,
     )
 
+    try:
+        page_items_30d, funnel_by_device = _fetch_op03_op04_inputs(db, client_uuid, today)
+        shadow_rows.extend(evaluate_op03_page_conversion(client_uuid, page_items_30d))
+        shadow_rows.extend(evaluate_op04_checkout_drop(client_uuid, funnel_by_device))
+    except Exception as exc:
+        logger.debug("product_daily_facts: OP-03/OP-04 shadow skipped %s: %s", client_id, exc)
+
     # Replace current shadow snapshot cleanly so old triggers (or renamed OP-09->FEED-GTIN) don't linger
     db.table("shadow_opportunities").delete().eq("client_id", client_uuid).execute()
     written_shadow = _batch_upsert(db, "shadow_opportunities", shadow_rows, "client_id,fingerprint") if shadow_rows else 0
@@ -737,7 +1017,7 @@ def materialize_product_daily_facts_and_shadow(
         "shadow_opportunities_written": written_shadow,
         "shadow_by_rule": {
             rc: sum(1 for r in shadow_rows if r["rule_code"] == rc)
-            for rc in ("OP-05", "OP-06", "OP-09", "FEED-GTIN")
+            for rc in ("OP-03", "OP-04", "OP-05", "OP-06", "OP-09", "FEED-GTIN")
         },
         "spend_reconciliation": {
             "total_shopping_pmax_spend": round(total_shopping_spend, 2),
