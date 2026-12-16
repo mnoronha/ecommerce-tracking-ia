@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { PresencePlanReport, type PresenceClientPlan } from '@/components/ai-presence-client-plan'
 import Link from 'next/link'
 import { useParams } from 'next/navigation'
@@ -343,8 +344,31 @@ export default function AiPresenceReportDraftPage() {
     }
   }
 
+  async function printCurrentReport() {
+    if (!report || decisionPending) return
+    setDecisionPending(true)
+    setDecisionError(null)
+    try {
+      const res = await fetch(`/api/client-proxy/presence/${encodeURIComponent(report.client.id)}/report`, { cache: 'no-store' })
+      if (!res.ok) throw new Error('Não foi possível verificar a versão atual antes de imprimir.')
+      const current: ReportPayload = await res.json()
+      if (current.client.id !== report.client.id) throw new Error('O cliente do relatório mudou.')
+      if (document.getElementById('presence-print-report')?.dataset.clientId !== clientId) return
+      flushSync(() => setResult({ clientId, report: current }))
+      if (current.version !== report.version) {
+        setDecisionError('O relatório mudou. Revise a versão atual antes de imprimir.')
+        return
+      }
+      window.print()
+    } catch (e) {
+      setDecisionError(e instanceof Error ? e.message : 'Não foi possível preparar o PDF.')
+    } finally {
+      setDecisionPending(false)
+    }
+  }
+
   return (
-    <div id="presence-print-report" className="max-w-4xl mx-auto px-6 py-6 space-y-6">
+    <div id="presence-print-report" data-client-id={clientId} className="max-w-4xl mx-auto px-6 py-6 space-y-6">
       <style>{`
         @media print {
           @page { size: A4; margin: 13mm; }
@@ -401,7 +425,8 @@ export default function AiPresenceReportDraftPage() {
 
           <button
             type="button"
-            onClick={() => window.print()}
+            onClick={printCurrentReport}
+            disabled={decisionPending}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium"
           >
             <Printer size={14} />
