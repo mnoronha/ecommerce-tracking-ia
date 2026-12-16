@@ -307,7 +307,11 @@ def _load_weekly_value(sb, client_id: str, period_start: date, period_end: date)
             .limit(1).execute()
         ).data or []
         block = inputs[0].get("block") if inputs else None
-        return block if isinstance(block, dict) and block else None
+        if isinstance(block, dict) and block:
+            return block
+        from .opportunity_results import build_weekly_value_from_results
+
+        return build_weekly_value_from_results(sb, client_id, period_start, period_end)
     except Exception as exc:
         logger.warning("canonical_weekly: value block unavailable (%s)", type(exc).__name__)
         return None

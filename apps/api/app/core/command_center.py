@@ -950,6 +950,15 @@ def mark_grouped_task_completed(
         .execute()
     )
     row = (res.data or [payload])[0]
+    results: list[dict[str, Any]] = []
+    try:
+        from .opportunity_results import register_task_execution_results
+
+        results = register_task_execution_results(
+            db, client_uuid, "", row, keys, actor=completed_by
+        )
+    except Exception as exc:
+        logger.debug("register_task_execution_results skipped: %s", exc)
     return {
         "group_key": group_key,
         "completed_date": cdate.isoformat(),
@@ -957,6 +966,7 @@ def mark_grouped_task_completed(
         "measure_30d_date": (cdate + timedelta(days=30)).isoformat(),
         "completed_by": row.get("completed_by"),
         "items_count": row.get("items_count", len(keys)),
+        "opportunity_results": results,
     }
 
 
@@ -1263,6 +1273,14 @@ def load_command_center_view(
         ),
     }
 
+    opp_results: list[dict[str, Any]] = []
+    try:
+        from .opportunity_results import load_client_opportunity_results
+
+        opp_results = load_client_opportunity_results(db, client_uuid)
+    except Exception:
+        opp_results = []
+
     return {
         "client_id": client_id,
         "days": n,
@@ -1282,6 +1300,7 @@ def load_command_center_view(
         },
         "tracking_status": tracking_status,
         "grouped_tasks": grouped_tasks,
+        "opportunity_results": opp_results,
         "action_queue": normalized_queue,
         "action_queue_summary": queue_summary,
     }
@@ -1309,4 +1328,10 @@ def update_action_queue_state(
     )
     if not res.data:
         raise LookupError(f"Action queue item not found: {action_key!r}")
+    try:
+        from .opportunity_results import record_opportunity_event
+
+        record_opportunity_event(db, client_uuid, action_key, norm_state)
+    except Exception:
+        pass
     return normalize_action_queue_item(res.data[0])

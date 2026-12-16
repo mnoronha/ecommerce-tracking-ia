@@ -48,4 +48,14 @@ Itens registrados durante auditorias e validações em produção, mantidos fora
   - Após a remoção dos tetos `.limit(5000..50000)` no PR #150, `attribution_engine` e `sessionization` passaram a paginar até dezenas de milhares de eventos/pedidos via `paginate_query`.
   - Ação futura: substituir a leitura paginada de até ~50k linhas por agregação/processamento direto em RPC no Postgres (reduzindo tráfego HTTP e uso de memória no worker).
 
+---
+
+## Documentação PRD v2 — Substituição de Tabelas (2026-12-16)
+
+- **Substituição aplicada em produção (migrations `100`, `103`, `107`, `108`):**
+  - `product_catalog` (especificada no PRD v2) foi implementada pelo par normalizado `catalog_variants` + `catalog_variant_offers` (`100_lk_catalog_variants.sql`).
+  - `opportunities` e `opportunity_rules_config` foram substituídas pela fila operacional `internal_action_queue` (`103`), `shadow_opportunities` (`105`/`106`) e `grouped_task_executions` (`107`).
+  - `opportunity_events` e `opportunity_results` (`108_opportunity_results_and_events.sql`) operam ligadas a `internal_action_queue` e `grouped_task_executions` sem refatorar a fila, alimentando o Command Center e o bloco `weekly_value` do relatório semanal canônico.
+
+
 
