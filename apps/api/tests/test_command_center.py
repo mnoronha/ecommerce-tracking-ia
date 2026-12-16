@@ -287,3 +287,43 @@ def test_op08_merged_into_pmax_bestsellers_without_separate_task():
     assert tasks[0]["group_key"] == "pmax_bestsellers"
     assert any("gênero e material" in st for st in tasks[0]["steps"])
     assert tasks[0]["items"][0]["has_op08"] is True
+
+
+def test_op06_price_competitiveness_normalized_and_grouped_for_enutri():
+    from app.core.command_center import build_grouped_tasks, normalize_action_queue_item
+
+    item = normalize_action_queue_item({
+        "action_key": "shopify_product:9001",
+        "subject_type": "shopify_product",
+        "subject_id": "9001",
+        "state": "PENDING_REVIEW",
+        "evidence": {
+            "rules": {
+                "OP-06": {
+                    "title": "Fresubin 2 Kcal",
+                    "price": 150.0,
+                    "benchmark_price": 120.0,
+                    "price_diff_pct": 25.0,
+                    "estimated_impact_brl": 450.0,
+                    "recommendation": "avaliar preço ou destacar diferencial (frete, prazo, parcelamento)",
+                }
+            }
+        },
+    })
+    assert item["rules"] == ["OP-06"]
+    assert item["owner"] == "CLIENT"
+    assert "baixar preço" not in item["recommendation"].lower()
+    assert item["recommendation"] == "avaliar preço ou destacar diferencial (frete, prazo, parcelamento)"
+
+    item["impact_band"] = "HIGH"
+    item["impact_band_label"] = "Alto"
+    tasks = build_grouped_tasks([item], account_meta={"client_id": "enutri", "merchant_center_id": "113495131"})
+    by_key = {t["group_key"]: t for t in tasks}
+    assert "op06_price_competitiveness" in by_key
+    task = by_key["op06_price_competitiveness"]
+    assert task["title"] == "Preço acima da média do Google Shopping"
+    assert task["owner"] == "Equipe Enutri"
+    assert "baixar preço" not in " ".join(task["steps"]).lower()
+    assert task["items"][0]["evidence"]["rules"]["OP-06"]["price"] == 150.0
+    assert task["items"][0]["evidence"]["rules"]["OP-06"]["benchmark_price"] == 120.0
+    assert task["items"][0]["evidence"]["rules"]["OP-06"]["price_diff_pct"] == 25.0

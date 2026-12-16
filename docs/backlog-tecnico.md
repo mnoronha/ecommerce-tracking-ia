@@ -4,6 +4,14 @@ Itens registrados durante auditorias e validações em produção, mantidos fora
 
 ---
 
+## Hermes / Runtime Externo (Hostinger)
+
+- **[2026-12-16 · Prioridade Média] Bloqueios `TRUSTED_SCOPE_REQUIRED` e `LK_READ_SCOPE_DENIED` no Hermes (sessões de 06/11):**
+  - Os erros vêm do runtime do Hermes hospedado na Hostinger (sessões registradas em 06/11), sem chamadas correspondentes nos logs da API em produção.
+  - A correção depende de auditoria do servidor/configuração na Hostinger; **não** ampliar permissões da credencial `hermes_service` no Core.
+
+---
+
 ## Frontend (`apps/web`)
 
 - **[2026-12-10 · Prioridade Média] Chamadas diretas legadas para `tracking.noroia.com.br` sem Bearer token (401 em paralelo ao BFF):**

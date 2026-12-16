@@ -137,6 +137,7 @@ def evaluate_shadow_rules_from_facts(
     product_titles: Optional[dict[str, str]] = None,
     avg_margin_pct: Optional[float] = None,
     variance_diagnosis: Optional[dict[str, Any]] = None,
+    stock_by_pid: Optional[dict[str, int]] = None,
 ) -> list[dict[str, Any]]:
     """Pure deterministic shadow evaluator for OP-05, OP-06, OP-09 (variance), and FEED-GTIN."""
     titles = product_titles or {}
@@ -219,9 +220,27 @@ def evaluate_shadow_rules_from_facts(
                 continue
 
         avg_ticket = round(agg["revenue_v2"] / units, 2) if units > 0 else 0.0
+        account_cpc = (total_account_cost / total_account_clicks) if (total_account_cost > 0 and total_account_clicks > 0) else None
+        product_cpc = (agg["ads_cost"] / agg["ads_clicks"]) if (agg["ads_cost"] > 0 and agg["ads_clicks"] > 0) else account_cpc
+        reallocation_budget_cap = round(0.20 * total_account_cost, 2) if total_account_cost > 0 else None
+        stock_cap = (stock_by_pid or {}).get(pid)
+        if stock_cap is not None and int(stock_cap) <= 0:
+            continue
+
         if median_promoted_clicks is not None and median_promoted_cvr is not None:
-            expected_inc_units = round(max(1.0, median_promoted_clicks * median_promoted_cvr), 2)
+            max_clicks_by_budget = (
+                (reallocation_budget_cap / product_cpc)
+                if (reallocation_budget_cap is not None and product_cpc is not None and product_cpc > 0)
+                else median_promoted_clicks
+            )
+            capped_clicks = min(median_promoted_clicks, max_clicks_by_budget)
+            raw_inc_units = max(1.0, capped_clicks * median_promoted_cvr)
+            if stock_cap is not None:
+                expected_inc_units = round(min(raw_inc_units, float(int(stock_cap))), 2)
+            else:
+                expected_inc_units = round(raw_inc_units, 2)
             gross_potential_rev = round(expected_inc_units * avg_ticket, 2)
+            cap_note = "teto 20% verba Shopping/PMax" + (" + estoque" if stock_cap is not None else "")
             if avg_margin_pct is not None and avg_margin_pct > 0:
                 est_impact: Optional[float] = round(
                     gross_potential_rev * (float(avg_margin_pct) / 100.0), 2
@@ -229,7 +248,7 @@ def evaluate_shadow_rules_from_facts(
                 impact_status = "estimado"
                 impact_scope = "margem_incremental"
                 impact_formula = (
-                    f"{expected_inc_units} unid. incrementais ({median_promoted_clicks:.0f} cliques med. "
+                    f"{expected_inc_units} unid. incrementais ({capped_clicks:.0f} cliques ({cap_note}) "
                     f"× {median_promoted_cvr*100:.2f}% conv. similares com mídia) × R$ {avg_ticket:.2f} ticket "
                     f"× {avg_margin_pct:.1f}% margem"
                 )
@@ -238,11 +257,12 @@ def evaluate_shadow_rules_from_facts(
                 impact_status = "receita potencial (sem margem)"
                 impact_scope = "receita_potencial_sem_margem"
                 impact_formula = (
-                    f"{expected_inc_units} unid. incrementais ({median_promoted_clicks:.0f} cliques med. "
+                    f"{expected_inc_units} unid. incrementais ({capped_clicks:.0f} cliques ({cap_note}) "
                     f"× {median_promoted_cvr*100:.2f}% conv. similares com mídia) × R$ {avg_ticket:.2f} ticket "
                     f"(receita potencial sem margem cadastrada)"
                 )
         else:
+            capped_clicks = None
             est_impact = None
             impact_status = "impacto não estimado"
             impact_scope = "sem_base"
@@ -267,6 +287,10 @@ def evaluate_shadow_rules_from_facts(
                     "ads_cost_30d": round(agg["ads_cost"], 2),
                     "ads_clicks_30d": agg["ads_clicks"],
                     "ads_cost_share_pct": round(cost_share * 100.0, 2),
+                    "reallocation_budget_cap_brl": reallocation_budget_cap,
+                    "effective_cpc_brl": round(product_cpc, 4) if product_cpc is not None else None,
+                    "capped_clicks": round(capped_clicks, 2) if capped_clicks is not None else None,
+                    "stock_cap_units": int(stock_cap) if stock_cap is not None else None,
                     "impact_status": impact_status,
                     "impact_scope": impact_scope,
                     "impact_formula": impact_formula,
@@ -309,7 +333,7 @@ def evaluate_shadow_rules_from_facts(
                             "benchmark_coverage_pct": round(benchmark_coverage * 100.0, 1),
                             "units_sold_30d": agg["units_sold"],
                             "impact_formula": f"(R$ {price_val:.2f} - R$ {bench_val:.2f}) × {agg['units_sold']} unid.",
-                            "recommendation": "Avaliar ajuste de preço, destacar diferencial ou reduzir lance.",
+                            "recommendation": "avaliar preço ou destacar diferencial (frete, prazo, parcelamento)",
                         },
                     }
                 )
@@ -730,7 +754,44 @@ _MATERIAL_WORDS = {
 }
 
 
-def _missing_title_attributes(title: str, meta: dict[str, Any]) -> list[str]:
+_NUTRITION_HINTS = {
+    "nutri", "suplement", "enteral", "dieta", "whey", "creatina", "fresubin",
+    "fortini", "nutridrink", "cubitan", "diasip", "immax", "trophic", "novasource",
+    "peptamen", "isosource", "impact", "modulen", "pediasure", "ensure", "glucerna",
+    "neocate", "pregomin", "aptamil", "sustagen", "colageno", "colágeno", "vitamina",
+    "omega", "ômega", "proteina", "proteína", "glutamina", "bcaa", "kcal", "sonda",
+    "fibra", "fibre", "proline", "pro-line", "amilopectina", "suplemento", "oral",
+}
+_FLAVOR_WORDS = {
+    "baunilha", "vanilla", "chocolate", "morango", "banana", "frutas", "cappuccino",
+    "caramelo", "coco", "limao", "limão", "laranja", "abacaxi", "pessego", "pêssego",
+    "neutro", "sem sabor", "natural", "café", "cafe", "uva", "tangerina", "melancia",
+    "maçã", "maca", "framboesa", "doce de leite", "cookies", "avelã", "avela",
+    "maracuja", "maracujá", "neutro", "sem adicao",
+}
+_PRESENTATION_WORDS = {
+    "lata", "caixa", "cx", "unidade", "unidades", "unid", "sache", "sachê",
+    "frasco", "garrafa", "pote", "kit", "pack", "display", "envelope",
+    "capsula", "cápsula", "capsulas", "cápsulas", "comprimido", "comprimidos",
+    "tablete", "tabletes", "bag", "tetra", "easybag", "easypack", "ampola",
+    "stick", "bisnaga", "galão", "galao", "c/",
+}
+_WEIGHT_VOLUME_RE = re.compile(r"\b\d+(?:[.,]\d+)?\s*(?:ml|l|g|kg|mg|mcg|kcal)\b", re.IGNORECASE)
+
+
+def _is_nutrition_category(title: str, meta: dict[str, Any], vertical: Optional[str] = None) -> bool:
+    if vertical == "nutrition":
+        return True
+    cat = str(meta.get("category") or meta.get("vertical") or "").lower()
+    low = title.lower()
+    if any(h in cat for h in _NUTRITION_HINTS):
+        return True
+    if any(h in low for h in _NUTRITION_HINTS):
+        return True
+    return False
+
+
+def _missing_title_attributes(title: str, meta: dict[str, Any], *, vertical: Optional[str] = None) -> list[str]:
     low = f" {title.lower()} "
     missing: list[str] = []
     brand = str(meta.get("brand") or "").strip().lower()
@@ -738,7 +799,20 @@ def _missing_title_attributes(title: str, meta: dict[str, Any]) -> list[str]:
         missing.append("marca")
     elif brand and brand not in low:
         missing.append("marca")
-    # Model: at least one specific alphanumeric token or >3 words beyond brand
+
+    if _is_nutrition_category(title, meta, vertical=vertical):
+        has_flavor = bool(meta.get("flavor")) or any(f in low for f in _FLAVOR_WORDS)
+        if not has_flavor:
+            missing.append("sabor")
+        has_weight = bool(meta.get("weight") or meta.get("volume")) or bool(_WEIGHT_VOLUME_RE.search(low))
+        if not has_weight:
+            missing.append("peso/volume")
+        has_pres = bool(meta.get("presentation")) or any(p in low for p in _PRESENTATION_WORDS)
+        if not has_pres:
+            missing.append("apresentação")
+        return missing
+
+    # Calçados/roupas: marca, modelo, cor, gênero, material
     words = [w for w in low.split() if len(w) >= 2 and w != brand]
     if len(words) < 2:
         missing.append("modelo")
@@ -762,6 +836,7 @@ def evaluate_op08_weak_feed_title(
     product_meta: Optional[dict[str, dict[str, Any]]] = None,
     op06_pids: Optional[set[str]] = None,
     min_impressions: int = 1000,
+    vertical: Optional[str] = None,
 ) -> list[dict[str, Any]]:
     """Pure shadow evaluator for OP-08 ("Título fraco no feed").
 
@@ -845,7 +920,8 @@ def evaluate_op08_weak_feed_title(
             continue
 
         current_title = str(m.get("title") or titles.get(pid) or pid)
-        missing_attrs = _missing_title_attributes(current_title, m)
+        missing_attrs = _missing_title_attributes(current_title, m, vertical=vertical)
+        attr_profile = "nutricao_suplementos" if _is_nutrition_category(current_title, m, vertical=vertical) else "calcados_roupas"
         has_op06 = pid in op6_set
 
         add_clicks = (median_ctr - ctr) * impr
@@ -873,6 +949,7 @@ def evaluate_op08_weak_feed_title(
                 "peer_scope": peer_scope,
                 "peer_count": len(peers),
                 "missing_attributes": missing_attrs,
+                "attribute_profile": attr_profile,
                 "prioritize_op06": has_op06,
                 "op06_priority_note": (
                     "Produto também tem preço acima do mercado (OP-06) — priorizar OP-06 antes de editar título."
@@ -1396,6 +1473,7 @@ def materialize_product_daily_facts_and_shadow(
             parent_rows,
             product_titles=product_titles,
             op06_pids=op06_pids,
+            vertical="nutrition" if client_id == "enutri" else None,
         )
     )
 
@@ -1645,6 +1723,19 @@ def promote_shadow_to_action_queue(
                 "impact_formula": ev.get("impact_formula"),
                 "actions_suggested": list(OP05_SUGGESTED_ACTIONS),
                 "recommendation": " | ".join(OP05_SUGGESTED_ACTIONS),
+                "ads_write": False,
+            }
+        elif rc == "OP-06":
+            bucket["rules"]["OP-06"] = {
+                "title": sr.get("title"),
+                "price": ev.get("price"),
+                "benchmark_price": ev.get("benchmark_price"),
+                "price_diff_pct": ev.get("price_diff_pct"),
+                "units_sold_30d": ev.get("units_sold_30d"),
+                "estimated_impact_brl": sr.get("estimated_impact_brl"),
+                "impact_status": "preço acima da média do Google Shopping",
+                "impact_formula": ev.get("impact_formula"),
+                "recommendation": "avaliar preço ou destacar diferencial (frete, prazo, parcelamento)",
                 "ads_write": False,
             }
         elif rc == "FEED-GTIN":

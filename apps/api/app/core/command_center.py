@@ -131,6 +131,18 @@ def normalize_action_queue_item(
             if not recommendation and fg.get("recommendation"):
                 recommendation = str(fg["recommendation"])
 
+        if "OP-06" in rules_dict and isinstance(rules_dict["OP-06"], dict):
+            op6 = rules_dict["OP-06"]
+            rules.append("OP-06")
+            if op6.get("title") and title == subject_id:
+                title = str(op6["title"])
+            if not recommendation:
+                recommendation = "avaliar preço ou destacar diferencial (frete, prazo, parcelamento)"
+            imp6 = _safe_float(op6.get("estimated_impact_brl"))
+            if imp6 is not None and imp6 > 0:
+                impact_sum += imp6
+                has_impact = True
+
         if not rules:
             rules = [subject_type.upper() or "OPPORTUNITY"]
 
@@ -141,7 +153,7 @@ def normalize_action_queue_item(
             severity = "MEDIUM"
         else:
             severity = "LOW"
-        owner = "NOROLABS_MEDIA"
+        owner = "CLIENT" if set(rules) == {"OP-06"} else "NOROLABS_MEDIA"
 
     return {
         "action_key": action_key,
@@ -611,6 +623,7 @@ def build_grouped_tasks(
 
     pmax_items: list[dict[str, Any]] = []
     gtin_items: list[dict[str, Any]] = []
+    op06_items: list[dict[str, Any]] = []
     op01_02_items: list[dict[str, Any]] = []
     ai_presence_items: list[dict[str, Any]] = []
     other_items: list[dict[str, Any]] = []
@@ -637,6 +650,10 @@ def build_grouped_tasks(
 
         if "FEED-GTIN" in rules:
             gtin_items.append(it)
+            grouped_keys.add(akey)
+
+        if "OP-06" in rules:
+            op06_items.append(it)
             grouped_keys.add(akey)
 
         if has_op01 or has_op02:
@@ -752,6 +769,34 @@ def build_grouped_tasks(
             "items_count": len(gtin_items),
             "asset_groups": [],
             "items": gtin_items,
+            "ads_write": False,
+        }))
+
+    if op06_items:
+        band = _max_band(op06_items)
+        client_slug = str(meta.get("client_id") or "").strip().lower()
+        owner_label = "Equipe Enutri" if client_slug == "enutri" else "Equipe do cliente"
+        tasks.append(_with_exec({
+            "group_key": "op06_price_competitiveness",
+            "title": "Preço acima da média do Google Shopping",
+            "description": "Produtos com preço >= 10% acima da média de mercado (Price Competitiveness do Merchant Center).",
+            "channel": "Google Merchant Center + Loja",
+            "account_label": f"Merchant {mc_id}",
+            "campaign_type": "Competitividade de preço e proposta de valor (Shopping / PMax)",
+            "steps": [
+                "Comparar o preço atual com a média do Google Shopping listada em cada produto desta tarefa.",
+                "Avaliar preço ou destacar diferencial (frete, prazo, parcelamento) nos anúncios e na página do produto.",
+                "Acompanhar CTR e conversão dos itens ajustados nas próximas 2 a 4 semanas.",
+            ],
+            "why": f"{len(op06_items)} produtos estão >= 10% acima da média do Google Shopping segundo o relatório de competitividade do Merchant.",
+            "how_to_measure": "CTR, taxa de conversão e receita v2 dos SKUs avaliados em 14 e 30 dias (antes × depois).",
+            "owner": owner_label,
+            "impact_band": band,
+            "impact_band_label": _BAND_LABEL[band],
+            "_agg_weight": _agg_weight(op06_items),
+            "items_count": len(op06_items),
+            "asset_groups": [],
+            "items": op06_items,
             "ads_write": False,
         }))
 
@@ -1151,6 +1196,7 @@ def load_command_center_view(
         ).data or []
         if crow:
             account_meta = crow[0]
+            account_meta["client_id"] = client_id
         ex_rows = (
             db.table("grouped_task_executions")
             .select("group_key, completed_date, completed_by")
