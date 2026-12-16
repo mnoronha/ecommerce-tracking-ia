@@ -29,7 +29,7 @@ from ..agency_api.v1.auth import AuthContext, SCOPE_ADMIN_ONLY, SCOPE_INTERNAL_O
 from ..core.security_audit import record_admin_audit
 from ..database import get_supabase
 from ..services.noro_presence.engine import resolve_domain, resolve_vertical, run_presence_audit
-from ..services.noro_presence.business_profile import BusinessProfileError, connect
+from ..services.noro_presence.business_profile import BusinessProfileError, connect, connection_status
 from ..services.noro_presence.export import (
     build_presence_export_datasets,
     render_csv_bytes,
@@ -97,6 +97,12 @@ def _resolve_client(client_ref: str) -> dict:
 
 class BusinessProfileConsent(BaseModel):
     code: str = Field(min_length=1, max_length=2048)
+
+
+@router.get("/{client_ref}/business-profile/status", dependencies=[Depends(SCOPE_PLATFORM_WRITE)])
+def get_business_profile_status(client_ref: str):
+    client = _resolve_client(client_ref)
+    return {"status": connection_status(get_supabase(), str(client["id"]))}
 
 
 @router.post("/{client_ref}/business-profile/consent", dependencies=[Depends(SCOPE_PLATFORM_WRITE)])

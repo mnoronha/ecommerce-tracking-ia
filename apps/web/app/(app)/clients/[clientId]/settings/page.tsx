@@ -63,6 +63,32 @@ export default function ClientSettingsPage() {
   const params       = useParams()
   const searchParams = useSearchParams()
   const clientId     = params.clientId as string
+  const [profileStatus, setProfileStatus] = useState<string | null>(null)
+  useEffect(() => {
+    if (!clientId) return
+    const controller = new AbortController()
+    setProfileStatus(null)
+    fetch(`/api/business-profile/oauth/status?clientId=${encodeURIComponent(clientId)}`, {
+      cache: 'no-store', signal: controller.signal,
+    }).then(async response => {
+      if (response.ok) setProfileStatus((await response.json()).status)
+    }).catch(() => {})
+    return () => controller.abort()
+  }, [clientId, searchParams])
+  const businessProfileState = profileStatus || searchParams.get('business_profile')
+  const businessProfileMessages: Record<string, string> = {
+    conectado: 'Perfil conectado.',
+    awaiting_google_approval: 'Aguardando aprovação do Google. A API informou cota zero. A Platform tentará novamente uma vez por dia.',
+    api_not_enabled: 'O Google informou que uma API do Perfil da Empresa está desativada no projeto OAuth.',
+    google_access_denied: 'O Google recusou o acesso (403). Confira a aprovação das APIs e as permissões da conta.',
+    google_rate_limit: 'O Google limitou as consultas (429). Verifique a cota no projeto Google Cloud.',
+    accounts_empty: 'O Google não retornou contas do Perfil. Confira a conta usada e aceite o convite de acesso, se houver.',
+    locations_empty: 'O Google encontrou contas, mas não retornou locais acessíveis. Confira o acesso ao local.',
+    website_mismatch: 'O Google retornou locais, mas nenhum tem o domínio deste cliente no campo Site.',
+    location_missing_or_ambiguous: 'Mais de um local usa o domínio deste cliente. A localização precisa ser identificada.',
+    token_exchange_failed: 'O Google recusou a autorização. Conecte o Perfil novamente.',
+    consent_incomplete: 'O consentimento do Perfil está incompleto. Conecte o Perfil novamente e aceite o acesso solicitado.',
+  }
   const justCreated       = searchParams.get('created')   === '1'
   const connected         = searchParams.get('connected')
   const justConnectedGA   = connected === 'google'
@@ -986,9 +1012,12 @@ export default function ClientSettingsPage() {
           >
             Conectar Perfil da Empresa
           </a>
-          {searchParams.get('business_profile') === 'conectado' && <p role="status">Perfil conectado.</p>}
-          {searchParams.get('business_profile') === 'pendente' && (
-            <p role="alert">Conexão pendente. Verifique se a conta Google tem acesso a um perfil com o site deste cliente.</p>
+          {businessProfileState && (
+            <p role={businessProfileState === 'conectado' ? 'status' : 'alert'}>
+              {Object.hasOwn(businessProfileMessages, businessProfileState)
+                ? businessProfileMessages[businessProfileState]
+                : 'Conexão pendente. Não foi possível concluir a consulta ao Google.'}
+            </p>
           )}
         </Section>
 
