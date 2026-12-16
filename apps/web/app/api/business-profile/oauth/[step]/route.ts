@@ -5,6 +5,12 @@ import { requireAgencyBffAuth, signOAuthState, verifyOAuthState } from '@/lib/bf
 const nonceCookie = '_presence_gbp_oauth_nonce'
 const roles = ['owner', 'admin'] as const
 const safeRef = /^[a-zA-Z0-9_-]{1,96}$/
+const causes = new Set([
+  'awaiting_google_approval', 'api_not_enabled', 'google_rate_limit', 'google_access_denied',
+  'accounts_empty', 'locations_empty', 'website_mismatch', 'location_missing_or_ambiguous',
+  'token_exchange_failed', 'consent_incomplete', 'profile_unavailable', 'not_configured',
+  'storage_encryption_unavailable', 'profile_storage_unavailable', 'too_many_locations',
+])
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ step: string }> }) {
   const { step } = await params
@@ -14,6 +20,29 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ step
     return NextResponse.json({ error: 'business_profile_oauth_unavailable' }, { status: 503 })
   }
   const query = req.nextUrl.searchParams
+  const key = process.env.AGENCY_API_PLATFORM_KEY
+  const upstream = process.env.AGENCY_API_BASE_URL || process.env.NEXT_PUBLIC_API_URL
+  if (step === 'status') {
+    const clientRef = query.get('clientId') || ''
+    if (!safeRef.test(clientRef)) return NextResponse.json({ error: 'Invalid client' }, { status: 400 })
+    const auth = await requireAgencyBffAuth({ clientRef, exactPixelId: true, allowedRoles: [...roles] })
+    if (!auth.ok) return auth.response
+    if (!key || !upstream) return NextResponse.json({ error: 'Unavailable' }, { status: 503 })
+    try {
+      const result = await fetch(new URL(`/presence/${encodeURIComponent(clientRef)}/business-profile/status`, upstream), {
+        headers: { Authorization: `Bearer ${key}` }, redirect: 'error', cache: 'no-store',
+      })
+      if (result.ok) {
+        const { status } = await result.json()
+        return NextResponse.json({ status: status === 'conectado' || causes.has(status) ? status : null }, {
+          headers: { 'Cache-Control': 'no-store' },
+        })
+      }
+    } catch {
+      // Avoid logging upstream response details.
+    }
+    return NextResponse.json({ error: 'Unavailable' }, { status: 503 })
+  }
   if (step === 'start') {
     const clientRef = query.get('clientId') || ''
     if (!safeRef.test(clientRef)) return NextResponse.json({ error: 'Invalid client' }, { status: 400 })
@@ -44,8 +73,6 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ step
 
   const back = new URL(`/clients/${encodeURIComponent(state.c)}/settings`, req.nextUrl.origin)
   const code = query.get('code')
-  const key = process.env.AGENCY_API_PLATFORM_KEY
-  const upstream = process.env.AGENCY_API_BASE_URL || process.env.NEXT_PUBLIC_API_URL
   let status = 'pendente'
   if (code && !query.has('error') && key && upstream) {
     try {
@@ -57,6 +84,10 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ step
         cache: 'no-store',
       })
       if (result.ok) status = 'conectado'
+      else {
+        const { detail } = await result.json()
+        if (typeof detail === 'string' && causes.has(detail)) status = detail
+      }
     } catch {
       // The authorization code and upstream response are never logged.
     }

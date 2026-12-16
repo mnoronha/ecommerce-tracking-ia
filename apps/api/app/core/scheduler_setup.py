@@ -118,6 +118,11 @@ def _run_presence_audit_weekly() -> dict:
     return run_tracked_job("presence_audit_weekly", run_weekly_presence_audits)
 
 
+def _run_presence_business_profile_retry() -> dict:
+    from ..services.noro_presence.business_profile import retry_pending_connections
+    return run_tracked_job("presence_business_profile_retry", retry_pending_connections)
+
+
 def _run_spend_sync_daily() -> dict:
     from .job_run_tracker import run_tracked_job
     return run_tracked_job("spend_sync_daily", spend_sync.run_daily_spend_sync)
@@ -418,6 +423,7 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
     scheduler.add_job(_run_ai_visibility_monthly_reminder, "cron", day=1, hour=11, minute=0, id="ai_visibility_monthly_reminder")
     scheduler.add_job(_run_ai_visibility_weekly_collect, "cron", day_of_week="mon", hour=3, minute=0, id="ai_visibility_weekly_collect")
     scheduler.add_job(_run_presence_audit_weekly, "cron", day_of_week="mon", hour=4, minute=15, id="presence_audit_weekly")
+    scheduler.add_job(_run_presence_business_profile_retry, "cron", hour=12, minute=0, id="presence_business_profile_retry")
     scheduler.add_job(_run_ai_visibility_budget_reset, "cron", day=1, hour=0, minute=0, id="ai_visibility_budget_reset")
 
     # R04: hourly outcome evaluation (idempotent via core_job_runs + unique active outcome index)
