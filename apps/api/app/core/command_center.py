@@ -143,6 +143,14 @@ def normalize_action_queue_item(
                 impact_sum += imp6
                 has_impact = True
 
+        if "OP-05-RESTOCK" in rules_dict and isinstance(rules_dict["OP-05-RESTOCK"], dict):
+            op5r = rules_dict["OP-05-RESTOCK"]
+            rules.append("OP-05-RESTOCK")
+            if op5r.get("title") and title == subject_id:
+                title = str(op5r["title"])
+            if not recommendation and op5r.get("recommendation"):
+                recommendation = str(op5r["recommendation"])
+
         if not rules:
             rules = [subject_type.upper() or "OPPORTUNITY"]
 
@@ -153,7 +161,7 @@ def normalize_action_queue_item(
             severity = "MEDIUM"
         else:
             severity = "LOW"
-        owner = "CLIENT" if set(rules) == {"OP-06"} else "NOROLABS_MEDIA"
+        owner = "CLIENT" if set(rules) in ({"OP-06"}, {"OP-05-RESTOCK"}) else "NOROLABS_MEDIA"
 
     return {
         "action_key": action_key,
@@ -622,6 +630,7 @@ def build_grouped_tasks(
     ga4_id = meta.get("ga4_property_id") or "não vinculado"
 
     pmax_items: list[dict[str, Any]] = []
+    op05_restock_items: list[dict[str, Any]] = []
     gtin_items: list[dict[str, Any]] = []
     op06_items: list[dict[str, Any]] = []
     op01_02_items: list[dict[str, Any]] = []
@@ -646,6 +655,10 @@ def build_grouped_tasks(
             pmax_item = dict(it)
             pmax_item["asset_group"] = _brand_asset_group(str(it.get("title") or ""))
             pmax_items.append(pmax_item)
+            grouped_keys.add(akey)
+
+        if "OP-05-RESTOCK" in rules and not has_op02 and not has_op01:
+            op05_restock_items.append(it)
             grouped_keys.add(akey)
 
         if "FEED-GTIN" in rules:
@@ -743,6 +756,30 @@ def build_grouped_tasks(
                 for name, members in groups.items()
             ],
             "items": pmax_items,
+            "ads_write": False,
+        }))
+
+    if op05_restock_items:
+        tasks.append(_with_exec({
+            "group_key": "op05_restock_info",
+            "title": "Reposição de estoque (produtos com baixa cobertura — não aumentar verba)",
+            "description": "Produtos com boa venda orgânica, mas abaixo do estoque mínimo (≥ 5 unid. ou ≥ 14 dias de cobertura). Informativo para reposição antes de escalar mídia.",
+            "channel": "Loja / Estoque",
+            "account_label": "Catálogo Shopify",
+            "campaign_type": "Informativo de estoque (sem aumento de verba)",
+            "steps": [
+                "Avaliar reposição dos produtos listados antes de criar ou ampliar campanhas para eles.",
+                "Não aumentar verba de mídia enquanto o estoque estiver abaixo de 5 unidades e de 14 dias de cobertura.",
+            ],
+            "why": f"{len(op05_restock_items)} produtos com alta venda têm menos de 5 unidades e menos de 14 dias de cobertura.",
+            "how_to_measure": "Normalização do estoque para ≥ 5 unidades ou ≥ 14 dias de cobertura.",
+            "owner": "Cliente",
+            "impact_band": "LOW",
+            "impact_band_label": _BAND_LABEL["LOW"],
+            "_agg_weight": 0.0,
+            "items_count": len(op05_restock_items),
+            "asset_groups": [],
+            "items": op05_restock_items,
             "ads_write": False,
         }))
 
