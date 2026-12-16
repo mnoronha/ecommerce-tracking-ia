@@ -1,6 +1,8 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { PresencePlanTabs, type PresenceClientPlan } from '@/components/ai-presence-client-plan'
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useParams } from 'next/navigation'
 import {
@@ -250,6 +252,7 @@ interface SourceMapBlock {
 }
 
 interface PresenceLatestPayload {
+  client_plan?: PresenceClientPlan | null
   client: {
     id: string
     pixel_id: string | null
@@ -429,8 +432,12 @@ function checkStatusBadge(status: string) {
 export default function AiPresencePage() {
   const params = useParams()
   const clientId = params.clientId as string
+  return <AiPresenceWorkspace key={clientId} clientId={clientId} />
+}
 
+function AiPresenceWorkspace({ clientId }: { clientId: string }) {
   const [data, setData] = useState<PresenceLatestPayload | null>(null)
+  const request = useRef<AbortController | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [runningAudit, setRunningAudit] = useState(false)
@@ -446,28 +453,33 @@ export default function AiPresencePage() {
   const [showSourceQuestions, setShowSourceQuestions] = useState(false)
 
   const load = useCallback(async () => {
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
     setLoading(true)
     setError(null)
     try {
       const qs = includeResolved ? '?include_resolved=true' : ''
-      const res = await fetch(`/api/client-proxy/presence/${clientId}/latest${qs}`, {
+      const res = await fetch(`/api/client-proxy/presence/${encodeURIComponent(clientId)}/latest${qs}`, {
         cache: 'no-store',
+        signal: controller.signal,
       })
       if (!res.ok) {
         const body = await res.json().catch(() => ({}))
         throw new Error(body?.detail || `Erro HTTP ${res.status}`)
       }
       const json: PresenceLatestPayload = await res.json()
-      setData(json)
+      if (!controller.signal.aborted) setData(json)
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Falha ao carregar diagnóstico AI Presence.')
+      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : 'Falha ao carregar diagnóstico AI Presence.')
     } finally {
-      setLoading(false)
+      if (!controller.signal.aborted) setLoading(false)
     }
   }, [clientId, includeResolved])
 
   useEffect(() => {
-    load()
+    void load()
+    return () => request.current?.abort()
   }, [load])
 
   const handleDownloadExport = async (
@@ -661,6 +673,8 @@ export default function AiPresencePage() {
           </button>
         </div>
       </div>
+
+      {data.client_plan && <PresencePlanTabs plan={data.client_plan} />}
 
       {runError && (
         <div className="bg-rose-500/10 border border-rose-500/30 rounded-xl px-4 py-3 text-xs text-rose-300 flex items-center gap-2">

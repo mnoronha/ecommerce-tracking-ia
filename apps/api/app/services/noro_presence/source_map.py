@@ -3,12 +3,14 @@
 Reads ONLY already-collected DataForSEO responses stored in `ai_visibility_metrics`
 and `ai_visibility_prompts` (zero external calls, zero writes, zero PII).
 
-Classifies every cited third-party domain into 5 actionable buckets:
+Classifies cited third-party domains by source type:
   1. `competitor_stores` — Lojas concorrentes
   2. `brands`            — Marcas (OEM / sites oficiais de marca)
   3. `marketplaces`      — Marketplaces
   4. `media_blogs`       — Mídia & Blogs (portais, listas, redes editoriais, YouTube)
   5. `forums`            — Fóruns & Comunidades (Reddit, Quora, Reclame Aqui, etc.)
+  6. `institutional`     — Conselhos, associações e diretórios
+  7. `other`             — Outras fontes
 """
 from __future__ import annotations
 
@@ -25,6 +27,8 @@ SOURCE_CATEGORY_ORDER = (
     "marketplaces",
     "media_blogs",
     "forums",
+    "institutional",
+    "other",
 )
 
 SOURCE_CATEGORY_LABELS: dict[str, str] = {
@@ -33,6 +37,8 @@ SOURCE_CATEGORY_LABELS: dict[str, str] = {
     "marketplaces":      "Marketplaces",
     "media_blogs":       "Mídia & Blogs",
     "forums":            "Fóruns & Comunidades",
+    "institutional":     "Conselhos, associações e diretórios",
+    "other":             "Outras fontes",
 }
 
 PLATFORM_LABELS: dict[str, str] = {
@@ -83,6 +89,9 @@ _TRACKING_PARAMS = frozenset({
 })
 
 _BRAND_DOMAINS = frozenset({
+    "nestlenutre.com.br", "nestlehealthscience.com.br",
+    "danonenutricia.com.br", "mundodanone.com.br",
+    "fresenius-kabi.com", "fresubin.com",
     "nike.com.br", "nike.com",
     "newbalance.com.br", "newbalance.com", "newbalance.ua",
     "adidas.com.br", "adidas.com", "adidas.com.ar",
@@ -175,6 +184,9 @@ _MEDIA_BLOG_DOMAINS = frozenset({
 
 # Confirmed e-commerce stores (prevents `/blog/` URL heuristics from flipping a store into `media_blogs`)
 _KNOWN_STORE_DOMAINS = frozenset({
+    "drogasil.com.br", "drogaraia.com.br", "nutricaototal.com.br",
+    "nutrine.com.br", "hnutri.com.br", "humanaalimentar.com.br",
+    "nanacare.com.br", "nutriport.com.br", "lojanutriexpress.com.br",
     "palmtree48.com.br",
     "juicysneakers.com.br",
     "artwalk.com.br",
@@ -200,6 +212,17 @@ _KNOWN_STORE_DOMAINS = frozenset({
 })
 
 _DOMAIN_DISPLAY_NAMES: dict[str, str] = {
+    "drogasil.com.br": "Drogasil",
+    "drogaraia.com.br": "Droga Raia",
+    "nutricaototal.com.br": "Nutrição Total",
+    "nutrine.com.br": "Nutrine",
+    "hnutri.com.br": "HNutri",
+    "nestlenutre.com.br": "Nestlé Nutre",
+    "nestlehealthscience.com.br": "Nestlé Health Science",
+    "danonenutricia.com.br": "Danone Nutricia",
+    "mundodanone.com.br": "Mundo Danone",
+    "fresenius-kabi.com": "Fresenius Kabi",
+    "fresubin.com": "Fresubin",
     "artwalk.com.br": "Artwalk",
     "gdlp.com.br": "Guadalupe Store",
     "guadalupestore.com.br": "Guadalupe Store",
@@ -304,8 +327,11 @@ def clean_url(raw_url: str) -> tuple[str, str]:
 
 
 def classify_source_domain(domain: str, sample_urls: Optional[list[str]] = None) -> str:
-    """Deterministically classify a cited domain into one of the 5 buckets."""
+    """Classify a cited domain without treating unknown sites as competing stores."""
     dom = normalize_domain(domain)
+    institutional = ("cfm.org.br", "cremesp.org.br", "cirurgiaplastica.org.br", "doctoralia.com.br")
+    if any(dom == host or dom.endswith("." + host) for host in institutional):
+        return "institutional"
     if dom in _FORUM_DOMAINS or any(dom.endswith("." + d) for d in _FORUM_DOMAINS):
         return "forums"
     if dom in _MARKETPLACE_DOMAINS or any(dom.endswith("." + d) for d in _MARKETPLACE_DOMAINS):
@@ -325,7 +351,7 @@ def classify_source_domain(domain: str, sample_urls: Optional[list[str]] = None)
         return "media_blogs"
     if any(tok in dom for tok in ("blog", "news", "revista", "portal", "gazeta", "guia", "ranking", "cupom", "desconto")):
         return "media_blogs"
-    return "competitor_stores"
+    return "other"
 
 
 def friendly_domain_name(domain: str) -> str:

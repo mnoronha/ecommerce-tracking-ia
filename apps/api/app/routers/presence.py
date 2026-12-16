@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import date, timedelta
+from datetime import date
 from typing import Any, Literal, Optional
 from uuid import UUID
 
@@ -27,7 +27,9 @@ from pydantic import BaseModel, Field
 
 from ..agency_api.v1.auth import AuthContext, SCOPE_ADMIN_ONLY, SCOPE_INTERNAL_OPERATOR, SCOPE_PLATFORM_WRITE
 from ..core.security_audit import record_admin_audit
-from ..database import get_supabase
+from ..database import get_supabase, paginate_query
+from ..services.ai_visibility_collector import redact_pii
+from ..services.noro_presence.client_plan import build_client_plan, stored_report_methodology
 from ..services.noro_presence.engine import resolve_domain, resolve_vertical, run_presence_audit
 from ..services.noro_presence.business_profile import BusinessProfileError, connect, connection_status
 from ..services.noro_presence.export import (
@@ -44,7 +46,6 @@ from ..services.noro_presence.source_map import (
 )
 from ..services.noro_presence.models import (
     CHECK_CATALOG,
-    build_client_methodology_note,
     build_methodology_note,
 )
 
@@ -303,6 +304,8 @@ def _build_presence_to_revenue(checks_by_id: dict[str, dict]) -> dict[str, Any]:
         "ai_traffic_available": ga4_ok,
         "ai_traffic_reason": None if ga4_ok else ga4_ev.get("reason") or "Sem dados de GA4 disponíveis.",
         "window_days": ga4_ev.get("window_days", 28),
+        "window_start": ga4_ev.get("window_start"),
+        "window_end": ga4_ev.get("window_end"),
         "ai_sessions": ga4_ev.get("ai_sessions") if ga4_ok else None,
         "ai_conversions": ga4_ev.get("ai_conversions") if ga4_ok else None,
         "ai_purchases": ga4_ev.get("ai_purchases") if ga4_ok else None,
@@ -532,7 +535,7 @@ def _clean_response_excerpt(text: str, max_len: int = 320) -> str:
     t = re.sub(r"[#*`>]+", " ", t)
     t = re.sub(r"\|?\s*:?-{2,}:?\s*\|?", " ", t)
     t = t.replace("|", " · ")
-    t = re.sub(r"\s+", " ", t).strip()
+    t = re.sub(r"\s+", " ", redact_pii(t)).strip()
     t = re.sub(r"(\s*·\s*){2,}", " · ", t).strip(" ·")
     if len(t) <= max_len:
         return t
@@ -543,13 +546,14 @@ def _clean_response_excerpt(text: str, max_len: int = 320) -> str:
 def _split_competitors(top_competitors: list[dict], vertical: str) -> dict[str, Any]:
     """Split non-brand cited domains using the SAME classifier as the Source Map (`source_map.classify_source_domain`).
 
-    - `competitor_stores` & `marketplaces` -> `competitor_stores`
+    - `competitor_stores` and `marketplaces` keep separate groups
     - `brands` -> `cited_brands` (non-clinic)
-    - `media_blogs` & `forums` -> `editorial_sources` (never mislabelled as competitor stores)
+    - `media_blogs`, `forums`, and `institutional` -> `editorial_sources`
     """
     stores: list[dict[str, Any]] = []
     brands: list[dict[str, Any]] = []
     editorial: list[dict[str, Any]] = []
+    marketplaces: list[dict[str, Any]] = []
     for item in top_competitors or []:
         dom = normalize_domain(item.get("domain") or "")
         if not dom:
@@ -562,42 +566,44 @@ def _split_competitors(top_competitors: list[dict], vertical: str) -> dict[str, 
             "category": cat_key,
             "category_label": SOURCE_CATEGORY_LABELS[cat_key],
         }
-        if cat_key in ("media_blogs", "forums"):
+        if cat_key in ("media_blogs", "forums", "institutional") or vertical == "clinica":
             editorial.append(entry)
+        elif cat_key == "marketplaces":
+            marketplaces.append(entry)
         elif vertical != "clinica" and cat_key == "brands":
             brands.append(entry)
-        else:
+        elif cat_key == "competitor_stores":
             stores.append(entry)
     return {
         "competitor_stores": stores[:6],
         "cited_brands": brands[:6],
         "editorial_sources": editorial[:6],
+        "marketplaces": marketplaces[:6],
     }
 
 
-def _fetch_missed_ai_examples(sb, client_id: str, vertical: str, limit: int = 2) -> list[dict[str, str]]:
+def _fetch_missed_ai_examples(sb, client_id: str, vertical: str, limit: int = 2, *, collection_day: str | None = None, regulated_food: bool = False) -> list[dict[str, str]]:
     """Fetch 1-2 real non-brand prompt + response excerpts where the client was NOT mentioned."""
+    if not collection_day or vertical == "clinica" or regulated_food:
+        return []
     try:
-        cutoff = (date.today() - timedelta(days=30)).isoformat()
-        metrics_rows = (
+        metrics_rows = paginate_query(lambda:
             sb.table("ai_visibility_metrics")
             .select("prompt_id,platform,own_brand_mentioned,response_text,date")
             .eq("client_id", client_id)
             .eq("own_brand_mentioned", False)
-            .gte("date", cutoff)
-            .order("date", desc=True)
-            .limit(40)
-            .execute()
-        ).data or []
+            .eq("date", collection_day)
+            .order("id")
+        )
         if not metrics_rows:
             return []
 
-        prompt_rows = (
+        prompt_rows = paginate_query(lambda:
             sb.table("ai_visibility_prompts")
             .select("id,prompt_text,category,intent")
             .eq("client_id", client_id)
-            .execute()
-        ).data or []
+            .order("id")
+        )
         prompts_by_id = {p["id"]: p for p in prompt_rows}
 
         candidates: list[tuple[int, int, dict[str, str]]] = []
@@ -634,7 +640,7 @@ def _fetch_missed_ai_examples(sb, client_id: str, vertical: str, limit: int = 2)
                 {
                     "platform": plat,
                     "platform_label": _PLATFORM_FRIENDLY.get(plat, plat.title()),
-                    "prompt": prompt_text,
+                    "prompt": redact_pii(prompt_text),
                     "excerpt": excerpt,
                 },
             ))
@@ -694,6 +700,13 @@ def _plain_action_item(finding: dict, vertical: str) -> tuple[str, dict[str, Any
         return "skip", {}
 
     if ":schema.product:" in fp:
+        duplicate_urls = ev.get("duplicate_product_urls") or ev.get("duplicate_urls") or []
+        if duplicate_urls:
+            return "norolabs", {
+                "title": f"Unificar os dados repetidos do produto ({len(duplicate_urls)} páginas)",
+                "why": "Conferir se nome, preço, disponibilidade e avaliações vêm do mesmo cadastro em cada página.",
+                "regulatory_review": False,
+            }
         sampled = int(ev.get("sampled_count") or 0)
         valid_cnt = ev.get("valid_count")
         invalid_urls = ev.get("invalid_urls") if isinstance(ev.get("invalid_urls"), list) else []
@@ -703,8 +716,8 @@ def _plain_action_item(finding: dict, vertical: str) -> tuple[str, dict[str, Any
             invalid_cnt = max(0, sampled - int(valid_cnt))
         else:
             invalid_cnt = sampled
-        if not sampled:
-            sampled = max(invalid_cnt, 3)
+        if not sampled or not invalid_cnt:
+            return "skip", {}
 
         if invalid_cnt >= sampled:
             title_txt = f"Corrigir os dados de produto nas páginas do site ({sampled} de {sampled} testadas)"
@@ -758,7 +771,7 @@ def _plain_action_item(finding: dict, vertical: str) -> tuple[str, dict[str, Any
             }
         return "norolabs", {
             "title": "Criar conteúdo citável para buscas e comparações nas IAs",
-            "why": "Guias diretos de compra, autenticidade e perguntas frequentes aumentam a chance de a loja ser recomendada quando o cliente compara opções nas IAs.",
+            "why": "Responder às perguntas nas quais a loja esteve ausente com informações verificáveis do próprio catálogo.",
             "regulatory_review": False,
         }
 
@@ -767,7 +780,7 @@ def _plain_action_item(finding: dict, vertical: str) -> tuple[str, dict[str, Any
         count_txt = f" ({_fmt_br_int(errs)} itens)" if errs else ""
         return "norolabs", {
             "title": f"Corrigir os erros pontuais do catálogo online{count_txt}",
-            "why": "Resolver os poucos itens reprovados ou pendentes deixa todos os produtos online aprovados no Google.",
+            "why": "Verificar os motivos por produto e acompanhar a aprovação depois das correções.",
             "regulatory_review": False,
         }
 
@@ -784,6 +797,21 @@ def _plain_action_item(finding: dict, vertical: str) -> tuple[str, dict[str, Any
         "why": finding.get("recommendation") or "Correção recomendada para melhorar a visibilidade nos canais de busca e IA.",
         "regulatory_review": bool(finding.get("regulatory_review")),
     }
+
+
+def _current_report_findings(payload: dict) -> list[dict]:
+    checks = {item["check_id"]: item["status"] for item in payload.get("checks") or []}
+    findings = []
+    for finding in payload.get("findings") or []:
+        fingerprint = finding.get("fingerprint") or ""
+        parts = fingerprint.split(":")
+        check_id = (finding.get("evidence") or {}).get("check_id") or next(
+            (part for part in parts if part in CHECK_CATALOG), None
+        )
+        if checks.get(check_id) in {"PASS", "NOT_APPLICABLE"}:
+            continue
+        findings.append(finding)
+    return findings
 
 
 def _build_client_view(
@@ -806,21 +834,15 @@ def _build_client_view(
     # Plain-language opening sentences (non-brand, comparison, weakest surface/Gemini, brand recognition, GA4)
     opening: list[str] = []
 
-    geo_ev = (checks_by_id.get("geo.appearance") or {}).get("evidence_snapshot") or {}
     brand_info = ai_vis.get("brand_presence_info") or {}
     brand_m = brand_info.get("mentioned")
     brand_t = brand_info.get("total")
     nb_t_total = ai_vis.get("non_brand_valid_responses") or 0
-    valid_total_queries = geo_ev.get("valid_responses_total") or (
-        (nb_t_total + int(brand_t or 0)) if nb_t_total else None
-    )
-    active_surfaces = len(ai_vis.get("by_platform") or {}) or 4
-    collection_date = _fmt_br_date((audit or {}).get("finished_at"))
-    if collection_date == "—":
-        collection_date = None
+    collection_day = (payload.get("source_map") or {}).get("collection_date")
     period = ai_vis.get("appearance_period")
     if period and period["rounds"]:
-        collection_date = _fmt_br_date(period["rounds"][-1]["date"])
+        collection_day = period["rounds"][-1]["date"]
+    collection_date = _fmt_br_date(collection_day) if collection_day else None
 
     if ai_vis.get("available"):
         nb_rate = ai_vis.get("non_brand_appearance_rate")
@@ -913,11 +935,12 @@ def _build_client_view(
         opening.append("Ainda não há rodadas concluídas de consulta nas IAs para este cliente.")
 
     # GA4 AI traffic sentence (session attribution, NOT causality; 28-day period clearly scoped to Google Analytics)
-    period_start = _fmt_br_date((audit or {}).get("baseline_period_start"))
-    period_end = _fmt_br_date((audit or {}).get("baseline_period_end"))
+    period_start = _fmt_br_date(p2r.get("window_start") or (audit or {}).get("baseline_period_start"))
+    period_end = _fmt_br_date(p2r.get("window_end") or (audit or {}).get("baseline_period_end"))
     ga4_period_label = (
-        f"{period_start} a {period_end}" if period_start != "—" and period_end != "—" else "últimos 28 dias"
+        f"{period_start} a {period_end}" if period_start != "—" and period_end != "—" else "período sem datas registradas"
     )
+    window_days = p2r.get("window_days") or 28
 
     if p2r.get("ai_traffic_available"):
         sess = p2r.get("ai_sessions") or 0
@@ -929,7 +952,7 @@ def _build_client_view(
         else:
             outcome_txt = f"{_fmt_br_currency_int(rev)} ({_fmt_br_int(conv)} eventos de conversão)"
         opening.append(
-            f"No Google Analytics ({ga4_period_label}, 28 dias), sessões vindas de ferramentas de IA somaram "
+            f"No Google Analytics ({ga4_period_label}, {window_days} dias), sessões vindas de ferramentas de IA somaram "
             f"{_fmt_br_int(sess)} visitas, {outcome_txt} — medição por atribuição de sessão no Google Analytics "
             f"(mostra vendas ocorridas em visitas vindas de IA, não prova de receita causada pelas IAs)."
         )
@@ -947,7 +970,7 @@ def _build_client_view(
     # Action plan split: Equipe {Cliente} vs NoroLabs
     client_items: list[dict[str, Any]] = []
     norolabs_items: list[dict[str, Any]] = []
-    for f in payload.get("findings") or []:
+    for f in _current_report_findings(payload):
         team_key, item = _plain_action_item(f, vertical)
         if team_key == "skip" or not item:
             continue
@@ -956,7 +979,10 @@ def _build_client_view(
         else:
             norolabs_items.append(item)
 
-    missed_examples = _fetch_missed_ai_examples(sb, str(client["id"]), vertical, limit=2)
+    missed_examples = _fetch_missed_ai_examples(
+        sb, str(client["id"]), vertical, limit=2, collection_day=collection_day,
+        regulated_food="enutri-4sph" in {client.get("client_id"), client.get("pixel_id")},
+    )
 
     return {
         "ai_collection_date": collection_date,
@@ -969,8 +995,13 @@ def _build_client_view(
             else None
         ),
         "opening_highlights": opening,
+        "collection_rounds": (period or {}).get("rounds") or [],
+        "site_performance": {
+            "mobile_main_content_ms": ((checks_by_id.get("perf.cwv") or {}).get("evidence_snapshot") or {}).get("mobile_lcp_ms"),
+            "desktop_blocking_ms": ((checks_by_id.get("perf.cwv") or {}).get("evidence_snapshot") or {}).get("desktop_tbt_ms"),
+        },
         "ai_funnel": {
-            "window_days": p2r.get("window_days", 28),
+            "window_days": window_days,
             "period_label": ga4_period_label,
             "ai_collection_date": collection_date,
             "ai_presence_mentioned": ai_vis.get("non_brand_mentioned_count") if ai_vis.get("available") else None,
@@ -981,7 +1012,7 @@ def _build_client_view(
             "ai_conversions": p2r.get("ai_conversions"),
             "ai_revenue": p2r.get("ai_revenue"),
             "attribution_disclaimer": (
-                f"Dados do Google Analytics referentes ao período de {ga4_period_label} (28 dias), por atribuição de "
+                f"Dados do Google Analytics de {ga4_period_label} ({window_days} dias), por atribuição de "
                 f"sessão apenas em visitas vindas de ferramentas de IA — não representa receita causada diretamente pelas IAs."
             ),
         },
@@ -998,13 +1029,7 @@ def _build_client_view(
             f"(coleta das IAs em {collection_date or 'esta rodada'} e Google Analytics de {ga4_period_label}), "
             f"para medir a evolução da presença nas IAs, a saúde do catálogo e as visitas vindas de ferramentas de IA."
         ),
-        "methodology_plain": build_client_methodology_note(
-            vertical,
-            collection_date=collection_date if not period else None,
-            total_queries=valid_total_queries,
-            non_brand_queries=nb_t_total if ai_vis.get("available") else None,
-            active_surfaces=active_surfaces,
-        ),
+        "methodology_plain": stored_report_methodology(sb, client, collection_day, (period or {}).get("rounds") or []),
     }
 
 
@@ -1014,7 +1039,9 @@ def get_latest_presence(
     include_resolved: bool = Query(False, description="Incluir findings já resolvidos"),
 ):
     client = _resolve_client(pixel_id)
-    return _load_latest_payload(client, include_resolved=include_resolved)
+    payload = _load_latest_payload(client, include_resolved=include_resolved)
+    payload["client_plan"] = build_client_plan(get_supabase(), payload["client"])
+    return payload
 
 
 @router.get("/{pixel_id}/report", summary="Rascunho de relatório executivo AI Presence para revisão")
@@ -1027,7 +1054,7 @@ def get_presence_report_draft(pixel_id: str):
 
     quick_wins = [
         f
-        for f in payload.get("findings") or []
+        for f in _current_report_findings(payload)
         if f.get("severity") in ("CRITICAL", "HIGH", "MEDIUM")
     ][:6]
 
@@ -1040,6 +1067,7 @@ def get_presence_report_draft(pixel_id: str):
         for c in payload.get("checks") or []
         if c["status"] == "UNKNOWN"
     ]
+    client_view = _build_client_view(sb, payload)
 
     return {
         "report_status": "DRAFT_FOR_REVIEW",
@@ -1068,8 +1096,9 @@ def get_presence_report_draft(pixel_id: str):
         "quick_wins": quick_wins,
         "unknown_gaps": unknown_gaps,
         "findings_summary": payload["findings_summary"],
-        "methodology_note": payload["methodology_note"],
-        "client_view": _build_client_view(sb, payload),
+        "methodology_note": client_view["methodology_plain"],
+        "client_view": client_view,
+        "client_plan": build_client_plan(sb, payload["client"]),
     }
 
 
