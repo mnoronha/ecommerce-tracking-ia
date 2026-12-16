@@ -143,6 +143,12 @@ def _run_integrations_health_hourly() -> dict:
     return run_tracked_job("integrations_health_hourly", integrations_health.run_hourly_for_all_clients)
 
 
+def _run_opportunity_results_measurement() -> dict:
+    from . import opportunity_results
+    from .job_run_tracker import run_tracked_job
+    return run_tracked_job("opportunity_results_measurement", opportunity_results.run_pending_opportunity_measurements)
+
+
 def _run_webhook_deliveries_retention_nightly() -> dict:
     from .job_run_tracker import run_tracked_job
     return run_tracked_job(
@@ -327,6 +333,14 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
         max_instances=1,
     )
     scheduler.add_job(_run_search_console_daily_sync, "cron", hour=5, minute=30, id="search_console_daily_sync")
+    scheduler.add_job(
+        _run_opportunity_results_measurement,
+        "cron",
+        hour=5,
+        minute=15,
+        id="opportunity_results_measurement",
+        max_instances=1,
+    )
     scheduler.add_job(metrics_cache.run_daily_metrics_cache, "cron", hour=6, minute=30, id="metrics_cache_daily")
     scheduler.add_job(ai_analyst.run_daily_insights_all_clients, "cron", hour=7, minute=30, id="daily_ai_insights")
     scheduler.add_job(health_monitor.run_daily_health_check_safe, "cron", hour=12, minute=30, id="daily_health_monitor")

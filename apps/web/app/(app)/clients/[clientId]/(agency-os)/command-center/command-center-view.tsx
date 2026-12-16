@@ -149,6 +149,25 @@ interface GroupedTask {
   ads_write: boolean
 }
 
+interface OpportunityResult {
+  id: string
+  group_key: string
+  window_days: number
+  baseline_start: string
+  baseline_end: string
+  after_start: string
+  after_end: string
+  status: 'PENDING' | 'MEASURED' | 'INSUFFICIENT_DATA'
+  metric_type: string
+  before_metrics: Record<string, number | null | undefined>
+  after_metrics: Record<string, number | null | undefined>
+  delta_value_brl: number | null
+  method: string
+  commercial_calendar_overlap: boolean
+  commercial_events?: Array<{ window: string; name: string; start: string; end: string }>
+  measured_at?: string | null
+}
+
 interface CommandCenterPayload {
   client_id: string
   days: number
@@ -168,6 +187,7 @@ interface CommandCenterPayload {
   }
   tracking_status: TrackingStatus
   grouped_tasks?: GroupedTask[]
+  opportunity_results?: OpportunityResult[]
   action_queue: ActionQueueItem[]
   action_queue_summary: {
     total: number
@@ -1114,6 +1134,128 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
               </div>
             )}
           </section>
+
+          {data.opportunity_results && data.opportunity_results.length > 0 && (
+            <section className="rounded-xl border border-[#2a2f3e] bg-[#1a1f2e] p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div>
+                  <h2 className="text-sm font-semibold text-white">
+                    Resultados Medidos (14d / 30d — Antes × Depois)
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Comparação automática contra a janela anterior de mesmo tamanho após marcar a tarefa como feita.
+                  </p>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {data.opportunity_results.map((res) => (
+                  <div
+                    key={res.id || `${res.group_key}-${res.window_days}-${res.after_start}`}
+                    className="rounded-lg border border-[#2a2f3e] bg-[#0f1117] p-3.5 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-xs font-semibold text-white">
+                        {res.group_key} · {res.window_days}d
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {res.commercial_calendar_overlap && (
+                          <span
+                            title={
+                              (res.commercial_events || [])
+                                .map((e) => `${e.name} (${e.window})`)
+                                .join(', ') || 'Sobreposição com data comercial'
+                            }
+                            className="text-[10px] px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 cursor-help"
+                          >
+                            Calendário comercial
+                          </span>
+                        )}
+                        <span
+                          className={`text-[10px] px-2 py-0.5 rounded border ${
+                            res.status === 'MEASURED'
+                              ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                              : 'bg-slate-800 text-slate-300 border-slate-700'
+                          }`}
+                        >
+                          {res.status === 'MEASURED' ? 'Medido' : 'Aguardando janela'}
+                        </span>
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-slate-400">
+                      Antes: {res.baseline_start.split('-').reverse().join('/')}–
+                      {res.baseline_end.split('-').reverse().join('/')} · Depois:{' '}
+                      {res.after_start.split('-').reverse().join('/')}–
+                      {res.after_end.split('-').reverse().join('/')}
+                    </p>
+                    <div className="grid grid-cols-2 gap-2 text-[11px]">
+                      <div className="rounded bg-[#1a1f2e] p-2">
+                        <p className="text-slate-400 font-medium">Antes</p>
+                        {res.before_metrics?.revenue_v2 != null && (
+                          <p className="text-slate-200">
+                            Receita: {fmtBRL(Number(res.before_metrics.revenue_v2))} ·{' '}
+                            {res.before_metrics.units ?? 0} un
+                          </p>
+                        )}
+                        {res.before_metrics?.spend != null && (
+                          <p className="text-slate-400">
+                            Gasto: {fmtBRL(Number(res.before_metrics.spend))} · ROAS:{' '}
+                            {res.before_metrics.roas != null ? `${res.before_metrics.roas}×` : '—'}
+                          </p>
+                        )}
+                        {res.before_metrics?.approved_offers != null && (
+                          <p className="text-slate-400">
+                            Ofertas aprovadas: {res.before_metrics.approved_offers}
+                          </p>
+                        )}
+                        {res.before_metrics?.pagbrasil_purchases != null && (
+                          <p className="text-slate-400">
+                            PagBrasil: {res.before_metrics.pagbrasil_purchases} compras
+                          </p>
+                        )}
+                      </div>
+                      <div className="rounded bg-[#1a1f2e] p-2">
+                        <p className="text-slate-400 font-medium">Depois</p>
+                        {res.status !== 'MEASURED' ? (
+                          <p className="text-slate-500">Disponível após {res.after_end.split('-').reverse().join('/')}</p>
+                        ) : (
+                          <>
+                            {res.after_metrics?.revenue_v2 != null && (
+                              <p className="text-slate-200">
+                                Receita: {fmtBRL(Number(res.after_metrics.revenue_v2))} ·{' '}
+                                {res.after_metrics.units ?? 0} un
+                              </p>
+                            )}
+                            {res.after_metrics?.spend != null && (
+                              <p className="text-slate-400">
+                                Gasto: {fmtBRL(Number(res.after_metrics.spend))} · ROAS:{' '}
+                                {res.after_metrics.roas != null ? `${res.after_metrics.roas}×` : '—'}
+                              </p>
+                            )}
+                            {res.after_metrics?.approved_offers != null && (
+                              <p className="text-slate-400">
+                                Ofertas aprovadas: {res.after_metrics.approved_offers}
+                              </p>
+                            )}
+                            {res.after_metrics?.pagbrasil_purchases != null && (
+                              <p className="text-slate-400">
+                                PagBrasil: {res.after_metrics.pagbrasil_purchases} compras
+                              </p>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    {res.delta_value_brl != null && (
+                      <p className="text-xs font-semibold text-emerald-300">
+                        Variação estimada: {res.delta_value_brl >= 0 ? '+' : ''}
+                        {fmtBRL(res.delta_value_brl)}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
         </>
       )}
     </div>
