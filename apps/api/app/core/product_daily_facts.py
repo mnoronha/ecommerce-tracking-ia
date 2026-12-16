@@ -1399,6 +1399,31 @@ def materialize_product_daily_facts_and_shadow(
         )
     )
 
+    try:
+        from uuid import UUID as _UUID
+        from ..services.noro_presence.op07_evidence import read_op07_evidence
+
+        latest_av = (
+            db.table("ai_visibility_metrics")
+            .select("date")
+            .eq("client_id", client_uuid)
+            .order("date", desc=True)
+            .limit(1)
+            .execute()
+        ).data or []
+        if latest_av and latest_av[0].get("date"):
+            c_type = str(cmeta.get("business_model") or cmeta.get("vertical") or "").lower()
+            is_clinical = "clinic" in c_type or "clínica" in c_type or "clinica" in client_id.lower()
+            op07_ev = read_op07_evidence(
+                db,
+                _UUID(str(client_uuid)),
+                date.fromisoformat(str(latest_av[0]["date"])[:10]),
+                clinical=is_clinical,
+            )
+            shadow_rows.extend(evaluate_op07_unanswered_demand(client_uuid, op07_ev))
+    except Exception as exc:
+        logger.debug("product_daily_facts: OP-07 shadow skipped %s: %s", client_id, exc)
+
     # Replace current shadow snapshot cleanly so old triggers (or renamed OP-09->FEED-GTIN) don't linger
     db.table("shadow_opportunities").delete().eq("client_id", client_uuid).execute()
     written_shadow = _batch_upsert(db, "shadow_opportunities", shadow_rows, "client_id,fingerprint") if shadow_rows else 0
@@ -1417,7 +1442,7 @@ def materialize_product_daily_facts_and_shadow(
         "shadow_opportunities_written": written_shadow,
         "shadow_by_rule": {
             rc: sum(1 for r in shadow_rows if r["rule_code"] == rc)
-            for rc in ("OP-03", "OP-04", "OP-05", "OP-06", "OP-08", "OP-09", "FEED-GTIN")
+            for rc in ("OP-03", "OP-04", "OP-05", "OP-06", "OP-07", "OP-08", "OP-09", "FEED-GTIN")
         },
         "op03_excluded_op01_count": op03_stats.get("excluded_op01_count", 0),
         "op04_completeness": op04_status,
@@ -1434,6 +1459,115 @@ OP05_SUGGESTED_ACTIONS = [
     "separar em grupo de produtos/asset group com orçamento próprio",
     "aplicar custom_label de mais vendidos",
 ]
+
+
+def evaluate_op07_unanswered_demand(
+    client_uuid: str,
+    op07_evidence: dict[str, Any],
+    *,
+    gsc_low_ctr_queries: Optional[list[dict[str, Any]]] = None,
+) -> list[dict[str, Any]]:
+    """Pure shadow evaluator for OP-07 ("Demanda sem resposta").
+
+    Consumes the versioned v1.1 `read_op07_evidence` contract (AI Presence) and
+    optional Search Console low-CTR queries (`impressions >= 500, ctr < 1%`).
+    Groups AI observations by `prompt_id` so each unanswered non-brand question
+    produces one actionable shadow finding with `competitor_mentions`, `surfaces`,
+    and `sources`.
+    """
+    observations = (op07_evidence or {}).get("observations") or []
+    now_iso = datetime.now(timezone.utc).isoformat()
+    out: list[dict[str, Any]] = []
+
+    by_prompt: dict[str, dict[str, Any]] = {}
+    for obs in observations:
+        pid = str(obs.get("prompt_id") or "").strip()
+        if not pid:
+            continue
+        grp = by_prompt.setdefault(
+            pid,
+            {
+                "prompt_id": pid,
+                "question": obs.get("question") or pid,
+                "intent": obs.get("intent"),
+                "category_key": obs.get("category_key"),
+                "product_key": obs.get("product_key"),
+                "surfaces": set(),
+                "competitors": set(),
+                "domains": set(),
+                "observation_ids": [],
+            },
+        )
+        if obs.get("surface"):
+            grp["surfaces"].add(str(obs["surface"]))
+        for cm in obs.get("competitor_mentions") or []:
+            if cm:
+                grp["competitors"].add(str(cm))
+        for src in obs.get("sources") or []:
+            if isinstance(src, dict) and src.get("domain"):
+                grp["domains"].add(str(src["domain"]))
+        if obs.get("observation_id"):
+            grp["observation_ids"].append(str(obs["observation_id"]))
+
+    for pid, grp in by_prompt.items():
+        comps = sorted(grp["competitors"])
+        surfs = sorted(grp["surfaces"])
+        # Prioritize observations with explicit competitor mentions or multi-surface absence
+        if not comps and len(surfs) < 2:
+            continue
+        out.append({
+            "client_id": client_uuid,
+            "rule_code": "OP-07",
+            "fingerprint": _fingerprint(client_uuid, "OP-07", f"prompt:{pid}"),
+            "subject_type": "ai_presence_prompt",
+            "subject_id": pid,
+            "title": str(grp["question"])[:180],
+            "estimated_impact_brl": None,
+            "evaluation_window_days": 30,
+            "evaluated_at": now_iso,
+            "evidence": {
+                "shadow_mode": True,
+                "contract_version": (op07_evidence or {}).get("version"),
+                "contract_version_minor": (op07_evidence or {}).get("version_minor"),
+                "collection_date": (op07_evidence or {}).get("collection_date"),
+                "intent": grp["intent"],
+                "category_key": grp["category_key"],
+                "product_key": grp["product_key"],
+                "surfaces_absent": surfs,
+                "competitor_mentions": comps,
+                "cited_domains": sorted(grp["domains"])[:10],
+                "observation_ids": grp["observation_ids"],
+                "impact_formula": "impacto não estimado (demanda em IA / GSC)",
+                "recommendation": "Conteúdo, SEO da página, feed ou presença off-site para responder à consulta sem marca.",
+            },
+        })
+
+    for q in gsc_low_ctr_queries or []:
+        impr = int(q.get("impressions") or 0)
+        ctr = float(q.get("ctr") or 0.0)
+        qtext = str(q.get("query") or "").strip()
+        if not qtext or impr < 500 or ctr >= 0.01:
+            continue
+        out.append({
+            "client_id": client_uuid,
+            "rule_code": "OP-07",
+            "fingerprint": _fingerprint(client_uuid, "OP-07", f"gsc:{qtext.lower()}"),
+            "subject_type": "search_console_query",
+            "subject_id": qtext[:160],
+            "title": f"GSC baixa CTR: {qtext[:140]}",
+            "estimated_impact_brl": None,
+            "evaluation_window_days": 30,
+            "evaluated_at": now_iso,
+            "evidence": {
+                "shadow_mode": True,
+                "source": "search_console",
+                "impressions": impr,
+                "ctr_pct": round(ctr * 100.0, 2),
+                "impact_formula": "impacto não estimado (Search Console)",
+                "recommendation": "Melhorar título/snippet SEO ou página dedicada para capturar a demanda.",
+            },
+        })
+    return out
 
 
 def promote_shadow_to_action_queue(
