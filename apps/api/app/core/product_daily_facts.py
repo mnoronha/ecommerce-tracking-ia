@@ -392,12 +392,18 @@ def evaluate_op03_page_conversion(
     page_items_30d: list[dict[str, Any]],
     *,
     min_views: int = 300,
+    excluded_op01_pids: Optional[set[str]] = None,
+    excluded_op01_titles: Optional[set[str]] = None,
+    stats_out: Optional[dict[str, Any]] = None,
 ) -> list[dict[str, Any]]:
     """Pure shadow evaluator for OP-03 ("Página que não converte").
 
     Triggers when a product has `views >= 300` in 30d and its add-to-cart rate is
-    below 50% of the account/category median (`views >= 100` baseline).
+    below 50% of the account/category median (`views >= 100` baseline), excluding
+    products that already have an active OP-01 (broken size grid).
     """
+    ex_pids = {str(p).strip() for p in (excluded_op01_pids or set()) if p}
+    ex_titles = {str(t).strip().lower() for t in (excluded_op01_titles or set()) if t}
     eligible_rates = [
         float(it["add_to_carts"]) / float(it["views"])
         for it in (page_items_30d or [])
@@ -417,6 +423,7 @@ def evaluate_op03_page_conversion(
 
     now_iso = datetime.now(timezone.utc).isoformat()
     out: list[dict[str, Any]] = []
+    excluded_op01_count = 0
     for it in page_items_30d:
         views = int(it.get("views") or 0)
         atc = int(it.get("add_to_carts") or 0)
@@ -426,7 +433,11 @@ def evaluate_op03_page_conversion(
         if atc_rate >= 0.50 * median_atc:
             continue
         subj_id = str(it.get("product_id") or it.get("title") or "").strip()
+        title_str = str(it.get("title") or subj_id).strip()
         if not subj_id:
+            continue
+        if subj_id in ex_pids or title_str.lower() in ex_titles:
+            excluded_op01_count += 1
             continue
         impact_brl: Optional[float] = None
         formula = "impacto não estimado (sem base de conversão carrinho→compra ou ticket)"
@@ -440,7 +451,7 @@ def evaluate_op03_page_conversion(
             "fingerprint": _fingerprint(client_uuid, "OP-03", subj_id),
             "subject_type": "shopify_product",
             "subject_id": subj_id,
-            "title": str(it.get("title") or subj_id),
+            "title": title_str,
             "estimated_impact_brl": impact_brl,
             "evaluation_window_days": 30,
             "evaluated_at": now_iso,
@@ -456,6 +467,8 @@ def evaluate_op03_page_conversion(
                 "recommendation": "Revisar preço, fotos, grade, estoque e descrição",
             },
         })
+    if stats_out is not None:
+        stats_out["excluded_op01_count"] = excluded_op01_count
     return out
 
 
@@ -464,22 +477,40 @@ def evaluate_op04_checkout_drop(
     weekly_series_by_device: dict[str, list[dict[str, Any]]],
     *,
     min_checkouts: int = 20,
+    status_out: Optional[dict[str, Any]] = None,
 ) -> list[dict[str, Any]]:
     """Pure shadow evaluator for OP-04 ("Queda no checkout").
 
     Compares current 7d checkout->purchase rate against the prior 4-week mean - 2 stdev
     per device (or overall `'all'`), sourced from `funnel_stats` (`visitor_cookie_id`) or GA4.
+    Requires both `begin_checkout > 0` and `purchases > 0` across all 5 weeks; otherwise
+    marks `"sem dados suficientes"` instead of reporting a drop.
     """
     now_iso = datetime.now(timezone.utc).isoformat()
     out: list[dict[str, Any]] = []
     for device, weeks in (weekly_series_by_device or {}).items():
         if len(weeks) < 5:
+            if status_out is not None:
+                status_out[device] = "sem dados suficientes"
             continue
+
+        # Completeness check: both begin_checkout and purchases must be present (> 0) in every week
+        incomplete = any(
+            int(w.get("begin_checkout") or 0) <= 0 or int(w.get("purchases") or 0) <= 0
+            for w in weeks
+        )
+        if incomplete:
+            if status_out is not None:
+                status_out[device] = "sem dados suficientes"
+            continue
+
         prior_4 = weeks[:-1]
         curr = weeks[-1]
         curr_chk = int(curr.get("begin_checkout") or 0)
         curr_pur = int(curr.get("purchases") or 0)
         if curr_chk < min_checkouts:
+            if status_out is not None:
+                status_out[device] = "sem dados suficientes"
             continue
 
         prior_rates = [
@@ -487,16 +518,22 @@ def evaluate_op04_checkout_drop(
             for w in prior_4
             if int(w.get("begin_checkout") or 0) >= 10
         ]
-        if len(prior_rates) < 3:
+        if len(prior_rates) < 4:
+            if status_out is not None:
+                status_out[device] = "sem dados suficientes"
             continue
 
         mean_rate = statistics.mean(prior_rates)
-        stdev_rate = statistics.stdev(prior_rates) if len(prior_rates) >= 2 else 0.0
+        stdev_rate = statistics.stdev(prior_rates)
         if stdev_rate <= 0:
+            if status_out is not None:
+                status_out[device] = "ok_sem_queda"
             continue
 
         curr_rate = curr_pur / curr_chk
         threshold = mean_rate - (2.0 * stdev_rate)
+        if status_out is not None:
+            status_out[device] = "queda_detectada" if curr_rate < threshold else "ok_sem_queda"
         if curr_rate >= threshold:
             continue
 
@@ -658,6 +695,91 @@ def _fetch_op03_op04_inputs(
             pass
 
     return page_items, funnel_by_device
+
+
+def evaluate_op08_weak_feed_title(
+    client_uuid: str,
+    parent_facts_30d: list[dict[str, Any]],
+    *,
+    product_titles: Optional[dict[str, str]] = None,
+    min_impressions: int = 1000,
+) -> list[dict[str, Any]]:
+    """Pure shadow evaluator for OP-08 ("Título fraco no feed").
+
+    Triggers on parent products with `ads_impressions >= 1000` in 30d and
+    `CTR < 50%` of the eligible account median CTR (`impressions >= 500`).
+    """
+    titles = product_titles or {}
+    agg: dict[str, dict[str, Any]] = {}
+    tot_units = 0
+    tot_clicks = 0
+    tot_rev = 0.0
+    for row in parent_facts_30d or []:
+        pid = str(row.get("source_product_id") or "").strip()
+        if not pid:
+            continue
+        b = agg.setdefault(pid, {"impr": 0, "clicks": 0, "cost": 0.0, "units": 0, "rev": 0.0})
+        b["impr"] += int(row.get("ads_impressions") or 0)
+        b["clicks"] += int(row.get("ads_clicks") or 0)
+        b["cost"] += float(row.get("ads_cost") or 0.0)
+        b["units"] += int(row.get("units_sold") or 0)
+        b["rev"] += float(row.get("revenue_v2") or 0.0)
+        tot_units += int(row.get("units_sold") or 0)
+        tot_clicks += int(row.get("ads_clicks") or 0)
+        tot_rev += float(row.get("revenue_v2") or 0.0)
+
+    eligible_ctrs = [b["clicks"] / b["impr"] for b in agg.values() if b["impr"] >= 500]
+    if not eligible_ctrs:
+        return []
+    median_ctr = statistics.median(eligible_ctrs)
+    if median_ctr <= 0:
+        return []
+
+    account_cvr = (tot_units / tot_clicks) if tot_clicks > 0 else None
+    avg_ticket = (tot_rev / tot_units) if tot_units > 0 else None
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    out: list[dict[str, Any]] = []
+    for pid, b in agg.items():
+        impr = b["impr"]
+        clicks = b["clicks"]
+        if impr < min_impressions:
+            continue
+        ctr = clicks / impr
+        if ctr >= 0.50 * median_ctr:
+            continue
+        add_clicks = (median_ctr - ctr) * impr
+        impact_brl: Optional[float] = None
+        formula = "impacto não estimado (sem base de CVR ou ticket)"
+        if account_cvr and avg_ticket and account_cvr > 0 and avg_ticket > 0:
+            impact_brl = round(add_clicks * account_cvr * avg_ticket, 2)
+            formula = "(mediana_ctr - ctr_atual) × impressoes × cvr_conta × ticket"
+
+        out.append({
+            "client_id": client_uuid,
+            "rule_code": "OP-08",
+            "fingerprint": _fingerprint(client_uuid, "OP-08", pid),
+            "subject_type": "shopify_product",
+            "subject_id": pid,
+            "title": str(titles.get(pid) or pid),
+            "estimated_impact_brl": impact_brl,
+            "evaluation_window_days": 30,
+            "evaluated_at": now_iso,
+            "evidence": {
+                "shadow_mode": True,
+                "ads_impressions_30d": impr,
+                "ads_clicks_30d": clicks,
+                "ctr_pct": round(ctr * 100.0, 3),
+                "median_ctr_pct": round(median_ctr * 100.0, 3),
+                "ratio_to_median": round(ctr / median_ctr, 3),
+                "ads_cost_30d": round(b["cost"], 2),
+                "units_sold_30d": b["units"],
+                "revenue_v2_30d": round(b["rev"], 2),
+                "impact_formula": formula,
+                "recommendation": "Reescrever título e descrição (Product Studio), priorizado por receita e Ads.",
+            },
+        })
+    return out
 
 
 def materialize_product_daily_facts_and_shadow(
@@ -992,12 +1114,46 @@ def materialize_product_daily_facts_and_shadow(
         variance_diagnosis=variance_diag,
     )
 
+    op03_stats: dict[str, Any] = {}
+    op04_status: dict[str, Any] = {}
     try:
+        op01_pids: set[str] = set()
+        op01_titles: set[str] = set()
+        q_rows = (
+            db.table("internal_action_queue")
+            .select("subject_id, state, evidence")
+            .eq("client_id", client_uuid)
+            .in_("state", ["PENDING_REVIEW", "APPROVED"])
+            .execute()
+        ).data or []
+        for qr in q_rows:
+            rules = (qr.get("evidence") or {}).get("rules") or {}
+            if "OP-01" in rules:
+                if qr.get("subject_id"):
+                    op01_pids.add(str(qr["subject_id"]))
+                t = (rules.get("OP-01") or {}).get("product_title")
+                if t:
+                    op01_titles.add(str(t))
+
         page_items_30d, funnel_by_device = _fetch_op03_op04_inputs(db, client_uuid, today)
-        shadow_rows.extend(evaluate_op03_page_conversion(client_uuid, page_items_30d))
-        shadow_rows.extend(evaluate_op04_checkout_drop(client_uuid, funnel_by_device))
+        shadow_rows.extend(
+            evaluate_op03_page_conversion(
+                client_uuid,
+                page_items_30d,
+                excluded_op01_pids=op01_pids,
+                excluded_op01_titles=op01_titles,
+                stats_out=op03_stats,
+            )
+        )
+        shadow_rows.extend(
+            evaluate_op04_checkout_drop(client_uuid, funnel_by_device, status_out=op04_status)
+        )
     except Exception as exc:
         logger.debug("product_daily_facts: OP-03/OP-04 shadow skipped %s: %s", client_id, exc)
+
+    shadow_rows.extend(
+        evaluate_op08_weak_feed_title(client_uuid, parent_rows, product_titles=product_titles)
+    )
 
     # Replace current shadow snapshot cleanly so old triggers (or renamed OP-09->FEED-GTIN) don't linger
     db.table("shadow_opportunities").delete().eq("client_id", client_uuid).execute()
@@ -1017,8 +1173,10 @@ def materialize_product_daily_facts_and_shadow(
         "shadow_opportunities_written": written_shadow,
         "shadow_by_rule": {
             rc: sum(1 for r in shadow_rows if r["rule_code"] == rc)
-            for rc in ("OP-03", "OP-04", "OP-05", "OP-06", "OP-09", "FEED-GTIN")
+            for rc in ("OP-03", "OP-04", "OP-05", "OP-06", "OP-08", "OP-09", "FEED-GTIN")
         },
+        "op03_excluded_op01_count": op03_stats.get("excluded_op01_count", 0),
+        "op04_completeness": op04_status,
         "spend_reconciliation": {
             "total_shopping_pmax_spend": round(total_shopping_spend, 2),
             "matched_product_spend": round(matched_shopping_spend, 2),
