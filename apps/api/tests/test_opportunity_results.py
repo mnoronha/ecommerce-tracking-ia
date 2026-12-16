@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 
 from app.core.opportunity_results import (
     build_weekly_value_from_results,
+    compute_control_comparison,
     compute_delta_value_brl,
     detect_window_commercial_overlap,
     extract_product_ids,
@@ -105,11 +106,36 @@ def test_run_pending_opportunity_measurements_updates_due_rows():
     assert update_call["delta_value_brl"] == 800.0
 
 
+def test_compute_control_comparison_and_weekly_value_copy():
+    cmp = compute_control_comparison(
+        {"revenue_v2": 1000.0},
+        {"revenue_v2": 1300.0},  # +30%
+        {"revenue_v2": 10000.0},
+        {"revenue_v2": 11000.0},  # +10%
+    )
+    assert cmp["task_variation_pct"] == 30.0
+    assert cmp["control_variation_pct"] == 10.0
+    assert cmp["delta_vs_control_pct"] == 20.0
+    assert cmp["delta_vs_control_brl"] == 200.0
+
+
 def test_build_weekly_value_from_results_aggregates_measured():
     db = MagicMock()
     measured = [
-        {"group_key": "pmax_bestsellers", "window_days": 14, "delta_value_brl": 1200.5, "commercial_calendar_overlap": False},
-        {"group_key": "op01_op02_review", "window_days": 14, "delta_value_brl": 350.0, "commercial_calendar_overlap": False},
+        {
+            "group_key": "pmax_bestsellers",
+            "window_days": 14,
+            "delta_value_brl": 1200.5,
+            "after_metrics": {"control": {"delta_vs_control_brl": 850.0}},
+            "commercial_calendar_overlap": False,
+        },
+        {
+            "group_key": "op01_op02_review",
+            "window_days": 14,
+            "delta_value_brl": 350.0,
+            "after_metrics": {"control": {"delta_vs_control_brl": 200.0}},
+            "commercial_calendar_overlap": False,
+        },
     ]
     executed = [{"group_key": "pmax_bestsellers", "completed_date": "2026-12-10", "items_count": 14}]
     db.table.return_value.select.return_value.eq.return_value.eq.return_value.order.return_value.limit.return_value.execute.return_value = SimpleNamespace(
@@ -121,6 +147,10 @@ def test_build_weekly_value_from_results_aggregates_measured():
 
     block = build_weekly_value_from_results(db, "client-uuid", date(2026, 12, 7), date(2026, 12, 13))
     assert block is not None
-    assert block["accumulated_value_brl"] == 1550.5
+    assert block["observed_variation_brl"] == 1550.5
+    assert block["delta_vs_control_brl"] == 1050.0
+    assert "Variação observada" in block["summary"]
+    assert "variação acima do restante da conta" in block["summary"]
+    assert "ganho" not in block["summary"].lower()
     assert len(block["measured_results"]) == 2
     assert len(block["executed_in_week"]) == 1
