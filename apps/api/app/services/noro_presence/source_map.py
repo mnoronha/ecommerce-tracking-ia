@@ -212,6 +212,8 @@ _KNOWN_STORE_DOMAINS = frozenset({
 })
 
 _DOMAIN_DISPLAY_NAMES: dict[str, str] = {
+    "lista.mercadolivre.com.br": "Mercado Livre",
+    "mercadolivre.com.br": "Mercado Livre",
     "drogasil.com.br": "Drogasil",
     "drogaraia.com.br": "Droga Raia",
     "nutricaototal.com.br": "Nutrição Total",

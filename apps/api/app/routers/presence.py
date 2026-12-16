@@ -29,7 +29,8 @@ from ..agency_api.v1.auth import AuthContext, SCOPE_ADMIN_ONLY, SCOPE_INTERNAL_O
 from ..core.security_audit import record_admin_audit
 from ..database import get_supabase, paginate_query
 from ..services.ai_visibility_collector import redact_pii
-from ..services.noro_presence.client_plan import build_client_plan, stored_report_methodology
+from ..services.noro_presence.client_plan import build_client_plan, round_source_counts, stored_report_methodology
+from ..services.noro_presence.report_catalog import build_report_catalog, placeholder_variant_count
 from ..services.noro_presence.report_delivery import is_approved, record_decision, report_version
 from ..services.noro_presence.engine import resolve_domain, resolve_vertical, run_presence_audit
 from ..services.noro_presence.business_profile import BusinessProfileError, connect, connection_status
@@ -554,7 +555,7 @@ def _split_competitors(top_competitors: list[dict], vertical: str) -> dict[str, 
     stores: list[dict[str, Any]] = []
     brands: list[dict[str, Any]] = []
     editorial: list[dict[str, Any]] = []
-    marketplaces: list[dict[str, Any]] = []
+    marketplaces: dict[str, dict[str, Any]] = {}
     for item in top_competitors or []:
         dom = normalize_domain(item.get("domain") or "")
         if not dom:
@@ -570,7 +571,9 @@ def _split_competitors(top_competitors: list[dict], vertical: str) -> dict[str, 
         if cat_key in ("media_blogs", "forums", "institutional") or vertical == "clinica":
             editorial.append(entry)
         elif cat_key == "marketplaces":
-            marketplaces.append(entry)
+            previous = marketplaces.get(entry["name"])
+            if previous is None or entry["mentions"] > previous["mentions"]:
+                marketplaces[entry["name"]] = entry
         elif vertical != "clinica" and cat_key == "brands":
             brands.append(entry)
         elif cat_key == "competitor_stores":
@@ -579,7 +582,7 @@ def _split_competitors(top_competitors: list[dict], vertical: str) -> dict[str, 
         "competitor_stores": stores[:6],
         "cited_brands": brands[:6],
         "editorial_sources": editorial[:6],
-        "marketplaces": marketplaces[:6],
+        "marketplaces": list(marketplaces.values())[:6],
     }
 
 
@@ -703,9 +706,15 @@ def _plain_action_item(finding: dict, vertical: str) -> tuple[str, dict[str, Any
     if ":schema.product:" in fp:
         duplicate_urls = ev.get("duplicate_product_urls") or ev.get("duplicate_urls") or []
         if duplicate_urls:
+            urls = list(dict.fromkeys(
+                item.get("url") if isinstance(item, dict) else item for item in duplicate_urls
+            ))
+            urls = [url for url in urls if isinstance(url, str) and url.startswith("https://")]
+            count = len(urls)
             return "norolabs", {
-                "title": f"Unificar os dados repetidos do produto ({len(duplicate_urls)} páginas)",
+                "title": f"Unificar os dados repetidos do produto ({count} {'página' if count == 1 else 'páginas'})",
                 "why": "Conferir se nome, preço, disponibilidade e avaliações vêm do mesmo cadastro em cada página.",
+                "urls": urls,
                 "regulatory_review": False,
             }
         sampled = int(ev.get("sampled_count") or 0)
@@ -824,6 +833,7 @@ def _build_client_view(
     vertical = client.get("vertical") or "ecommerce"
     is_clinic = vertical == "clinica"
     client_name = client.get("name") or client.get("client_id") or "Cliente"
+    is_enutri = "enutri-4sph" in {client.get("client_id"), client.get("pixel_id")}
 
     ai_vis = payload.get("ai_visibility") or {}
     p2r = payload.get("presence_to_revenue") or {}
@@ -844,6 +854,12 @@ def _build_client_view(
     if period and period["rounds"]:
         collection_day = period["rounds"][-1]["date"]
     collection_date = _fmt_br_date(collection_day) if collection_day else None
+    rounds = (period or {}).get("rounds") or []
+    round_dates = [_fmt_br_date(entry["date"]) for entry in rounds]
+    rounds_label = f"{len(rounds)} coletas ({' e '.join(round_dates)})" if len(rounds) == 2 else (
+        f"{len(rounds)} coletas ({round_dates[0]} a {round_dates[-1]})" if len(rounds) > 2 else None
+    )
+    combined = f"Nas {rounds_label}, " if rounds_label else ""
 
     if ai_vis.get("available"):
         nb_rate = ai_vis.get("non_brand_appearance_rate")
@@ -914,17 +930,17 @@ def _build_client_view(
                     comp_phrase = "em 1 de cada 4 respostas (2 de 8)"
                 else:
                     comp_phrase = f"em {cm} de {ct} respostas"
-                opening.append(f"Em comparações entre lojas, {client_name} aparece {comp_phrase}.")
+                opening.append(f"{combined or 'Em '}{'em ' if combined else ''}comparações entre lojas, {client_name} apareceu {comp_phrase}.")
 
         # Separate sentence for weakest surface (e.g. Gemini)
         if weakest_plat and weakest_t > 0:
             if is_clinic:
                 opening.append(
-                    f"No {weakest_plat}, {client_name} apareceu em apenas {weakest_m} de {weakest_t} respostas sem citar o nome da clínica."
+                    f"{combined or ''}{'no' if combined else 'No'} {weakest_plat}, {client_name} apareceu em {weakest_m} de {weakest_t} respostas sem citar o nome da clínica."
                 )
             else:
                 opening.append(
-                    f"No {weakest_plat}, {client_name} aparece em apenas {weakest_m} de {weakest_t} respostas sem citar a marca."
+                    f"{combined or ''}{'no' if combined else 'No'} {weakest_plat}, {client_name} apareceu em {weakest_m} de {weakest_t} respostas sem citar a marca."
                 )
 
         # Brand recognition sentence (informational)
@@ -949,7 +965,7 @@ def _build_client_view(
         conv = p2r.get("ai_conversions") or 0
         rev = p2r.get("ai_revenue") or 0.0
         if purch is not None:
-            outcome_txt = f"{_fmt_br_int(purch)} compras e {_fmt_br_currency_int(rev)}"
+            outcome_txt = f"{_fmt_br_int(purch)} {'compra' if purch == 1 else 'compras'} e {_fmt_br_currency_int(rev)}"
         else:
             outcome_txt = f"{_fmt_br_currency_int(rev)} ({_fmt_br_int(conv)} eventos de conversão)"
         opening.append(
@@ -971,7 +987,24 @@ def _build_client_view(
     # Action plan split: Equipe {Cliente} vs NoroLabs
     client_items: list[dict[str, Any]] = []
     norolabs_items: list[dict[str, Any]] = []
+    feed = payload.get("feed_by_channel") or {}
+    catalog = build_report_catalog(sb, str(client["id"]), feed.get("snapshot_date")) if feed.get("available") else None
     for f in _current_report_findings(payload):
+        fingerprint = f.get("fingerprint") or ""
+        if ":feed.disapprovals:online" in fingerprint:
+            if catalog and catalog["retail_rejected"]:
+                norolabs_items.append({
+                    "title": "Revisar produtos reprovados no Shopping ou nas listagens gratuitas",
+                    "why": f"{_fmt_br_int(catalog['retail_rejected'])} com reprovação registrada nesses destinos.",
+                    "regulatory_review": False,
+                })
+            continue
+        if is_enutri and ":feed.attributes:gtin_online" in fingerprint:
+            continue
+        if ":schema.product:" in fingerprint:
+            latest_schema = (checks_by_id.get("schema.product") or {}).get("evidence_snapshot")
+            if latest_schema:
+                f = {**f, "evidence": latest_schema}
         team_key, item = _plain_action_item(f, vertical)
         if team_key == "skip" or not item:
             continue
@@ -979,10 +1012,25 @@ def _build_client_view(
             client_items.append(item)
         else:
             norolabs_items.append(item)
+    if is_enutri:
+        variants = placeholder_variant_count(sb, str(client["id"]), feed["snapshot_date"]) if feed.get("snapshot_date") else 0
+        if variants:
+            client_items.append({
+                "title": f"Despublicar o produto 'teste' ({variants} {'variação' if variants == 1 else 'variações'}) da loja",
+                "why": "Retirar o item de teste da vitrine e conferir se as variações saíram do catálogo.",
+                "regulatory_review": False,
+            })
+        missing_gtin = (feed.get("online") or {}).get("missing_gtin")
+        if missing_gtin:
+            client_items.append({
+                "title": f"Completar o código de barras de {_fmt_br_int(missing_gtin)} {'produto' if missing_gtin == 1 else 'produtos'}",
+                "why": "Cadastrar as caixas de Isosource como kit e marcar os acessórios sem código como sem GTIN.",
+                "regulatory_review": False,
+            })
 
     missed_examples = _fetch_missed_ai_examples(
         sb, str(client["id"]), vertical, limit=2, collection_day=collection_day,
-        regulated_food="enutri-4sph" in {client.get("client_id"), client.get("pixel_id")},
+        regulated_food=is_enutri,
     )
 
     methodology, methodology_annex = stored_report_methodology(
@@ -1000,6 +1048,13 @@ def _build_client_view(
         ),
         "opening_highlights": opening,
         "collection_rounds": (period or {}).get("rounds") or [],
+        "collection_rounds_label": rounds_label,
+        "site_source_rounds": round_source_counts(sb, str(client["id"]), client.get("domain") or "", rounds),
+        "catalog_destinations": catalog,
+        "analytics_consent_note": (
+            "Compras de visitantes que não aceitaram cookies de análise não são contadas pelo Google Analytics, "
+            "por isso esses números são um mínimo."
+        ) if is_enutri and p2r.get("ai_traffic_available") else None,
         "site_performance": {
             "mobile_main_content_ms": ((checks_by_id.get("perf.cwv") or {}).get("evidence_snapshot") or {}).get("mobile_lcp_ms"),
             "desktop_blocking_ms": ((checks_by_id.get("perf.cwv") or {}).get("evidence_snapshot") or {}).get("desktop_tbt_ms"),
@@ -1058,6 +1113,7 @@ def _report_content(sb, client: dict) -> dict:
         f
         for f in _current_report_findings(payload)
         if f.get("severity") in ("CRITICAL", "HIGH", "MEDIUM")
+        and ":feed.disapprovals:online" not in (f.get("fingerprint") or "")
     ][:6]
 
     unknown_gaps = [
