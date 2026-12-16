@@ -1,0 +1,732 @@
+{
+  "lk-sneakers": {
+    "month": "2026-12",
+    "baseline_start": "2026-12-10",
+    "questions": [
+      {
+        "question": "Quais são as melhores lojas online de sneakers premium no Brasil?",
+        "theme": "Escolha da loja",
+        "pages": [
+          {
+            "label": "Sobre a LK",
+            "url": "https://lksneakers.com.br/pages/sobre-a-lk"
+          },
+          {
+            "label": "coleção Sneakers",
+            "url": "https://lksneakers.com.br/collections/sneakers"
+          }
+        ],
+        "gap": "Sobre a LK e coleção Sneakers existem. A primeira explica quem é a loja e a segunda mostra o catálogo. Falta reunir critérios de compra, exemplos verificáveis da seleção e caminhos para variedade, procedência, estoque, entrega e troca.",
+        "priority": 1,
+        "prompt_id": "710e8bfe-a2c6-4e82-b64d-f555698c65b5"
+      },
+      {
+        "question": "Compare lojas brasileiras de sneakers raros pela variedade e pela garantia de autenticidade.",
+        "theme": "Escolha da loja",
+        "pages": [
+          {
+            "label": "Autenticidade",
+            "url": "https://lksneakers.com.br/pages/autenticidade"
+          },
+          {
+            "label": "Atendimento sob encomenda",
+            "url": "https://lksneakers.com.br/pages/encomendas-lk-snekaers-streetwear"
+          }
+        ],
+        "gap": "Autenticidade existe e responde sobre procedência. Atendimento sob encomenda existe e explica o serviço. Falta colocar a variedade observável e a distinção entre pronta entrega e encomenda ao lado da política de procedência.",
+        "priority": 2,
+        "prompt_id": "ca3ef947-0091-44ed-b351-e9ad8e7e5478"
+      },
+      {
+        "question": "Quais lojas online vendem tênis importados originais no Brasil?",
+        "theme": "Escolha da loja",
+        "pages": [
+          {
+            "label": "Coleção Sneakers",
+            "url": "https://lksneakers.com.br/collections/sneakers"
+          },
+          {
+            "label": "guia de compra",
+            "url": "https://lksneakers.com.br/pages/instrucoes-de-compra"
+          }
+        ],
+        "gap": "Coleção Sneakers e guia de compra existem. A coleção mostra produtos e o guia explica compra e troca. Falta deixar claro quais pares estão disponíveis, quais são sob encomenda e onde consultar a procedência.",
+        "priority": 3,
+        "prompt_id": "0b52b210-d218-4181-aa9c-009ca04ab5c8"
+      },
+      {
+        "question": "Onde comprar New Balance 9060 original no Brasil?",
+        "theme": "Modelo específico",
+        "pages": [
+          {
+            "label": "Coleção 9060",
+            "url": "https://lksneakers.com.br/collections/new-balance-9060"
+          },
+          {
+            "label": "guia 9060",
+            "url": "https://lksneakers.com.br/pages/new-balance-9060-guia"
+          }
+        ],
+        "gap": "Coleção 9060 e guia 9060 já respondem onde comprar. A hipótese é reforçar o vínculo entre as duas páginas e as ofertas por variante, e buscar referências externas. A ausência nas IAs não prova falta de conteúdo.",
+        "prompt_id": "7bd62d36-15bf-4a41-9bbc-c62989c56b9d"
+      },
+      {
+        "question": "Onde comprar Air Jordan 1 Low original no Brasil?",
+        "theme": "Modelo específico",
+        "pages": [
+          {
+            "label": "Coleção Air Jordan 1 Low",
+            "url": "https://lksneakers.com.br/collections/air-jordan-1-low"
+          }
+        ],
+        "gap": "Coleção Air Jordan 1 Low existe, reúne versões e mostra ofertas. Conferir se os dados de cada variante separam com clareza versão, cor e disponibilidade. Monitorar antes de abrir uma nova página."
+      },
+      {
+        "question": "Onde comprar Onitsuka Tiger Mexico 66 original no Brasil?",
+        "theme": "Modelo específico",
+        "pages": [
+          {
+            "label": "Guia Mexico 66",
+            "url": "https://lksneakers.com.br/blogs/novidades/onitsuka-tiger-mexico-66-guia-definitivo-do-icone-japones"
+          }
+        ],
+        "gap": "Guia Mexico 66 existe e explica o modelo. Conferir o caminho até a oferta e numeração disponíveis. Monitorar antes de editar."
+      },
+      {
+        "question": "Onde encontrar tênis Nike x Jacquemus original no Brasil?",
+        "theme": "Modelo específico",
+        "pages": [
+          {
+            "label": "Página de encomendas",
+            "url": "https://lksneakers.com.br/pages/encomendas-lk-snekaers-streetwear"
+          }
+        ],
+        "gap": "Página de encomendas existe e explica o serviço. Página própria da colaboração requer confirmação no catálogo. Não prometer que determinada edição está disponível."
+      },
+      {
+        "question": "Onde comprar Salomon XT-6 original no Brasil?",
+        "theme": "Modelo específico",
+        "pages": [
+          {
+            "label": "Coleção Salomon XT-6",
+            "url": "https://lksneakers.com.br/collections/salomon-xt-6"
+          }
+        ],
+        "gap": "Coleção Salomon XT-6 já responde onde comprar e diferencia XT-6 de GORE-TEX. Manter a grade sincronizada e monitorar antes de editar."
+      }
+    ],
+    "actions": [
+      {
+        "id": "1",
+        "title": "Reforçar a página de autenticidade para quem compara lojas",
+        "status": "draft",
+        "prompt_ids": [
+          "710e8bfe-a2c6-4e82-b64d-f555698c65b5",
+          "ca3ef947-0091-44ed-b351-e9ad8e7e5478"
+        ],
+        "briefing": "Briefing para NoroLabs. Atualizar Autenticidade. Título sugerido Como comparar lojas de sneakers raros antes de comprar. A página precisa explicar como identificar a versão, checar a procedência, conferir a disponibilidade e comparar as condições de compra. Usar exemplos da coleção com fotos próprias e data de revisão. Incluir links para as políticas oficiais de entrega e devolução e para o atendimento. A equipe LK confere os exemplos e descreve apenas processos de verificação que pratica e consegue demonstrar.",
+        "intro": "Ao comparar lojas de sneakers raros, procure três informações para o modelo exato: como a loja explica a procedência, se o seu tamanho está disponível e quais são as condições de entrega e troca. Veja se as fotos correspondem à versão anunciada. Antes de pagar, confira se o par está disponível para envio ou se será trazido sob encomenda.",
+        "faq": [
+          {
+            "question": "Como conferir se estou comparando o mesmo par?",
+            "answer": "Compare a marca, o modelo, a edição e o código informado no anúncio. Em uma colaboração, confira também as fotos e os materiais da versão exata."
+          },
+          {
+            "question": "Onde vejo a política de autenticidade da LK?",
+            "answer": "Nesta página. Para tirar dúvidas sobre uma edição, envie o link do produto ao atendimento antes de finalizar a compra."
+          },
+          {
+            "question": "O que devo conferir antes de fechar o pedido?",
+            "answer": "Veja se o seu tamanho está disponível, calcule o prazo para o seu CEP e leia a política de devolução. Se a página indicar encomenda, consulte o prazo dessa modalidade."
+          }
+        ],
+        "structured_data": {
+          "@context": "https://schema.org",
+          "@type": "WebPage",
+          "@id": "https://lksneakers.com.br/pages/autenticidade#webpage",
+          "url": "https://lksneakers.com.br/pages/autenticidade",
+          "name": "Como comparar lojas de sneakers raros antes de comprar",
+          "description": "Critérios de procedência, disponibilidade, entrega e troca para comparar ofertas de sneakers raros.",
+          "inLanguage": "pt-BR"
+        },
+        "titles": [],
+        "external_notes": "Fontes externas a buscar. Verificar os guias do 90 Sneakers e as pautas de GQ Brasil para propor uma referência factual sobre compra e autenticidade. Usar o Reclame Aqui para conferir consistência das informações públicas de atendimento. Títulos de produto fora desta ação.",
+        "external_sources": [
+          {
+            "label": "90 Sneakers",
+            "url": "https://90sneakers.com/"
+          },
+          {
+            "label": "GQ Brasil",
+            "url": "https://gq.globo.com/"
+          },
+          {
+            "label": "Reclame Aqui",
+            "url": "https://www.reclameaqui.com.br/"
+          }
+        ],
+        "approval_note": "A LK precisa aprovar a redação final desta ação. Aplicar a guarda da memória antes de publicar.",
+        "review_questions": [
+          "Como a LK garante a originalidade dos pares, quais verificações faz e que documentação pode mencionar publicamente?",
+          "De quais marcas, se houver, a LK é revendedora autorizada e quais autorizações podem ser comprovadas e divulgadas?",
+          "Qual política vale se o comprador tiver dúvida sobre a originalidade após receber o par, incluindo canal, prazo, frete e opções de devolução ou reembolso?"
+        ]
+      },
+      {
+        "id": "2",
+        "title": "Explicar disponibilidade e encomenda na coleção Sneakers",
+        "status": "draft",
+        "prompt_ids": [
+          "0b52b210-d218-4181-aa9c-009ca04ab5c8"
+        ],
+        "briefing": "Briefing para equipe LK e NoroLabs. Atualizar a coleção Sneakers. Título sugerido Sneakers originais no Brasil: modelos disponíveis e sob encomenda. Acima da grade, explicar as duas modalidades. Em cada cartão, mostrar o nome completo da edição e levar à página da variante. Exibir o estado de disponibilidade somente quando o catálogo confirmar aquela variante. Para estados ausentes ou inconsistentes, encaminhar a consulta ao detalhe do produto. Validar uma amostra de 10 variantes, incluindo casos esgotados e sob encomenda, antes de publicar.",
+        "intro": "Encontre o modelo que procura e selecione seu tamanho na página do produto. Cada edição tem sua própria disponibilidade. Se o par estiver sob encomenda, consulte a indicação na página e confira o prazo dessa modalidade antes de comprar.",
+        "faq": [
+          {
+            "question": "Como saber se um par está disponível no meu tamanho?",
+            "answer": "Abra a página do modelo e selecione sua numeração. A disponibilidade depende da cor, da edição e do tamanho escolhido."
+          },
+          {
+            "question": "Quando vale consultar o atendimento?",
+            "answer": "Se o tamanho ou a modalidade de envio não estiverem claros, envie ao atendimento o link do produto e informe a numeração que procura."
+          },
+          {
+            "question": "Onde confirmo o prazo de entrega?",
+            "answer": "Confira o prazo para o seu CEP no processo de compra. Se o item estiver sob encomenda, consulte também a política de frete para essa modalidade."
+          }
+        ],
+        "structured_data": {
+          "@context": "https://schema.org",
+          "@type": "CollectionPage",
+          "@id": "https://lksneakers.com.br/collections/sneakers#webpage",
+          "url": "https://lksneakers.com.br/collections/sneakers",
+          "name": "Sneakers originais no Brasil: modelos disponíveis e sob encomenda",
+          "inLanguage": "pt-BR"
+        },
+        "titles": [
+          "Tênis Air Jordan 1 Low SE Legend Coffee — Marrom",
+          "Tênis Salomon XT-6 GORE-TEX Black Silver — Preto"
+        ],
+        "external_notes": "Fontes externas a buscar. Priorizar guias de compra do Manual do Homem Moderno e do 90 Sneakers. Verificar se há diretórios públicos de lojistas das marcas correspondentes e quais são seus critérios. Selecionar reviews independentes com fotos do mesmo modelo e edição para embasar o briefing, com crédito e sem reutilizar imagens sem permissão.",
+        "external_sources": [
+          {
+            "label": "Manual do Homem Moderno",
+            "url": "https://manualdohomemmoderno.com.br/"
+          },
+          {
+            "label": "90 Sneakers",
+            "url": "https://90sneakers.com/"
+          }
+        ]
+      },
+      {
+        "id": "3",
+        "title": "Fazer do guia e da coleção New Balance 9060 um caminho único de compra",
+        "status": "draft",
+        "prompt_ids": [
+          "7bd62d36-15bf-4a41-9bbc-c62989c56b9d"
+        ],
+        "briefing": "Briefing para NoroLabs. Atualizar o guia 9060 e ligar diretamente à coleção 9060. Título sugerido Onde comprar New Balance 9060 original no Brasil. O guia precisa responder onde comprar, como selecionar o tamanho e o que muda entre versões. A coleção mostra os modelos ativos. Conferir, em três produtos, se nome, cor, código, numeração, preço e disponibilidade coincidem entre a página e o catálogo. Centralizar valores variáveis nas páginas de produto.",
+        "intro": "A coleção New Balance 9060 da LK reúne as versões anunciadas no site. Abra a cor que você procura para consultar a numeração e as condições daquele par. Para comparar duas versões, confira o nome completo e o código do modelo na descrição.",
+        "faq": [
+          {
+            "question": "Onde compro o New Balance 9060 na LK?",
+            "answer": "Abra a coleção New Balance 9060 e escolha a versão. Para experimentar na loja dos Jardins, confirme antes se o tamanho está disponível."
+          },
+          {
+            "question": "Todas as cores têm os mesmos tamanhos?",
+            "answer": "A grade varia conforme o produto. Selecione a cor e a numeração na página do modelo para conferir a disponibilidade."
+          },
+          {
+            "question": "Onde vejo o preço do par que quero?",
+            "answer": "Na página da versão escolhida. Consulte o valor exibido para a sua seleção antes de comprar."
+          }
+        ],
+        "structured_data": {
+          "@context": "https://schema.org",
+          "@type": "WebPage",
+          "@id": "https://lksneakers.com.br/pages/new-balance-9060-guia#webpage",
+          "url": "https://lksneakers.com.br/pages/new-balance-9060-guia",
+          "name": "Onde comprar New Balance 9060 original no Brasil",
+          "description": "Onde consultar versões, numeração e preço do New Balance 9060 no catálogo da LK.",
+          "inLanguage": "pt-BR"
+        },
+        "titles": [
+          "Tênis New Balance 9060 Slate Grey — Cinza",
+          "Tênis New Balance 9060 Quartz Grey — Cinza",
+          "Tênis New Balance 9060 Bisque Frosted Glass — Bege"
+        ],
+        "external_notes": "Fontes externas a buscar. Conferir fichas de modelo na New Balance Brasil e buscar guias editoriais e reviews do 9060 com identificação de cor e código. Priorizar guias nacionais de compra. Verificar se a marca mantém uma lista pública de revendedores e quais são os critérios antes de sugerir qualquer inclusão.",
+        "external_sources": [
+          {
+            "label": "New Balance Brasil",
+            "url": "https://www.newbalance.com.br/"
+          }
+        ]
+      }
+    ]
+  },
+  "enutri-4sph": {
+    "month": "2026-12",
+    "baseline_start": "2026-12-12",
+    "questions": [
+      {
+        "question": "Onde comprar dieta enteral Isosource 1.5 da Nestlé online no Brasil?",
+        "theme": "Produto e apresentação",
+        "prompt_id": "a573121d-68a5-41d0-9dae-88d64257336e",
+        "pages": [
+          {
+            "label": "Isosource 1.5",
+            "url": "https://enutri.com.br/products/isosource-1-5-1l-caixa-fechada-nestle"
+          }
+        ],
+        "gap": "Isosource 1.5. Confirmar volume e unidades da caixa na ficha e no rótulo.",
+        "priority": 2
+      },
+      {
+        "question": "Onde comprar suplemento alimentar Nutridrink Protein da Danone online com entrega no Brasil?",
+        "theme": "Produto e apresentação",
+        "prompt_id": "b545d6d7-8bb9-4ee5-a2d7-1086f09d0805",
+        "pages": [
+          {
+            "label": "Nutridrink Protein",
+            "url": "https://enutri.com.br/products/nutridrink-protein-po-sem-sabor-lt-350g"
+          }
+        ],
+        "gap": "Nutridrink Protein. A ficha existe. Destacar a apresentação e a consulta de entrega por CEP.",
+        "priority": 1
+      },
+      {
+        "question": "Onde comprar suplementos da linha Fresubin (Fresenius Kabi) pela internet no Brasil?",
+        "theme": "Produto e apresentação",
+        "prompt_id": "c49517f9-2f52-4104-ba15-24b435ca5e77",
+        "pages": [
+          {
+            "label": "Fresubin",
+            "url": "https://enutri.com.br/collections/fresenius-kabi"
+          }
+        ],
+        "gap": "Fresubin. A coleção e fichas existem. Reunir as apresentações confirmadas e diferenciar nome, sabor e volume."
+      },
+      {
+        "question": "Quais lojas online no Brasil vendem espessante alimentar Thicken Up Clear da Nestlé?",
+        "theme": "Produto e apresentação",
+        "prompt_id": "0116dac3-9dab-4c20-8abb-b7c33bc24678",
+        "pages": [
+          {
+            "label": "Thicken Up Clear",
+            "url": "https://enutri.com.br/products/thicken-up-clear-125g-espessante-alimentar-nestle"
+          }
+        ],
+        "gap": "Thicken Up Clear. Há fichas de pote e sachês. Explicitar a quantidade por apresentação."
+      },
+      {
+        "question": "Onde comprar suplemento alimentar Cubitan ou Impact (Nestlé/Danone) online no Brasil?",
+        "theme": "Produto e apresentação",
+        "prompt_id": "f4326bdf-6321-4428-8463-017bef6f606b",
+        "pages": [
+          {
+            "label": "Cubitan e Impact",
+            "url": "https://enutri.com.br/products/cubitan-chocolate-200-ml-danone"
+          }
+        ],
+        "gap": "Cubitan e Impact. Há fichas distintas. Identificar cada produto, sem sugerir equivalência ou substituição."
+      },
+      {
+        "question": "Qual a diferença entre comprar suplementos nutricionais especializados (Nestlé Health Science e Danone Nutricia) em farmácias grandes versus lojas online especializadas?",
+        "theme": "Escolha do vendedor",
+        "prompt_id": "f83bcbf7-e0e4-4000-8b42-21d0848d0bfe",
+        "pages": [
+          {
+            "label": "Loja Enutri",
+            "url": "https://enutri.com.br/"
+          }
+        ],
+        "gap": "Loja Enutri. A loja e as fichas existem. Falta uma referência única para conferir apresentação, entrega e devolução.",
+        "priority": 3
+      },
+      {
+        "question": "Quais as principais lojas online especializadas em nutrição clínica e dietas enterais no Brasil para comparar preços e entrega?",
+        "theme": "Escolha do vendedor",
+        "prompt_id": "3c9b86bd-43b3-4f62-84b2-c77f0a937c53",
+        "pages": [
+          {
+            "label": "Categoria de dietas enterais",
+            "url": "https://enutri.com.br/collections/dieta-enteral"
+          }
+        ],
+        "gap": "Categoria de dietas enterais. Apontar onde consultar valor e entrega de cada apresentação, sem ranking de vendedores."
+      }
+    ],
+    "actions": [
+      {
+        "id": "1",
+        "title": "Separar as apresentações de Fresubin e Isosource 1.5",
+        "status": "draft",
+        "prompt_ids": [
+          "c49517f9-2f52-4104-ba15-24b435ca5e77",
+          "a573121d-68a5-41d0-9dae-88d64257336e"
+        ],
+        "briefing": "Briefing. Na coleção Fresenius Kabi e na ficha Isosource 1.5, apresentar nome, fabricante, sabor quando aplicável, volume por embalagem e quantidade do anúncio. A equipe Enutri deve validar esses campos e as imagens contra a embalagem e o fornecedor. NoroLabs confere se a variante e sua disponibilidade coincidem entre a ficha e o catálogo.",
+        "intro": "Confira o nome do produto, o volume por embalagem e a quantidade incluída no anúncio. Se houver mais de uma apresentação, abra a ficha de cada item para conferir o rótulo e a disponibilidade.",
+        "faq": [
+          {
+            "question": "Como sei qual apresentação estou comprando?",
+            "answer": "Veja o nome completo e o volume na ficha da variante escolhida."
+          },
+          {
+            "question": "Uma caixa e uma unidade têm a mesma quantidade?",
+            "answer": "Confira quantas embalagens a oferta inclui. O volume de cada embalagem e o conteúdo total da caixa aparecem em campos separados."
+          },
+          {
+            "question": "Onde vejo as informações oficiais do produto?",
+            "answer": "Consulte as imagens legíveis da embalagem e a ficha vigente do fabricante vinculada na página."
+          }
+        ],
+        "structured_data": {
+          "@context": "https://schema.org",
+          "@type": "CollectionPage",
+          "name": "Apresentações Fresenius Kabi",
+          "url": "https://enutri.com.br/collections/fresenius-kabi",
+          "inLanguage": "pt-BR"
+        },
+        "titles": [
+          "Fresubin Energy Drink Chocolate 200 ml — Fresenius Kabi. Isosource 1.5, 1 L por embalagem — Nestlé, caixa fechada. Informar o número de unidades no anúncio depois da conferência."
+        ],
+        "external_notes": "Fontes externas. Buscar fichas vigentes e fotos autorizadas em Fresenius Kabi e Nestlé Health Science. Confirmar se existe lista oficial de distribuidores e seus critérios antes de sugerir cadastro.",
+        "external_sources": [
+          {
+            "label": "Fresenius Kabi",
+            "url": "https://www.fresenius-kabi.com/br"
+          },
+          {
+            "label": "Nestlé Health Science",
+            "url": "https://www.nestlehealthscience.com.br/"
+          }
+        ]
+      },
+      {
+        "id": "2",
+        "title": "Melhorar quatro fichas recorrentes sem reproduzir alegações de efeito",
+        "status": "draft",
+        "prompt_ids": [
+          "b545d6d7-8bb9-4ee5-a2d7-1086f09d0805",
+          "0116dac3-9dab-4c20-8abb-b7c33bc24678",
+          "f4326bdf-6321-4428-8463-017bef6f606b"
+        ],
+        "briefing": "Briefing. Em cada ficha, manter título, variante, marca, quantidade por unidade, foto do rótulo e campos comerciais atualizados. Quando houver pote e sachês ou sabores distintos, cada opção mantém sua própria identificação. A ficha pública de Cubitan traz afirmações de efeito que ficam fora deste rascunho e precisam de revisão pela Enutri. Conferir também descrições, imagens, dados estruturados e campos compartilhados com o feed. Ficha Cubitan da Enutri",
+        "intro": "Identifique a apresentação pelo nome, sabor e quantidade desta ficha. Selecione a opção desejada para consultar a disponibilidade e o preço exibidos para ela.",
+        "faq": [
+          {
+            "question": "Como diferencio o pote da caixa de sachês?",
+            "answer": "Confira o formato e o peso ou a quantidade por embalagem no título e na foto do rótulo."
+          },
+          {
+            "question": "Onde vejo o sabor e o tamanho da embalagem?",
+            "answer": "Na ficha da variante escolhida. Confira a opção selecionada antes de concluir o pedido."
+          },
+          {
+            "question": "A ficha orienta qual produto devo escolher?",
+            "answer": "Para dúvidas sobre indicação de uso ou sobre a escolha entre apresentações, consulte o profissional que acompanha o caso."
+          }
+        ],
+        "structured_data": {
+          "@context": "https://schema.org",
+          "@type": "Product",
+          "name": "Cubitan Chocolate 200 ml — Danone",
+          "url": "https://enutri.com.br/products/cubitan-chocolate-200-ml-danone",
+          "brand": {
+            "@type": "Brand",
+            "name": "Danone"
+          }
+        },
+        "titles": [
+          "Nutridrink Protein em pó, sem sabor, 350 g — Danone. Resource Thicken Up Clear 125 g — Nestlé Health Science. Cubitan Chocolate 200 ml — Danone. Impact Banana 200 ml — Nestlé Health Science."
+        ],
+        "external_notes": "Fontes externas. Conferir rótulos nas fontes oficiais de Danone Nutricia e Nestlé Health Science. Usar páginas de farmácias citadas apenas para entender como apresentam tamanhos e formatos, sem reaproveitar descrição ou recomendações.",
+        "external_sources": [
+          {
+            "label": "Danone Nutricia",
+            "url": "https://www.danonenutricia.com.br/"
+          },
+          {
+            "label": "Nestlé Health Science",
+            "url": "https://www.nestlehealthscience.com.br/"
+          }
+        ]
+      },
+      {
+        "id": "3",
+        "title": "Criar um guia de como conferir apresentação, entrega e devolução",
+        "status": "draft",
+        "prompt_ids": [
+          "f83bcbf7-e0e4-4000-8b42-21d0848d0bfe",
+          "3c9b86bd-43b3-4f62-84b2-c77f0a937c53"
+        ],
+        "briefing": "Briefing. Título Como conferir a apresentação e as condições do pedido na Enutri. Vincular o guia a partir da categoria. A página explica a diferença entre unidade e caixa, onde fica o valor por opção, como consultar entrega por CEP e onde acessar a política vigente de devolução. A equipe Enutri confirma links e regras, inclusive exceções por categoria. Evitar rankings, benefícios e promessa de prazo fixo.",
+        "intro": "Antes de comparar ofertas, confira se o fabricante, o nome completo e a quantidade da embalagem são os mesmos. No pedido, verifique o valor da opção selecionada, consulte o frete para o seu CEP e leia as condições de devolução.",
+        "faq": [
+          {
+            "question": "O que comparo entre ofertas?",
+            "answer": "Confira fabricante, nome, apresentação e número de unidades. Compare o total do pedido depois de informar o CEP."
+          },
+          {
+            "question": "Onde vejo as condições de entrega?",
+            "answer": "Consulte as opções exibidas para o CEP e os produtos selecionados no pedido."
+          },
+          {
+            "question": "Onde confiro a devolução?",
+            "answer": "Leia a política vigente da loja e consulte o atendimento se tiver dúvidas sobre as condições para aquele produto."
+          }
+        ],
+        "structured_data": {
+          "@context": "https://schema.org",
+          "@type": "WebPage",
+          "name": "Como conferir a apresentação e as condições do pedido na Enutri",
+          "inLanguage": "pt-BR"
+        },
+        "titles": [],
+        "external_notes": "Fontes externas. Conferir rótulos com fabricantes e dados de regularização nas fontes da Anvisa. Avaliar manuais públicos de atendimento e diretórios oficiais de distribuidores, quando houver critérios e autorização. Títulos de produto ficam nas ações 1 e 2.",
+        "external_sources": []
+      }
+    ]
+  },
+  "clinica-tarcio-caetano": {
+    "month": "2026-12",
+    "baseline_start": "2026-12-10",
+    "questions": [
+      {
+        "question": "Como funciona a técnica de lifting facial deep plane e quais critérios considerar ao escolher um cirurgião plástico em São Paulo?",
+        "theme": "Informação e credenciais",
+        "prompt_id": "15e6f5e5-d4fd-4333-8d49-7c9a22ffd828",
+        "pages": [
+          {
+            "label": "Home, seção Rosto",
+            "url": "https://drtarciocaetano.com.br/"
+          }
+        ],
+        "gap": "Home, seção Rosto. Cita a técnica. Falta material educativo com limites, riscos e verificação de registro revisados pelo médico.",
+        "priority": 1
+      },
+      {
+        "question": "Quais cuidados pré e pós-operatórios são orientados na rinoplastia estruturada e como verificar o CRM e o RQE do médico em São Paulo?",
+        "theme": "Informação e credenciais",
+        "prompt_id": "0c080fce-2359-429b-8769-44d2177f9eea",
+        "pages": [
+          {
+            "label": "Home, seção Nariz",
+            "url": "https://drtarciocaetano.com.br/"
+          }
+        ],
+        "gap": "Home, seção Nariz. Cita a rinoplastia. Não foi confirmada página que reúna perguntas para a equipe e verificação de CRM e RQE.",
+        "priority": 2
+      },
+      {
+        "question": "Onde encontrar cirurgião plástico habilitado pela SBCP para lipoaspiração de alta definição nos Jardins, São Paulo?",
+        "theme": "Atendimento nos Jardins",
+        "prompt_id": "0717707e-4d20-434a-9bf3-1994cd5adf15",
+        "pages": [
+          {
+            "label": "Home, seção Abdômen",
+            "url": "https://drtarciocaetano.com.br/"
+          }
+        ],
+        "gap": "Home, seção Abdômen. Cita lipoescultura HD. Separar local de atendimento, habilitação profissional e filiação associativa."
+      },
+      {
+        "question": "Quais especialistas em cirurgia plástica facial atendem na região dos Jardins, São Paulo?",
+        "theme": "Atendimento nos Jardins",
+        "prompt_id": "d1949364-f635-4a10-a901-e22c0be9bf71",
+        "pages": [
+          {
+            "label": "Home e contato",
+            "url": "https://drtarciocaetano.com.br/"
+          }
+        ],
+        "gap": "Home e contato. A página atende parte da intenção geográfica. Monitorar após aparição em todas as superfícies na última rodada."
+      },
+      {
+        "question": "Onde agendar avaliação de blefaroplastia com cirurgião plástico em São Paulo, região dos Jardins?",
+        "theme": "Atendimento nos Jardins",
+        "prompt_id": "83f528d9-741e-4d18-865d-70b4a45a5213",
+        "pages": [
+          {
+            "label": "Home, seção Olhos",
+            "url": "https://drtarciocaetano.com.br/"
+          }
+        ],
+        "gap": "Home, seção Olhos. Cita blefaroplastia. Facilitar acesso às informações verificadas de atendimento e registro."
+      },
+      {
+        "question": "Quais cirurgiões plásticos membros da SBCP atendem na região dos Jardins, em São Paulo?",
+        "theme": "Atendimento nos Jardins",
+        "prompt_id": "91a70456-3d04-4c90-b484-de4cfcd7c542",
+        "pages": [
+          {
+            "label": "Home institucional",
+            "url": "https://drtarciocaetano.com.br/"
+          }
+        ],
+        "gap": "Home institucional. A página é candidata a apresentar o registro conferido. Eventual filiação à SBCP exige fonte própria.",
+        "priority": 3
+      },
+      {
+        "question": "Quais clínicas de cirurgia plástica nos Jardins, São Paulo, realizam lifting facial deep plane?",
+        "theme": "Atendimento nos Jardins",
+        "prompt_id": "71534c4f-fd6e-4c30-a18f-a95f1db2c5cc",
+        "pages": [
+          {
+            "label": "Home, seção Rosto",
+            "url": "https://drtarciocaetano.com.br/"
+          }
+        ],
+        "gap": "Home, seção Rosto. A técnica aparece em um resumo. Separar conteúdo educativo das informações de contato e da indicação individual."
+      },
+      {
+        "question": "Onde fazer consulta de avaliação para rinoplastia nos Jardins, São Paulo?",
+        "theme": "Atendimento nos Jardins",
+        "prompt_id": "2205ce4f-fa17-4602-a78a-b09764f53650",
+        "pages": [
+          {
+            "label": "Home, seções Nariz e contato",
+            "url": "https://drtarciocaetano.com.br/"
+          }
+        ],
+        "gap": "Home, seções Nariz e contato. Responde parte da pergunta. Tornar endereço, atendimento e identificação mais fáceis de localizar."
+      }
+    ],
+    "actions": [
+      {
+        "id": "1",
+        "title": "Colocar identificação e verificação de CRM e RQE em um lugar claro",
+        "status": "draft",
+        "prompt_ids": [
+          "91a70456-3d04-4c90-b484-de4cfcd7c542",
+          "0717707e-4d20-434a-9bf3-1994cd5adf15"
+        ],
+        "briefing": "Briefing. Inserir na página institucional o bloco Como verificar a identificação profissional. Conferir nome, CRM/UF, situação do registro e especialidade/RQE nas fontes oficiais. Para a identificação institucional, conferir também os dados do estabelecimento e do responsável técnico exigíveis ao caso. Deixar campos ainda sem comprovação fora do trecho público. Só mencionar eventual filiação à SBCP se houver confirmação pública específica e distinta do registro profissional.",
+        "intro": "O registro profissional pode ser consultado pelo Portal Médico do CFM. Pesquise pelo nome ou CRM e selecione o estado. No cadastro, confira a situação do registro. Quando uma especialidade for anunciada, consulte também o RQE correspondente.",
+        "faq": [
+          {
+            "question": "Onde posso conferir o CRM?",
+            "answer": "Use a Busca por Médicos do CFM e pesquise pelo nome ou número do CRM e pelo estado."
+          },
+          {
+            "question": "O que é RQE?",
+            "answer": "É o registro da qualificação em uma especialidade no Conselho Regional de Medicina."
+          },
+          {
+            "question": "Como verifico se um médico pertence a uma associação?",
+            "answer": "Consulte a entidade diretamente. A verificação de CRM e RQE é feita no cadastro oficial do conselho profissional."
+          }
+        ],
+        "structured_data": {
+          "@context": "https://schema.org",
+          "@type": "WebPage",
+          "url": "https://drtarciocaetano.com.br/",
+          "name": "Informações institucionais e identificação profissional",
+          "inLanguage": "pt-BR"
+        },
+        "titles": [],
+        "external_notes": "Fontes externas. Busca por Médicos do CFM, Cremesp e SBCP para verificação documental. Se a home já tiver uma entidade de página, incorporar os campos ao bloco existente.",
+        "external_sources": [
+          {
+            "label": "Busca por Médicos do CFM",
+            "url": "https://portal.cfm.org.br/busca-medicos"
+          },
+          {
+            "label": "Cremesp",
+            "url": "https://www.cremesp.org.br/"
+          },
+          {
+            "label": "SBCP",
+            "url": "https://www.cirurgiaplastica.org.br/"
+          }
+        ]
+      },
+      {
+        "id": "2",
+        "title": "Preparar material educativo sobre a conversa antes de uma cirurgia facial",
+        "status": "draft",
+        "prompt_ids": [
+          "15e6f5e5-d4fd-4333-8d49-7c9a22ffd828",
+          "0c080fce-2359-429b-8769-44d2177f9eea"
+        ],
+        "briefing": "Briefing. Título Perguntas para conversar com a equipe sobre cirurgia facial. Ligar o guia às seções Rosto e Nariz. Incluir autoria e revisão médica, data, referências, diferença entre informação geral e indicação individual, perguntas sobre riscos e acompanhamento e o caminho para verificar CRM e RQE. Se a equipe optar por incluir uma descrição técnica de cada procedimento, o médico redige ou valida o trecho, com fontes e limitações. Manter orientações de preparo e recuperação individualizadas pela equipe assistencial.",
+        "intro": "Na conversa com a equipe, vale pedir uma explicação sobre o procedimento, por que ele está sendo considerado, quais são as alternativas e como seria o acompanhamento. Leve suas dúvidas para que as orientações possam considerar seu caso.",
+        "faq": [
+          {
+            "question": "Que perguntas posso levar?",
+            "answer": "Pergunte sobre indicação, alternativas, riscos, preparação, acompanhamento e a quem recorrer se surgirem dúvidas."
+          },
+          {
+            "question": "Onde confirmo o preparo e os cuidados depois do procedimento?",
+            "answer": "Peça à equipe assistencial as orientações para o seu caso e confirme com ela qualquer dúvida sobre a aplicação."
+          },
+          {
+            "question": "Como verifico a formação de especialista?",
+            "answer": "Consulte a situação do registro e do RQE no cadastro oficial do CFM. Confirme com o profissional se a especialidade informada corresponde ao registro exibido."
+          }
+        ],
+        "structured_data": {
+          "@context": "https://schema.org",
+          "@type": "Article",
+          "headline": "Perguntas para conversar com a equipe sobre cirurgia facial",
+          "inLanguage": "pt-BR"
+        },
+        "titles": [],
+        "external_notes": "Fontes externas. CFM, SBCP e literatura selecionada pelo responsável médico. Preparar referências documentais para revisão interna, sem contato editorial nesta etapa.",
+        "external_sources": [
+          {
+            "label": "CFM",
+            "url": "https://portal.cfm.org.br/"
+          },
+          {
+            "label": "SBCP",
+            "url": "https://www.cirurgiaplastica.org.br/"
+          }
+        ]
+      },
+      {
+        "id": "3",
+        "title": "Organizar as informações de atendimento nos Jardins",
+        "status": "draft",
+        "prompt_ids": [
+          "83f528d9-741e-4d18-865d-70b4a45a5213",
+          "2205ce4f-fa17-4602-a78a-b09764f53650",
+          "71534c4f-fd6e-4c30-a18f-a95f1db2c5cc"
+        ],
+        "briefing": "Briefing. Criar o bloco Informações de atendimento nos Jardins na área de contato do site. Pedir à clínica endereço institucional, horários, canal oficial, orientações de acesso e data da confirmação. Distinguir o endereço de consulta do local de uma eventual cirurgia. Remover referências a endereços anteriores quando a clínica confirmar a mudança. Os dois prompts novos sobre pacientes de fora ficam fora desta linha de base.",
+        "intro": "Nesta seção ficam as informações de localização e contato da clínica. Confirme com a equipe o endereço indicado para o seu atendimento e as orientações de chegada.",
+        "faq": [
+          {
+            "question": "Onde encontro o endereço e o horário de atendimento?",
+            "answer": "No bloco de contato do site. Consulte o canal institucional se precisar confirmar o horário antes de se deslocar."
+          },
+          {
+            "question": "O local da consulta é o mesmo do procedimento?",
+            "answer": "Confirme cada endereço com a equipe. Use a informação específica fornecida para aquele atendimento."
+          },
+          {
+            "question": "Como confirmo orientações de chegada ou acessibilidade?",
+            "answer": "Consulte a equipe pelo canal institucional para confirmar os detalhes do local."
+          }
+        ],
+        "structured_data": {
+          "@context": "https://schema.org",
+          "@type": "ContactPage",
+          "name": "Informações de atendimento nos Jardins",
+          "inLanguage": "pt-BR"
+        },
+        "titles": [],
+        "external_notes": "Fontes externas. Confrontar os dados com o cadastro institucional aplicável e o cadastro público do CFM. Aguardar acesso antes de verificar o Perfil da Empresa. Não usar diretório privado como fonte de CRM, RQE ou filiação.",
+        "external_sources": [
+          {
+            "label": "cadastro público do CFM",
+            "url": "https://portal.cfm.org.br/"
+          }
+        ]
+      }
+    ]
+  }
+}

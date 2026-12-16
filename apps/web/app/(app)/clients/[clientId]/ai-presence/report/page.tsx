@@ -1,6 +1,7 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
+import { PresencePlanReport, type PresenceClientPlan } from '@/components/ai-presence-client-plan'
 import Link from 'next/link'
 import { useParams } from 'next/navigation'
 import {
@@ -49,6 +50,8 @@ interface ClientViewPayload {
   tracking_status_label: string
   provisional_plain_notice: string | null
   opening_highlights: string[]
+  collection_rounds?: Array<{ date: string; mentioned: number; total: number }>
+  site_performance?: { mobile_main_content_ms: number | null; desktop_blocking_ms: number | null }
   ai_funnel: {
     window_days: number
     period_label: string
@@ -67,6 +70,7 @@ interface ClientViewPayload {
     competitor_stores: CompetitorEntry[]
     cited_brands: CompetitorEntry[]
     editorial_sources?: CompetitorEntry[]
+    marketplaces?: CompetitorEntry[]
   }
   action_plan: {
     client_team_title: string
@@ -79,6 +83,7 @@ interface ClientViewPayload {
 }
 
 interface ReportPayload {
+  client_plan?: PresenceClientPlan | null
   report_status: string
   approved_for_delivery: boolean
   draft_banner: string
@@ -252,31 +257,38 @@ export default function AiPresenceReportDraftPage() {
   const params = useParams()
   const clientId = params.clientId as string
 
-  const [report, setReport] = useState<ReportPayload | null>(null)
+  const [result, setResult] = useState<{ clientId: string; report: ReportPayload } | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [viewMode, setViewMode] = useState<'client' | 'annex'>('client')
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await fetch(`/api/client-proxy/presence/${clientId}/report`, { cache: 'no-store' })
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}))
-        throw new Error(body?.detail || `Erro HTTP ${res.status}`)
+  useEffect(() => {
+    const controller = new AbortController()
+    async function load() {
+      setLoading(true)
+      setError(null)
+      try {
+        const res = await fetch(`/api/client-proxy/presence/${encodeURIComponent(clientId)}/report`, {
+          cache: 'no-store',
+          signal: controller.signal,
+        })
+        if (!res.ok) {
+          const body = await res.json().catch(() => ({}))
+          throw new Error(body?.detail || `Erro HTTP ${res.status}`)
+        }
+        const report: ReportPayload = await res.json()
+        if (!controller.signal.aborted) setResult({ clientId, report })
+      } catch (e) {
+        if (!controller.signal.aborted) setError(e instanceof Error ? e.message : 'Falha ao carregar rascunho de relatório.')
+      } finally {
+        if (!controller.signal.aborted) setLoading(false)
       }
-      setReport(await res.json())
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Falha ao carregar rascunho de relatório.')
-    } finally {
-      setLoading(false)
     }
+    void load()
+    return () => controller.abort()
   }, [clientId])
 
-  useEffect(() => {
-    load()
-  }, [load])
+  const report = result?.clientId === clientId ? result.report : null
 
   if (loading) {
     return (
@@ -302,7 +314,25 @@ export default function AiPresenceReportDraftPage() {
   const clientName = report.client.name || clientId
 
   return (
-    <div className="max-w-4xl mx-auto px-6 py-6 space-y-6">
+    <div id="presence-print-report" className="max-w-4xl mx-auto px-6 py-6 space-y-6">
+      <style>{`
+        @media print {
+          @page { size: A4; margin: 13mm; }
+          body:has(#presence-print-report) :is(div, main):has(#presence-print-report) {
+            max-height: none !important; height: auto !important; overflow: visible !important;
+          }
+          body:has(#presence-print-report) *:not(:has(#presence-print-report)):not(#presence-print-report):not(#presence-print-report *) {
+            display: none !important;
+          }
+          body:has(#presence-print-report), #presence-print-report, #presence-print-report * {
+            background: white !important; color: #172033 !important; box-shadow: none !important;
+            border-color: #d6dce4 !important;
+          }
+          #presence-print-report { max-width: none; padding: 0; }
+          #presence-print-report :is(h1,h2,h3,h4,h5) { break-after: avoid; }
+          #presence-print-report :is(tr,li) { break-inside: avoid; }
+        }
+      `}</style>
       {/* Top action bar (hidden when printing) */}
       <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
         <Link
@@ -324,7 +354,7 @@ export default function AiPresenceReportDraftPage() {
                   : 'text-slate-400 hover:text-white'
               }`}
             >
-              Versão para o cliente (2 páginas)
+              Versão para o cliente
             </button>
             <button
               type="button"
@@ -349,6 +379,10 @@ export default function AiPresenceReportDraftPage() {
           </button>
         </div>
       </div>
+
+      {!report.approved_for_delivery && (
+        <p className="hidden print:block text-xs font-semibold">Rascunho para revisão interna · envio pendente de aprovação</p>
+      )}
 
       {/* Mandatory Draft Banner (internal review only) */}
       <div className="bg-amber-500/15 border-2 border-amber-500/50 rounded-xl p-4 flex items-center gap-3 print:hidden">
@@ -377,7 +411,7 @@ export default function AiPresenceReportDraftPage() {
                 <h1 className="text-2xl font-bold text-white mt-1">{clientName}</h1>
                 <p className="text-xs text-slate-400 mt-1">
                   {cv.ai_collection_date ? `Coleta nas IAs em ${cv.ai_collection_date} · ` : ''}
-                  Google Analytics: {cv.ga4_period_label || cv.period_label} (28 dias) · Página 1 de 2 — O que encontramos
+                  Google Analytics: {cv.ga4_period_label || cv.period_label} · O que encontramos
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -501,9 +535,51 @@ export default function AiPresenceReportDraftPage() {
               </section>
             )}
 
+            {!!cv.collection_rounds?.length && (
+              <section className="space-y-1 text-xs">
+                <h2 className="text-sm font-semibold text-white">Aparições sem a marca por rodada</h2>
+                <ul className="space-y-1">
+                  {cv.collection_rounds.map((round) => (
+                    <li key={round.date}>{round.date.split('-').reverse().join('/')}: {round.mentioned} de {round.total} respostas</li>
+                  ))}
+                </ul>
+              </section>
+            )}
+
+            {(cv.site_performance?.mobile_main_content_ms != null || cv.site_performance?.desktop_blocking_ms != null) && (
+              <section className="space-y-1 text-xs">
+                <h2 className="text-sm font-semibold text-white">Velocidade do site</h2>
+                {cv.site_performance.mobile_main_content_ms != null && (
+                  <p>No celular, o conteúdo principal levou {(cv.site_performance.mobile_main_content_ms / 1000).toLocaleString('pt-BR', { maximumFractionDigits: 2 })} s para aparecer.</p>
+                )}
+                {cv.site_performance.desktop_blocking_ms != null && (
+                  <p>No computador, os scripts bloquearam a resposta da página por {cv.site_performance.desktop_blocking_ms.toLocaleString('pt-BR')} ms no teste.</p>
+                )}
+              </section>
+            )}
+
+            {!isClinic && report.feed_by_channel?.available && report.feed_by_channel.online && (
+              <section className="space-y-1 text-xs">
+                <h2 className="text-sm font-semibold text-white">Catálogo do Google</h2>
+                <p>{report.feed_by_channel.snapshot_date && `Posição em ${report.feed_by_channel.snapshot_date.split('-').reverse().join('/')} · `}Loja online</p>
+                <p>
+                  {fmtInt(report.feed_by_channel.online.approved_only)} aprovados ·{' '}
+                  {fmtInt(report.feed_by_channel.online.disapproved_products)} reprovados ·{' '}
+                  {fmtInt(report.feed_by_channel.online.products_with_errors)} com erro
+                </p>
+                {report.feed_by_channel.online.missing_gtin != null && (
+                  <p>{fmtInt(report.feed_by_channel.online.missing_gtin)} itens online sem código de barras registrado.</p>
+                )}
+                {report.feed_by_channel.local?.products_blocked_or_pending != null && (
+                  <p>Loja física: {fmtInt(report.feed_by_channel.local.products_blocked_or_pending)} pendentes ou bloqueados.</p>
+                )}
+              </section>
+            )}
+
             {/* Competitors split: Competitor stores vs Cited brands */}
             {(cv.competitors_split.competitor_stores.length > 0 ||
-              cv.competitors_split.cited_brands.length > 0) && (
+              cv.competitors_split.cited_brands.length > 0 ||
+              Boolean(cv.competitors_split.editorial_sources?.length || cv.competitors_split.marketplaces?.length)) && (
               <section className="space-y-3">
                 <h2 className="text-sm font-semibold text-white">
                   {isClinic ? 'Fontes e clínicas mais citadas nas respostas' : 'Quem aparece no lugar'}
@@ -549,9 +625,12 @@ export default function AiPresenceReportDraftPage() {
                     </div>
                   )}
                 </div>
+                {!!cv.competitors_split.marketplaces?.length && (
+                  <p className="text-[11px] text-slate-400">Marketplaces: {cv.competitors_split.marketplaces.map((e) => `${e.name} (${e.mentions})`).join(', ')}.</p>
+                )}
                 {(cv.competitors_split.editorial_sources?.length ?? 0) > 0 && (
                   <p className="text-[11px] text-slate-400">
-                    Sites editoriais e guias também citados (não são lojas concorrentes):{' '}
+                    Outras fontes citadas:{' '}
                     {cv.competitors_split.editorial_sources!
                       .map((e) => `${e.name} (${e.mentions} citações)`)
                       .join(', ')}
@@ -563,7 +642,7 @@ export default function AiPresenceReportDraftPage() {
           </article>
 
           {/* PÁGINA 2 — O QUE FAZER */}
-          <article className="bg-[#151b27] border border-[#2a2f3e] rounded-2xl p-7 space-y-6 print:break-before-page">
+          <article className="bg-[#151b27] border border-[#2a2f3e] rounded-2xl p-7 space-y-6">
             <header className="border-b border-[#2a2f3e] pb-4 flex items-end justify-between">
               <div>
                 <p className="text-[11px] uppercase tracking-widest text-indigo-400 font-semibold">
@@ -571,8 +650,9 @@ export default function AiPresenceReportDraftPage() {
                 </p>
                 <h2 className="text-xl font-bold text-white mt-1">O que fazer agora</h2>
               </div>
-              <span className="text-xs text-slate-400">Página 2 de 2</span>
             </header>
+
+            {report.client_plan && <PresencePlanReport plan={report.client_plan} />}
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {/* Equipe do Cliente */}

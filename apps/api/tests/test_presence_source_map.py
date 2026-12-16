@@ -17,8 +17,12 @@ def test_clean_url_strips_tracking_and_ignores_internal_ai_hosts():
     assert clean_url("https://images.openai.com/static-rsc-4/abc") == ("", "")
 
 
-def test_classify_source_domain_covers_all_5_buckets():
+def test_classify_source_domain_distinguishes_sources_and_unknown_domains():
     assert classify_source_domain("artwalk.com.br") == "competitor_stores"
+    assert classify_source_domain("nutricaototal.com.br") == "competitor_stores"
+    assert classify_source_domain("nestlehealthscience.com.br") == "brands"
+    assert classify_source_domain("portal.cfm.org.br") == "institutional"
+    assert classify_source_domain("unclassified.example") == "other"
     assert classify_source_domain("nike.com.br") == "brands"
     assert classify_source_domain("droper.app") == "marketplaces"
     assert classify_source_domain("netshoes.com.br") == "marketplaces"
@@ -121,6 +125,8 @@ def test_build_missed_source_map_aggregates_non_brand_only_and_skips_refusals():
     by_cat = {c["key"]: c["unique_domains"] for c in sm["by_category"]}
     assert by_cat == {
         "competitor_stores": 1,
+        "institutional": 0,
+        "other": 0,
         "brands": 1,
         "marketplaces": 1,
         "media_blogs": 1,

@@ -1576,6 +1576,7 @@ def check_perf_cwv(
         "mobile_cls": cls_val,
         "desktop_lcp_ms": desk_lcp_metric.get("value"),
         "desktop_lcp_display": desk_lcp_metric.get("display"),
+        "desktop_tbt_ms": ((desk.get("metrics") or {}).get("tbt") or {}).get("value"),
     }
 
     findings: list[FindingSpec] = []
@@ -1785,6 +1786,8 @@ def check_track_ai_sources(client: dict, today: date) -> CheckResult:
     evidence = {
         "ga4_property_id": prop,
         "window_days": 28,
+        "window_start": (res.get("period") or {}).get("start"),
+        "window_end": (res.get("period") or {}).get("end"),
         "ai_sessions": sessions,
         "ai_conversions": conversions,
         "ai_purchases": purchases,

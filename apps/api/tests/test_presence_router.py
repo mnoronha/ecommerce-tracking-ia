@@ -181,6 +181,7 @@ def test_presence_latest_and_report_for_ecommerce_and_clinica(monkeypatch):
                             {
                                 "prompt_id": "p-1",
                                 "platform": "gemini",
+                                "collection_location_code": 1001773,
                                 "own_brand_mentioned": False,
                                 "response_text": "As melhores lojas online de sneakers premium no Brasil incluem ArtWalk e Maze com curadoria oficial de lancamentos e autenticidade garantida.",
                                 "date": "2026-12-10",
@@ -227,7 +228,9 @@ def test_presence_latest_and_report_for_ecommerce_and_clinica(monkeypatch):
     assert any("8 de 8 respostas" in s for s in cv["opening_highlights"])
     assert any("5 compras" in s for s in cv["opening_highlights"])
     assert "10/12/2026" in cv["methodology_plain"]
-    assert "40 perguntas (32 sem citar a marca)" in cv["methodology_plain"]
+    assert "1 resposta válida, 1 sem a marca" in cv["methodology_plain"]
+    assert "Gemini — São Paulo (cidade)" in cv["methodology_plain"]
+    assert "Perplexity" not in cv["methodology_plain"]
     assert len(cv["missed_examples"]) == 1
     assert cv["missed_examples"][0]["platform"] == "gemini"
     store_names = [s["name"] for s in cv["competitors_split"]["competitor_stores"]]
@@ -258,5 +261,6 @@ def test_presence_latest_and_report_for_ecommerce_and_clinica(monkeypatch):
     assert cl_report["cfm_notice"] is not None
     cl_cv = cl_report["client_view"]
     assert cl_cv["tracking_status_label"] == "Rastreamento pendente"
-    assert "Jardins, São Paulo" in cl_cv["methodology_plain"]
+    assert "Gemini — São Paulo (cidade)" in cl_cv["methodology_plain"]
+    assert "Jardins" not in cl_cv["methodology_plain"]
     assert cl_cv["missed_examples"] == []  # comparison prompt filtered out for clinic CFM
