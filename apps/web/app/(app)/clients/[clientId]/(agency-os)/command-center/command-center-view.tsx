@@ -149,6 +149,13 @@ interface GroupedTask {
   ads_write: boolean
 }
 
+interface OpportunityResultControl {
+  task_variation_pct?: number | null
+  control_variation_pct?: number | null
+  delta_vs_control_pct?: number | null
+  delta_vs_control_brl?: number | null
+}
+
 interface OpportunityResult {
   id: string
   group_key: string
@@ -159,8 +166,8 @@ interface OpportunityResult {
   after_end: string
   status: 'PENDING' | 'MEASURED' | 'INSUFFICIENT_DATA'
   metric_type: string
-  before_metrics: Record<string, number | null | undefined>
-  after_metrics: Record<string, number | null | undefined>
+  before_metrics: Record<string, any>
+  after_metrics: Record<string, any> & { control?: OpportunityResultControl }
   delta_value_brl: number | null
   method: string
   commercial_calendar_overlap: boolean
@@ -1246,10 +1253,30 @@ export function CommandCenterView({ clientId }: { clientId: string }) {
                       </div>
                     </div>
                     {res.delta_value_brl != null && (
-                      <p className="text-xs font-semibold text-emerald-300">
-                        Variação estimada: {res.delta_value_brl >= 0 ? '+' : ''}
-                        {fmtBRL(res.delta_value_brl)}
-                      </p>
+                      <div className="space-y-0.5 text-xs">
+                        <p className="font-semibold text-emerald-300">
+                          Variação observada: {res.delta_value_brl >= 0 ? '+' : ''}
+                          {fmtBRL(res.delta_value_brl)}
+                          {res.after_metrics?.control?.task_variation_pct != null &&
+                            ` (${res.after_metrics.control.task_variation_pct >= 0 ? '+' : ''}${res.after_metrics.control.task_variation_pct}%)`}
+                        </p>
+                        {res.after_metrics?.control?.control_variation_pct != null && (
+                          <p className="text-[11px] text-slate-300">
+                            Restante da conta (controle):{' '}
+                            {res.after_metrics.control.control_variation_pct >= 0 ? '+' : ''}
+                            {res.after_metrics.control.control_variation_pct}% · Variação acima do
+                            restante da conta:{' '}
+                            <strong>
+                              {res.after_metrics.control.delta_vs_control_pct != null
+                                ? `${res.after_metrics.control.delta_vs_control_pct >= 0 ? '+' : ''}${res.after_metrics.control.delta_vs_control_pct} p.p.`
+                                : '—'}
+                              {res.after_metrics.control.delta_vs_control_brl != null
+                                ? ` (${res.after_metrics.control.delta_vs_control_brl >= 0 ? '+' : ''}${fmtBRL(res.after_metrics.control.delta_vs_control_brl)})`
+                                : ''}
+                            </strong>
+                          </p>
+                        )}
+                      </div>
                     )}
                   </div>
                 ))}

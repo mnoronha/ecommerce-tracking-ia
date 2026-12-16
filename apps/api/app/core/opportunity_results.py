@@ -144,6 +144,77 @@ def _measure_product_facts_window(
     }
 
 
+def _measure_account_control_window(
+    db,
+    client_uuid: str,
+    exclude_pids: list[str],
+    start_date: date,
+    end_date: date,
+) -> dict[str, Any]:
+    """Aggregate `product_parent_daily_facts` for the rest of the account (excluding `exclude_pids`)."""
+    try:
+        rows = paginate_query(
+            lambda: (
+                db.table("product_parent_daily_facts")
+                .select("source_product_id, units_sold, revenue_v2, ads_cost")
+                .eq("client_id", client_uuid)
+                .gte("fact_date", start_date.isoformat())
+                .lte("fact_date", end_date.isoformat())
+                .order("fact_date")
+            ),
+            order_by=None,
+        )
+    except Exception:
+        rows = []
+    ex_set = set(exclude_pids or [])
+    ctrl_rows = [r for r in rows if str(r.get("source_product_id") or "") not in ex_set]
+    units = sum(int(r.get("units_sold") or 0) for r in ctrl_rows)
+    rev = round(sum(float(r.get("revenue_v2") or 0.0) for r in ctrl_rows), 2)
+    spend = round(sum(float(r.get("ads_cost") or 0.0) for r in ctrl_rows), 2)
+    roas = round(rev / spend, 2) if spend > 0 else None
+    return {
+        "scope": "rest_of_account",
+        "units": units,
+        "revenue_v2": rev,
+        "spend": spend,
+        "roas": roas,
+    }
+
+
+def compute_control_comparison(
+    before_metrics: dict[str, Any],
+    after_metrics: dict[str, Any],
+    control_before: dict[str, Any],
+    control_after: dict[str, Any],
+) -> dict[str, Any]:
+    """Compute observed task variation, rest-of-account control variation, and `delta_vs_control`."""
+    b_rev = float(before_metrics.get("revenue_v2") or 0.0)
+    a_rev = float(after_metrics.get("revenue_v2") or 0.0)
+    cb_rev = float(control_before.get("revenue_v2") or 0.0)
+    ca_rev = float(control_after.get("revenue_v2") or 0.0)
+
+    task_var_pct = round((a_rev - b_rev) / b_rev * 100.0, 2) if b_rev > 0 else None
+    ctrl_var_pct = round((ca_rev - cb_rev) / cb_rev * 100.0, 2) if cb_rev > 0 else None
+    delta_pct = (
+        round(task_var_pct - ctrl_var_pct, 2)
+        if (task_var_pct is not None and ctrl_var_pct is not None)
+        else None
+    )
+    delta_brl = (
+        round(a_rev - (b_rev * (1.0 + ctrl_var_pct / 100.0)), 2)
+        if ctrl_var_pct is not None
+        else None
+    )
+    return {
+        "task_variation_pct": task_var_pct,
+        "control_variation_pct": ctrl_var_pct,
+        "delta_vs_control_pct": delta_pct,
+        "delta_vs_control_brl": delta_brl,
+        "control_before": control_before,
+        "control_after": control_after,
+    }
+
+
 def _count_approved_offers_for_products(
     db,
     client_uuid: str,
@@ -372,6 +443,11 @@ def register_task_execution_results(
         metric_type, before_metrics, method = measure_window_metrics(
             db, client_uuid, group_key, item_keys, before_start, before_end, account_meta=account_meta
         )
+        pids = extract_product_ids(item_keys)
+        if group_key in _PRODUCT_GROUPS:
+            before_metrics["control"] = _measure_account_control_window(
+                db, client_uuid, pids, before_start, before_end
+            )
         overlap, events_list = detect_window_commercial_overlap(
             before_start, before_end, after_start, after_end
         )
@@ -386,6 +462,14 @@ def register_task_execution_results(
                 db, client_uuid, group_key, item_keys, after_start, after_end, account_meta=account_meta
             )
             delta_brl = compute_delta_value_brl(group_key, before_metrics, after_metrics)
+            if group_key in _PRODUCT_GROUPS:
+                ctrl_after = _measure_account_control_window(
+                    db, client_uuid, pids, after_start, after_end
+                )
+                ctrl_before = before_metrics.get("control") or {}
+                after_metrics["control"] = compute_control_comparison(
+                    before_metrics, after_metrics, ctrl_before, ctrl_after
+                )
             status = "MEASURED"
             measured_at = datetime.now(timezone.utc).isoformat()
 
@@ -489,6 +573,15 @@ def run_pending_opportunity_measurements(sb=None, *, today: Optional[date] = Non
                 account_meta=meta_map.get(row["client_id"]),
             )
             before_metrics = row.get("before_metrics") or {}
+            if row["group_key"] in _PRODUCT_GROUPS:
+                pids = extract_product_ids(item_keys)
+                ctrl_after = _measure_account_control_window(
+                    db, row["client_id"], pids, after_start, after_end
+                )
+                ctrl_before = before_metrics.get("control") or {}
+                after_metrics["control"] = compute_control_comparison(
+                    before_metrics, after_metrics, ctrl_before, ctrl_after
+                )
             delta_brl = compute_delta_value_brl(row["group_key"], before_metrics, after_metrics)
             now_iso = datetime.now(timezone.utc).isoformat()
             db.table("opportunity_results").update({
@@ -564,13 +657,24 @@ def build_weekly_value_from_results(
             sum(float(r["delta_value_brl"]) for r in measured_rows if r.get("delta_value_brl") is not None),
             2,
         )
+        ctrl_brl = round(
+            sum(
+                float((r.get("after_metrics") or {}).get("control", {}).get("delta_vs_control_brl"))
+                for r in measured_rows
+                if isinstance((r.get("after_metrics") or {}).get("control"), dict)
+                and (r.get("after_metrics") or {})["control"].get("delta_vs_control_brl") is not None
+            ),
+            2,
+        )
         return {
             "source": "opportunity_results",
-            "accumulated_value_brl": acc_brl,
+            "observed_variation_brl": acc_brl,
+            "delta_vs_control_brl": ctrl_brl,
             "measured_results": measured_rows,
             "executed_in_week": exec_rows,
             "summary": (
-                f"Impacto estimado medido: R$ {acc_brl:,.2f} em {len(measured_rows)} medição(ões); "
+                f"Variação observada: R$ {acc_brl:,.2f} em {len(measured_rows)} medição(ões) "
+                f"(variação acima do restante da conta: R$ {ctrl_brl:,.2f}); "
                 f"{len(exec_rows)} tarefa(s) executada(s) na semana."
             ),
         }
