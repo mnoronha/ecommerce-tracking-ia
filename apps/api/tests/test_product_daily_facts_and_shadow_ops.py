@@ -54,18 +54,20 @@ def test_shadow_rules_op05_op06_op09_and_feed_gtin_with_explainable_impact():
             "revenue_v2": 5000.0,
             "ads_cost": 10.0,
             "ads_clicks": 50,
+            "ads_conversions": 2.0,
             "ga4_views": 200,
             "price": 550.0,
             "benchmark_price": 450.0,
             "price_diff_pct": 22.2,
         },
-        # Promoted product with media (>= 20 clicks) -> provides similar-product conversion baseline
+        # Promoted product with media (>= 20 clicks) -> provides Ads conversion baseline
         {
             "source_product_id": "p-baseline",
             "units_sold": 20,
             "revenue_v2": 10000.0,
             "ads_cost": 2000.0,
             "ads_clicks": 2000,
+            "ads_conversions": 20.0,
             "ga4_views": 5000,
         },
     ]
@@ -104,8 +106,8 @@ def test_shadow_rules_op05_op06_op09_and_feed_gtin_with_explainable_impact():
     )
     by_rule = {f["rule_code"]: f for f in findings}
     assert set(by_rule.keys()) == {"OP-05", "OP-06", "OP-09", "FEED-GTIN"}
-    # OP-05: median_promoted_clicks=2000, median_promoted_cvr=20/2000=0.01 -> 20 inc units * 500 ticket * 0.25 margin = 2500
-    assert by_rule["OP-05"]["estimated_impact_brl"] == 2500.0
+    # OP-05: 20% cap (402) / CPC (0.20) = 2010 clicks * 4% Ads CVR = 80.4 -> capped at 1x monthly units (10) -> 10 * 500 * 0.25 = 1250
+    assert by_rule["OP-05"]["estimated_impact_brl"] == 1250.0
     assert by_rule["OP-05"]["evidence"]["impact_status"] == "estimado"
     assert by_rule["OP-09"]["estimated_impact_brl"] == 12500.0
     assert by_rule["FEED-GTIN"]["estimated_impact_brl"] is None
@@ -122,7 +124,7 @@ def test_shadow_rules_op05_op06_op09_and_feed_gtin_with_explainable_impact():
         avg_margin_pct=None,
     )
     op05_no_margin = [f for f in findings_no_margin if f["rule_code"] == "OP-05"][0]
-    assert op05_no_margin["estimated_impact_brl"] == 10000.0
+    assert op05_no_margin["estimated_impact_brl"] == 5000.0
     assert op05_no_margin["evidence"]["impact_status"] == "receita potencial (sem margem)"
     assert op05_no_margin["evidence"]["impact_scope"] == "receita_potencial_sem_margem"
 
