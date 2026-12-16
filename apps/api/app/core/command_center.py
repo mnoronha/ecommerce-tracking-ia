@@ -677,11 +677,29 @@ def build_grouped_tasks(
 
     tasks: list[dict[str, Any]] = []
 
+    op08_map = (tracking_status or {}).get("op08_by_pid") or {}
     if pmax_items:
         groups: dict[str, list[dict[str, Any]]] = {}
+        has_op08_in_pmax = False
         for pit in pmax_items:
+            pid = str(pit.get("subject_id") or "")
+            if pid in op08_map or "OP-08" in (pit.get("rules") or []):
+                has_op08_in_pmax = True
+                pit["has_op08"] = True
+                if pid in op08_map:
+                    pit["op08_missing_attributes"] = (op08_map[pid].get("evidence") or {}).get("missing_attributes") or []
             groups.setdefault(pit["asset_group"], []).append(pit)
         band = _max_band(pmax_items)
+        steps = [
+            "Google Ads: criar campanha PMax 'Mais vendidos' com orçamento próprio e grupos por marca (Item ID / custom_label).",
+            "Excluir da listagem produtos com OP-02 ativo ou OP-01 por falta de tamanhos principais.",
+            "Merchant Center: aplicar custom_label via feed suplementar (não sobrescrever regra da Simprosys).",
+            "Meta Ads: criar/separar conjunto 'Mais vendidos' dentro de campanha de Catálogo Advantage+.",
+        ]
+        if has_op08_in_pmax:
+            steps.append(
+                "Para os produtos com título fraco (OP-08) nesta lista, ajustar o título no feed incluindo gênero e material (sem criar tarefa separada)."
+            )
         tasks.append(_with_exec({
             "group_key": "pmax_bestsellers",
             "title": "Criar campanha PMax 'Mais vendidos' + Catálogo Meta Advantage+",
@@ -695,12 +713,7 @@ def build_grouped_tasks(
                 "Google: PMax própria com grupos de recursos por marca (Salomon XT-6; Onitsuka Mexico 66; Outras) "
                 "via filtro de Item ID ou custom_label | Meta: Catálogo Advantage+ com conjunto 'Mais vendidos'"
             ),
-            "steps": [
-                "Google Ads: criar campanha PMax 'Mais vendidos' com orçamento próprio e grupos por marca (Item ID / custom_label).",
-                "Excluir da listagem produtos com OP-02 ativo ou OP-01 por falta de tamanhos principais.",
-                "Merchant Center: aplicar custom_label via feed suplementar (não sobrescrever regra da Simprosys).",
-                "Meta Ads: criar/separar conjunto 'Mais vendidos' dentro de campanha de Catálogo Advantage+.",
-            ],
+            "steps": steps,
             "why": f"{len(pmax_items)} produtos com alta venda orgânica em 30d e menos de 2% do gasto atual em Ads.",
             "how_to_measure": "ROAS incremental, cliques e vendas dos SKUs selecionados em 14 e 30 dias (antes × depois).",
             "owner": "NoroLabs",
@@ -1234,17 +1247,21 @@ def load_command_center_view(
                     pass
         except Exception:
             pass
-    # Auto-promote active OP-04 triggers from shadow_opportunities
+    # Auto-promote active OP-04 triggers and attach OP-08 parent matches from shadow_opportunities
     try:
-        op4_rows = (
+        sh_rows = (
             db.table("shadow_opportunities")
-            .select("subject_id, title, evidence")
+            .select("rule_code, subject_id, title, evidence")
             .eq("client_id", client_uuid)
-            .eq("rule_code", "OP-04")
+            .in_("rule_code", ["OP-04", "OP-08"])
             .execute()
         ).data or []
+        op4_rows = [r for r in sh_rows if r.get("rule_code") == "OP-04"]
         if op4_rows:
             tracking_status["op04_alerts"] = op4_rows
+        op8_rows = {str(r["subject_id"]): r for r in sh_rows if r.get("rule_code") == "OP-08" and r.get("subject_id")}
+        if op8_rows:
+            tracking_status["op08_by_pid"] = op8_rows
     except Exception:
         pass
 
