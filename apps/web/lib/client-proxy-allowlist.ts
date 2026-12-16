@@ -5,7 +5,8 @@
  * Security invariants (AGENTS.md §§ 2-4):
  *   - Only explicitly listed read-only analytics/reporting routes and safe
  *     internal sync/analysis triggers are permitted.
- *   - Zero media writes, zero admin routes, zero arbitrary path forwarding.
+ *   - Zero media writes or arbitrary path forwarding. Report approval has a
+ *     separate owner/admin and tenant gate in the proxy handler.
  */
 
 export type ClientProxyMethod = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE'
@@ -27,7 +28,7 @@ const POST_ALLOWLIST: Record<string, ReadonlySet<string>> = {
   creatives: new Set(['sync', 'analyze']),
   journey:   new Set(['sync-meta-attribution']),
   technical: new Set(['schema/audit', 'prompts/seed', 'time-logs']),
-  presence:  new Set(['audits/run']),
+  presence:  new Set(['audits/run', 'report/approval']),
   'search-console': new Set(['sync', 'backfill']),
 }
 

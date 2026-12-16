@@ -16,9 +16,12 @@ def test_presence_routes_reject_unauthenticated_requests():
     r1 = client.get("/presence/lk-sneakers/latest")
     r2 = client.get("/presence/lk-sneakers/report")
     r3 = client.post("/presence/lk-sneakers/audits/run")
+    r4 = client.post("/presence/3e20e8b9-c1b5-449f-bc5c-eb0a00704387/report/approval",
+                     json={"version": "0" * 64, "approved": True})
     assert r1.status_code in (401, 403)
     assert r2.status_code in (401, 403)
     assert r3.status_code in (401, 403)
+    assert r4.status_code in (401, 403)
 
 
 def test_presence_latest_and_report_for_ecommerce_and_clinica(monkeypatch):

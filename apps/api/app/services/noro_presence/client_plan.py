@@ -66,9 +66,9 @@ def _prompts(sb, client_id: str) -> list[dict]:
                           .select("id,prompt_text,category,intent").eq("client_id", client_id).order("id"))
 
 
-def stored_report_methodology(sb, client: dict, collection_day: str | None, rounds: list[dict]) -> str:
+def stored_report_methodology(sb, client: dict, collection_day: str | None, rounds: list[dict]) -> tuple[str, str]:
     if not collection_day:
-        return "Ainda não há uma data de coleta confirmada para descrever a amostra."
+        return "Ainda não há uma data de coleta confirmada para descrever a amostra.", ""
     cid = str(client["id"])
     rows = [row for row in _metrics(sb, cid, day=collection_day) if _valid(row)]
     prompts = {str(row["id"]): row for row in _prompts(sb, cid)}
@@ -86,18 +86,36 @@ def stored_report_methodology(sb, client: dict, collection_day: str | None, roun
     for row in rows:
         locations[row["platform"]].add(_location(row.get("collection_location_code")))
     if not locations:
-        return "Não encontramos respostas válidas gravadas para descrever a metodologia desta rodada."
-    surfaces = "; ".join(f"{PLATFORM_LABELS.get(key, key)} — {', '.join(sorted(values))}"
-                         for key, values in sorted(locations.items()))
+        return "Ainda não há respostas válidas para descrever esta rodada.", ""
+    configs = paginate_query(
+        lambda: sb.table("dataforseo_configs").select("location_code").eq("client_id", cid),
+        order_by=None, page_size=1, max_pages=1,
+    )
+    configured = _location((configs[0].get("location_code") or 2076)) if configs else None
+    public_locations = {
+        key: sorted((values - {_location(None)}) or ({configured} if configured else set()))
+        for key, values in locations.items()
+    }
+    surfaces = "; ".join(
+        f"{PLATFORM_LABELS.get(key, key)} — {', '.join(values)}" if values else PLATFORM_LABELS.get(key, key)
+        for key, values in sorted(public_locations.items())
+    )
+    technical = "; ".join(f"{PLATFORM_LABELS.get(key, key)} — {', '.join(sorted(values))}"
+                          for key, values in sorted(locations.items()))
     scope = f", {non_brand} sem a marca" if len(known) == len(rows) else ""
     responses = "foi analisada 1 resposta válida" if len(rows) == 1 else f"foram analisadas {len(rows)} respostas válidas"
     day, month, year = collection_day[8:10], collection_day[5:7], collection_day[:4]
     historical = f" A presença média considera {len(rounds)} coletas gravadas." if len(rounds) > 1 else ""
     excluded = " Claude ficou fora desta rodada." if "claude" not in locations else ""
-    return (
+    customer_note = (
         f"Na rodada de {day}/{month}/{year}, {responses}{scope}. "
-        f"Superfícies e localização registradas: {surfaces}.{excluded}{historical} {COLLECTION_VARIATION_NOTE}"
+        f"Superfícies e localização da consulta: {surfaces}.{excluded}{historical} {COLLECTION_VARIATION_NOTE}"
     )
+    technical_note = (
+        f"Localização nos registros da rodada: {technical}. "
+        f"Configuração do coletor usada na ausência de metadados: {configured or 'indisponível'}."
+    )
+    return customer_note, technical_note
 
 
 def _sources(row: dict, own_host: str) -> tuple[list[dict], bool]:

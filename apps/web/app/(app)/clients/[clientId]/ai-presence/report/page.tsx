@@ -84,9 +84,11 @@ interface ClientViewPayload {
 
 interface ReportPayload {
   client_plan?: PresenceClientPlan | null
+  version: string
+  can_approve_delivery?: boolean
   report_status: string
   approved_for_delivery: boolean
-  draft_banner: string
+  draft_banner: string | null
   cfm_notice: string | null
   provisional_notice: string | null
   client: {
@@ -261,6 +263,8 @@ export default function AiPresenceReportDraftPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [viewMode, setViewMode] = useState<'client' | 'annex'>('client')
+  const [decisionPending, setDecisionPending] = useState(false)
+  const [decisionError, setDecisionError] = useState<string | null>(null)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -312,6 +316,32 @@ export default function AiPresenceReportDraftPage() {
   const isClinic = report.client.vertical === 'clinica'
   const cv = report.client_view
   const clientName = report.client.name || clientId
+  const isDraftPrint = viewMode === 'annex' || !report.approved_for_delivery
+
+  async function decideDelivery() {
+    if (!report || decisionPending) return
+    const approved = !report.approved_for_delivery
+    if (!window.confirm(approved ? 'Aprovar esta versão para envio?' : 'Revogar a aprovação desta versão?')) return
+    setDecisionPending(true)
+    setDecisionError(null)
+    try {
+      const res = await fetch(`/api/client-proxy/presence/${encodeURIComponent(report.client.id)}/report/approval`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ version: report.version, approved }),
+      })
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}))
+        throw new Error(body?.detail || body?.error || 'Não foi possível salvar a decisão.')
+      }
+      setResult((current) => current?.clientId === clientId && current.report.version === report.version
+        ? { clientId, report: { ...current.report, approved_for_delivery: approved } } : current)
+    } catch (e) {
+      setDecisionError(e instanceof Error ? e.message : 'Não foi possível salvar a decisão.')
+    } finally {
+      setDecisionPending(false)
+    }
+  }
 
   return (
     <div id="presence-print-report" className="max-w-4xl mx-auto px-6 py-6 space-y-6">
@@ -380,19 +410,29 @@ export default function AiPresenceReportDraftPage() {
         </div>
       </div>
 
-      {!report.approved_for_delivery && (
-        <p className="hidden print:block text-xs font-semibold">Rascunho para revisão interna · envio pendente de aprovação</p>
+      {isDraftPrint && (
+        <p className="hidden print:block text-xs font-semibold">
+          {viewMode === 'annex' ? 'Anexo técnico · uso interno' : 'Rascunho para revisão interna · envio pendente de aprovação'}
+        </p>
       )}
 
       {/* Mandatory Draft Banner (internal review only) */}
       <div className="bg-amber-500/15 border-2 border-amber-500/50 rounded-xl p-4 flex items-center gap-3 print:hidden">
         <FileWarning size={20} className="text-amber-400 shrink-0" />
         <div className="text-xs">
-          <p className="font-bold text-amber-300 tracking-wide">{report.draft_banner}</p>
+          {!report.approved_for_delivery && (
+            <p className="font-bold text-amber-300 tracking-wide">{report.draft_banner || 'Rascunho para revisão interna'}</p>
+          )}
           <p className="text-amber-100/80 mt-0.5">
             Aprovado para envio externo:{' '}
             <strong>{report.approved_for_delivery ? 'Sim' : 'Não (aguarda revisão humana)'}</strong>
           </p>
+          {report.can_approve_delivery && report.audit && viewMode === 'client' && (
+            <button type="button" onClick={decideDelivery} disabled={decisionPending} className="mt-2 rounded border border-amber-400 px-2 py-1 font-medium disabled:opacity-50">
+              {report.approved_for_delivery ? 'Revogar aprovação' : 'Aprovar para envio'}
+            </button>
+          )}
+          {decisionError && <p role="alert" className="mt-2">{decisionError}</p>}
         </div>
       </div>
 
