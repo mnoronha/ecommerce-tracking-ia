@@ -196,7 +196,8 @@ def evaluate_shadow_rules_from_facts(
     reallocation_budget_cap = round(0.20 * total_account_cost, 2) if total_account_cost > 0 else None
 
     # OP-05: Produto "escondido"
-    op05_candidates: list[tuple[str, dict[str, Any], float]] = []
+    op05_candidates: list[tuple[str, dict[str, Any], float, Optional[float]]] = []
+    op05_restock_only: list[tuple[str, dict[str, Any], float, int, Optional[float]]] = []
     for pid, agg in parent_agg.items():
         units = agg["units_sold"]
         if units < 5:
@@ -204,19 +205,61 @@ def evaluate_shadow_rules_from_facts(
         cost_share = (agg["ads_cost"] / total_account_cost) if total_account_cost > 0 else 0.0
         if total_account_cost > 0 and cost_share >= 0.02:
             continue
-        stock_cap = (stock_by_pid or {}).get(pid)
-        if stock_cap is not None and int(stock_cap) <= 0:
-            continue
 
         denom = agg["ads_clicks"] if agg["ads_clicks"] > 0 else agg["ga4_views"]
         if account_cvr is not None and denom > 0:
             prod_cvr = units / denom
             if prod_cvr < 1.5 * account_cvr:
                 continue
-        op05_candidates.append((pid, agg, cost_share))
 
-    sum_op05_units = sum(agg["units_sold"] for _, agg, _ in op05_candidates)
-    for pid, agg, cost_share in op05_candidates:
+        stock_cap = (stock_by_pid or {}).get(pid)
+        coverage_days: Optional[float] = None
+        if stock_cap is not None:
+            sc_int = int(stock_cap)
+            daily_sales = units / 30.0
+            coverage_days = round(sc_int / daily_sales, 1) if daily_sales > 0 else None
+            has_min_stock = (sc_int >= 5) or (coverage_days is not None and coverage_days >= 14.0)
+            if not has_min_stock:
+                op05_restock_only.append((pid, agg, cost_share, sc_int, coverage_days))
+                continue
+
+        op05_candidates.append((pid, agg, cost_share, coverage_days))
+
+    for pid, agg, cost_share, sc_int, coverage_days in op05_restock_only:
+        units = agg["units_sold"]
+        avg_ticket = round(agg["revenue_v2"] / units, 2) if units > 0 else 0.0
+        findings.append(
+            {
+                "client_id": client_uuid,
+                "rule_code": "OP-05",
+                "fingerprint": _fingerprint(client_uuid, "OP-05", pid),
+                "subject_type": "shopify_parent_product",
+                "subject_id": pid,
+                "title": titles.get(pid) or f"Produto {pid}",
+                "estimated_impact_brl": None,
+                "evaluation_window_days": 30,
+                "evaluated_at": now_iso,
+                "evidence": {
+                    "shadow_mode": True,
+                    "restock_only": True,
+                    "units_sold_30d": units,
+                    "revenue_v2_30d": round(agg["revenue_v2"], 2),
+                    "avg_ticket_brl": avg_ticket,
+                    "ads_cost_30d": round(agg["ads_cost"], 2),
+                    "ads_clicks_30d": agg["ads_clicks"],
+                    "ads_cost_share_pct": round(cost_share * 100.0, 2),
+                    "stock_cap_units": sc_int,
+                    "coverage_days": coverage_days,
+                    "impact_status": "reposição informativa",
+                    "impact_scope": "estoque_insuficiente",
+                    "impact_formula": f"Estoque atual ({sc_int} unid., {coverage_days or 0:.1f}d de cobertura) abaixo do mínimo (≥ 5 unid. ou ≥ 14d) — apenas reposição.",
+                    "recommendation": "Reposição de estoque necessária antes de escalar mídia (informativo — não aumentar verba).",
+                },
+            }
+        )
+
+    sum_op05_units = sum(agg["units_sold"] for _, agg, _, _ in op05_candidates)
+    for pid, agg, cost_share, coverage_days in op05_candidates:
         units = agg["units_sold"]
         stock_cap = (stock_by_pid or {}).get(pid)
         avg_ticket = round(agg["revenue_v2"] / units, 2) if units > 0 else 0.0
@@ -304,6 +347,8 @@ def evaluate_shadow_rules_from_facts(
                     "capped_clicks": round(inc_clicks, 2) if inc_clicks is not None else None,
                     "units_cap_1x": units,
                     "stock_cap_units": int(stock_cap) if stock_cap is not None else None,
+                    "coverage_days": coverage_days,
+                    "restock_only": False,
                     "impact_status": impact_status,
                     "impact_scope": impact_scope,
                     "impact_formula": impact_formula,
@@ -1730,8 +1775,22 @@ def promote_shadow_to_action_queue(
         if not pid:
             pid = sid
 
-        bucket = by_parent.setdefault(pid, {"rules": {}, "title": sr.get("title") or pid})
-        if rc == "OP-05":
+        bucket = by_parent.setdefault(pid, {"rules": {}, "remove_rules": set(), "title": sr.get("title") or pid})
+        if rc == "OP-05" and ev.get("restock_only"):
+            bucket["rules"]["OP-05-RESTOCK"] = {
+                "title": sr.get("title"),
+                "units_sold_30d": ev.get("units_sold_30d"),
+                "revenue_v2_30d": ev.get("revenue_v2_30d"),
+                "stock_cap_units": ev.get("stock_cap_units"),
+                "coverage_days": ev.get("coverage_days"),
+                "estimated_impact_brl": None,
+                "impact_status": "reposição informativa",
+                "impact_formula": ev.get("impact_formula"),
+                "recommendation": ev.get("recommendation") or "Reposição de estoque necessária antes de escalar mídia (informativo — não aumentar verba).",
+                "ads_write": False,
+            }
+            bucket["remove_rules"].add("OP-05")
+        elif rc == "OP-05":
             bucket["rules"]["OP-05"] = {
                 "title": sr.get("title"),
                 "units_sold_30d": ev.get("units_sold_30d"),
@@ -1740,6 +1799,8 @@ def promote_shadow_to_action_queue(
                 "ads_cost_30d": ev.get("ads_cost_30d"),
                 "ads_cost_share_pct": ev.get("ads_cost_share_pct"),
                 "ads_clicks_30d": ev.get("ads_clicks_30d"),
+                "stock_cap_units": ev.get("stock_cap_units"),
+                "coverage_days": ev.get("coverage_days"),
                 "estimated_impact_brl": sr.get("estimated_impact_brl"),
                 "impact_status": ev.get("impact_status") or "impacto não estimado",
                 "impact_formula": ev.get("impact_formula"),
@@ -1747,6 +1808,7 @@ def promote_shadow_to_action_queue(
                 "recommendation": " | ".join(OP05_SUGGESTED_ACTIONS),
                 "ads_write": False,
             }
+            bucket["remove_rules"].add("OP-05-RESTOCK")
         elif rc == "OP-06":
             bucket["rules"]["OP-06"] = {
                 "title": sr.get("title"),
@@ -1791,6 +1853,8 @@ def promote_shadow_to_action_queue(
         if existing:
             ev = dict(existing.get("evidence") or {})
             rules = dict(ev.get("rules") or {})
+            for rem in bundle.get("remove_rules") or ():
+                rules.pop(rem, None)
             rules.update(bundle["rules"])
             ev["rules"] = rules
             upserts.append({
