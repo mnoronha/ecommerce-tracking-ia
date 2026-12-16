@@ -42,6 +42,7 @@ interface PlainActionItem {
   title: string
   why: string
   regulatory_review: boolean
+  urls?: string[]
 }
 
 interface ClientViewPayload {
@@ -52,6 +53,17 @@ interface ClientViewPayload {
   provisional_plain_notice: string | null
   opening_highlights: string[]
   collection_rounds?: Array<{ date: string; mentioned: number; total: number }>
+  collection_rounds_label?: string | null
+  site_source_rounds?: Array<{ date: string; cited: number; total: number }>
+  analytics_consent_note?: string | null
+  catalog_destinations?: {
+    snapshot: string
+    approved: { shopping?: number; free_listings?: number }
+    same_approved: boolean
+    retail_rejected: number
+    ads_only_restricted: number
+    includes_video: boolean
+  } | null
   site_performance?: { mobile_main_content_ms: number | null; desktop_blocking_ms: number | null }
   ai_funnel: {
     window_days: number
@@ -94,6 +106,8 @@ interface ReportPayload {
   provisional_notice: string | null
   client: {
     id: string
+    client_id?: string | null
+    pixel_id?: string | null
     name: string | null
     vertical: string
     domain: string | null
@@ -317,6 +331,7 @@ export default function AiPresenceReportDraftPage() {
   const isClinic = report.client.vertical === 'clinica'
   const cv = report.client_view
   const clientName = report.client.name || clientId
+  const isEnutri = [report.client.client_id, report.client.pixel_id].includes('enutri-4sph')
   const isDraftPrint = viewMode === 'annex' || !report.approved_for_delivery
 
   async function decideDelivery() {
@@ -533,8 +548,11 @@ export default function AiPresenceReportDraftPage() {
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="bg-[#0f1117] border border-[#23293a] rounded-xl p-4">
                   <p className="text-xs text-slate-400">
-                    Aparições nas IAs (sem citar a marca{cv.ai_funnel.ai_collection_date ? ` · ${cv.ai_funnel.ai_collection_date}` : ''})
+                    Aparições nas IAs sem citar a marca
                   </p>
+                  {(cv.collection_rounds_label || cv.ai_funnel.ai_collection_date) && (
+                    <p className="text-[11px] text-slate-400">{cv.collection_rounds_label || cv.ai_funnel.ai_collection_date}</p>
+                  )}
                   <p className="text-xl font-bold text-white mt-1">
                     {cv.ai_funnel.ai_presence_mentioned !== null && cv.ai_funnel.ai_presence_total
                       ? `${cv.ai_funnel.ai_presence_mentioned} de ${cv.ai_funnel.ai_presence_total} respostas`
@@ -549,7 +567,7 @@ export default function AiPresenceReportDraftPage() {
                   {cv.ai_funnel.ai_traffic_available && (
                     <p className="text-[11px] text-slate-400 mt-0.5">
                       {cv.ai_funnel.ai_purchases !== null && cv.ai_funnel.ai_purchases !== undefined
-                        ? `${fmtInt(cv.ai_funnel.ai_purchases)} compras registradas`
+                        ? `${fmtInt(cv.ai_funnel.ai_purchases)} ${cv.ai_funnel.ai_purchases === 1 ? 'compra registrada' : 'compras registradas'}`
                         : `${fmtInt(cv.ai_funnel.ai_conversions)} eventos de conversão`}
                     </p>
                   )}
@@ -563,6 +581,7 @@ export default function AiPresenceReportDraftPage() {
                 </div>
               </div>
               <p className="text-[11px] text-slate-400">{cv.ai_funnel.attribution_disclaimer}</p>
+              {cv.analytics_consent_note && <p className="text-[11px] text-slate-400">{cv.analytics_consent_note}</p>}
             </section>
 
             {/* Real Examples where the client did NOT appear */}
@@ -611,11 +630,23 @@ export default function AiPresenceReportDraftPage() {
               </section>
             )}
 
+            {!!cv.site_source_rounds?.length && (
+              <section className="space-y-1 text-xs">
+                <h2 className="text-sm font-semibold text-white">Site de {clientName} citado como fonte</h2>
+                <p>{cv.site_source_rounds.map((round) =>
+                  `${round.date.split('-').reverse().join('/')}: ${round.cited} de ${round.total} respostas`
+                ).join(' · ')}.</p>
+                {cv.site_source_rounds.length > 1 && (
+                  <p>Total: {cv.site_source_rounds.reduce((n, r) => n + r.cited, 0)} de {cv.site_source_rounds.reduce((n, r) => n + r.total, 0)} respostas.</p>
+                )}
+              </section>
+            )}
+
             {(cv.site_performance?.mobile_main_content_ms != null || cv.site_performance?.desktop_blocking_ms != null) && (
               <section className="space-y-1 text-xs">
                 <h2 className="text-sm font-semibold text-white">Velocidade do site</h2>
                 {cv.site_performance.mobile_main_content_ms != null && (
-                  <p>No celular, o conteúdo principal levou {(cv.site_performance.mobile_main_content_ms / 1000).toLocaleString('pt-BR', { maximumFractionDigits: 2 })} s para aparecer.</p>
+                  <p>No celular, o conteúdo principal levou {(cv.site_performance.mobile_main_content_ms / 1000).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s para aparecer.</p>
                 )}
                 {cv.site_performance.desktop_blocking_ms != null && (
                   <p>No computador, os scripts bloquearam a resposta da página por {cv.site_performance.desktop_blocking_ms.toLocaleString('pt-BR')} ms no teste.</p>
@@ -627,11 +658,29 @@ export default function AiPresenceReportDraftPage() {
               <section className="space-y-1 text-xs">
                 <h2 className="text-sm font-semibold text-white">Catálogo do Google</h2>
                 <p>{report.feed_by_channel.snapshot_date && `Posição em ${report.feed_by_channel.snapshot_date.split('-').reverse().join('/')} · `}Loja online</p>
-                <p>
-                  {fmtInt(report.feed_by_channel.online.approved_only)} aprovados ·{' '}
-                  {fmtInt(report.feed_by_channel.online.disapproved_products)} reprovados ·{' '}
-                  {fmtInt(report.feed_by_channel.online.products_with_errors)} com erro
-                </p>
+                {cv.catalog_destinations ? (
+                  <>
+                    {cv.catalog_destinations.same_approved ? (
+                      <p>Shopping e listagens gratuitas: {fmtInt(cv.catalog_destinations.approved.shopping)} aprovados.</p>
+                    ) : (
+                      <>
+                        <p>Shopping: {fmtInt(cv.catalog_destinations.approved.shopping)} aprovados.</p>
+                        <p>Listagens gratuitas: {fmtInt(cv.catalog_destinations.approved.free_listings)} aprovados.</p>
+                      </>
+                    )}
+                    {cv.catalog_destinations.retail_rejected > 0 && (
+                      <p>{fmtInt(cv.catalog_destinations.retail_rejected)} produtos com reprovação no Shopping ou nas listagens gratuitas.</p>
+                    )}
+                    {cv.catalog_destinations.ads_only_restricted > 0 && (
+                      <p>
+                        {fmtInt(cv.catalog_destinations.ads_only_restricted)} produtos têm restrição apenas em destinos de anúncios
+                        {isEnutri ? ' (principalmente Demand Gen/Display, com restrições relacionadas à política de saúde do Google)' : ''}.
+                        {cv.catalog_destinations.includes_video ? ' O detalhamento inclui anúncios em vídeo.' : ''}
+                        {' '}Esses produtos seguem aprovados no Shopping e nas listagens gratuitas. A restrição é do anúncio, sem bloqueio direto da presença nas IAs.
+                      </p>
+                    )}
+                  </>
+                ) : <p>Status por destino sem dados neste retrato.</p>}
                 {report.feed_by_channel.online.missing_gtin != null && (
                   <p>{fmtInt(report.feed_by_channel.online.missing_gtin)} itens online sem código de barras registrado.</p>
                 )}
@@ -761,6 +810,11 @@ export default function AiPresenceReportDraftPage() {
                           )}
                         </p>
                         <p className="text-xs text-slate-300 leading-relaxed">{item.why}</p>
+                        {!!item.urls?.length && (
+                          <ul className="space-y-1 text-xs">
+                            {item.urls.map((url) => <li key={url}><a href={url} className="break-all underline">{url}</a></li>)}
+                          </ul>
+                        )}
                       </li>
                     ))}
                   </ul>
@@ -1067,12 +1121,15 @@ export default function AiPresenceReportDraftPage() {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                   {report.feed_by_channel.online && (
                     <div className="bg-[#0f1117] border border-[#23293a] rounded-lg p-3.5 space-y-1">
-                      <p className="font-semibold text-indigo-300">Canal Online (entra na nota)</p>
-                      <p className="text-slate-300">
-                        {fmtInt(report.feed_by_channel.online.approved_only)} /{' '}
-                        {fmtInt(report.feed_by_channel.online.total_products)} aprovados (
-                        {fmtInt(report.feed_by_channel.online.disapproved_products)} reprovados)
-                      </p>
+                      <p className="font-semibold text-indigo-300">Canal Online · Status por destino</p>
+                      {cv?.catalog_destinations ? (
+                        <p className="text-slate-300">
+                          Shopping: {fmtInt(cv.catalog_destinations.approved.shopping)} aprovados ·{' '}
+                          Listagens gratuitas: {fmtInt(cv.catalog_destinations.approved.free_listings)} aprovados ·{' '}
+                          {fmtInt(cv.catalog_destinations.retail_rejected)} com reprovação nesses destinos ·{' '}
+                          {fmtInt(cv.catalog_destinations.ads_only_restricted)} com restrição apenas em outros anúncios.
+                        </p>
+                      ) : <p>Status por destino sem dados neste retrato.</p>}
                       <p className="text-slate-400">
                         Sem GTIN: {fmtPct(report.feed_by_channel.online.missing_gtin_pct)} (
                         {fmtInt(report.feed_by_channel.online.missing_gtin)} SKUs) · Custom labels:{' '}

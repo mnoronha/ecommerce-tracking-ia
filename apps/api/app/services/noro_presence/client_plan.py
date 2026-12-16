@@ -137,6 +137,19 @@ def _sources(row: dict, own_host: str) -> tuple[list[dict], bool]:
     return list(domains.values()), own_link
 
 
+def round_source_counts(sb, client_id: str, domain: str, rounds: list[dict]) -> list[dict]:
+    host = (urlsplit(f"//{domain}").hostname or "").removeprefix("www.")
+    if not host:
+        return []
+    counts = []
+    for item in rounds:
+        rows = [row for row in _metrics(sb, client_id, day=item["date"]) if _valid(row)]
+        if rows:
+            counts.append({"date": item["date"], "total": len(rows),
+                           "cited": sum(_sources(row, host)[1] for row in rows)})
+    return counts
+
+
 def _series(rows: list[dict], own_host: str, names: tuple[str, ...]) -> tuple[list[dict], list[dict]]:
     by_date = defaultdict(list)
     missed = []
