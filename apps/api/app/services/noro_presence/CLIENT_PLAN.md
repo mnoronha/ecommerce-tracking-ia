@@ -7,3 +7,5 @@ O arquivo versionado registra o mês do plano, as perguntas prioritárias, as p�
 As séries usam as respostas já gravadas para os IDs de cada cliente desde a linha de base. Cada data tem o mesmo peso na média. Menção ao cliente e link do site têm contagens distintas. Respostas vazias, recusas conhecidas e estado de menção ausente ficam fora da amostra. Os resultados por superfície preservam a localização registrada. A série inclui as rodadas seguintes quando forem gravadas pelo fluxo regular de coleta.
 
 Os materiais passam pela memória vigente do cliente e pelas guardas da vertical antes de aparecer. A revisão humana continua obrigatória, inclusive para fatos que passam pelas guardas automatizadas.
+
+A aprovação de envio é registrada por administrador no histórico `audit_log`, vinculada ao UUID do cliente e à impressão digital da versão exibida. Uma mudança no relatório exige nova decisão. A aprovação só remove o aviso da versão para o cliente. O anexo técnico continua identificado como interno e o fluxo não envia o PDF.

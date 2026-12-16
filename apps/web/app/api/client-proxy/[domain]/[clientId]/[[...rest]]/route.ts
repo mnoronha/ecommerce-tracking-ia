@@ -53,6 +53,11 @@ async function handleProxy(
   }
 
   const presencePortal = domain === 'presence' && rest.join('/') === 'portal-summary'
+  const presenceReport = domain === 'presence' && rest.join('/') === 'report'
+  const presenceApproval = method === 'POST' && domain === 'presence' && rest.join('/') === 'report/approval'
+  if (presenceApproval && req.headers.get('origin') !== req.nextUrl.origin) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (presencePortal && !isAiPresencePortalEnabled()) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 })
   }
@@ -64,16 +69,21 @@ async function handleProxy(
   const check =
     method === 'GET' && !agencyOnly
       ? await requireClientReadBffAuth({ clientRef: clientId })
-      : await requireAgencyBffAuth({ clientRef: clientId, exactPixelId: agencyOnly && domain !== 'presence' })
+      : await requireAgencyBffAuth({
+          clientRef: clientId,
+          exactPixelId: agencyOnly && domain !== 'presence',
+          allowedRoles: presenceApproval ? ['owner', 'admin'] : undefined,
+        })
   if (!check.ok) return check.response
 
-  const key = process.env.AGENCY_API_PLATFORM_KEY || ''
+  const key = presenceApproval ? process.env.AGENCY_API_ADMIN_KEY : process.env.AGENCY_API_PLATFORM_KEY
+  if (presenceApproval && !key) return NextResponse.json({ error: 'Aprovação indisponível' }, { status: 503 })
   const upstreamPath = buildClientProxyUpstreamPath(domain, clientId, presencePortal ? ['latest'] : rest)
   const upstream = new URL(upstreamPath, _BASE)
   if (!presencePortal) req.nextUrl.searchParams.forEach((v, k) => upstream.searchParams.set(k, v))
 
   const headers: Record<string, string> = {
-    Authorization: `Bearer ${key}`,
+    Authorization: `Bearer ${key || ''}`,
   }
 
   const init: RequestInit = {
@@ -82,7 +92,14 @@ async function handleProxy(
     cache: 'no-store',
   }
 
-  if (method !== 'GET') {
+  if (presenceApproval) {
+    const body = await req.json().catch(() => null)
+    if (typeof body?.approved !== 'boolean' || typeof body?.version !== 'string') {
+      return NextResponse.json({ error: 'Decisão inválida' }, { status: 400 })
+    }
+    headers['Content-Type'] = 'application/json'
+    init.body = JSON.stringify({ approved: body.approved, version: body.version, actor: check.auth.user.id })
+  } else if (method !== 'GET') {
     const rawBody = await req.arrayBuffer()
     if (rawBody.byteLength) {
       headers['Content-Type'] = req.headers.get('content-type') || 'application/json'
@@ -127,6 +144,12 @@ async function handleProxy(
     }
 
     const body = await res.json().catch(() => null)
+    if (presenceReport && res.ok && body) {
+      const canApprove = 'role' in check.auth && (check.auth.role === 'owner' || check.auth.role === 'admin')
+      return NextResponse.json({ ...body, can_approve_delivery: canApprove && Boolean(process.env.AGENCY_API_ADMIN_KEY) }, {
+        headers: { 'Cache-Control': 'no-store' },
+      })
+    }
     return res.status === 204 ? new NextResponse(null, { status: 204 }) : NextResponse.json(body, { status: res.status })
   } catch {
     return NextResponse.json({ error: 'upstream_unavailable' }, { status: 503 })

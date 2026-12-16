@@ -30,6 +30,7 @@ from ..core.security_audit import record_admin_audit
 from ..database import get_supabase, paginate_query
 from ..services.ai_visibility_collector import redact_pii
 from ..services.noro_presence.client_plan import build_client_plan, stored_report_methodology
+from ..services.noro_presence.report_delivery import is_approved, record_decision, report_version
 from ..services.noro_presence.engine import resolve_domain, resolve_vertical, run_presence_audit
 from ..services.noro_presence.business_profile import BusinessProfileError, connect, connection_status
 from ..services.noro_presence.export import (
@@ -984,6 +985,9 @@ def _build_client_view(
         regulated_food="enutri-4sph" in {client.get("client_id"), client.get("pixel_id")},
     )
 
+    methodology, methodology_annex = stored_report_methodology(
+        sb, client, collection_day, (period or {}).get("rounds") or [],
+    )
     return {
         "ai_collection_date": collection_date,
         "period_label": ga4_period_label,
@@ -1029,7 +1033,8 @@ def _build_client_view(
             f"(coleta das IAs em {collection_date or 'esta rodada'} e Google Analytics de {ga4_period_label}), "
             f"para medir a evolução da presença nas IAs, a saúde do catálogo e as visitas vindas de ferramentas de IA."
         ),
-        "methodology_plain": stored_report_methodology(sb, client, collection_day, (period or {}).get("rounds") or []),
+        "methodology_plain": methodology,
+        "_methodology_annex": methodology_annex,
     }
 
 
@@ -1044,10 +1049,7 @@ def get_latest_presence(
     return payload
 
 
-@router.get("/{pixel_id}/report", summary="Rascunho de relatório executivo AI Presence para revisão")
-def get_presence_report_draft(pixel_id: str):
-    sb = get_supabase()
-    client = _resolve_client(pixel_id)
+def _report_content(sb, client: dict) -> dict:
     payload = _load_latest_payload(client, include_resolved=False)
     audit = payload.get("audit")
     vertical = payload["client"]["vertical"]
@@ -1069,10 +1071,8 @@ def get_presence_report_draft(pixel_id: str):
     ]
     client_view = _build_client_view(sb, payload)
 
+    methodology_annex = client_view.pop("_methodology_annex")
     return {
-        "report_status": "DRAFT_FOR_REVIEW",
-        "approved_for_delivery": False,
-        "draft_banner": "RASCUNHO PARA REVISÃO INTERNA — NÃO ENVIADO AO CLIENTE",
         "cfm_notice": (
             "Vertical clínica (CFM): todo conteúdo e recomendação listados abaixo têm caráter "
             "estritamente informativo, sem comparativos promocionais, e exigem revisão humana "
@@ -1096,10 +1096,47 @@ def get_presence_report_draft(pixel_id: str):
         "quick_wins": quick_wins,
         "unknown_gaps": unknown_gaps,
         "findings_summary": payload["findings_summary"],
-        "methodology_note": client_view["methodology_plain"],
+        "methodology_note": methodology_annex or client_view["methodology_plain"],
         "client_view": client_view,
         "client_plan": build_client_plan(sb, payload["client"]),
     }
+
+
+@router.get("/{pixel_id}/report", summary="Relatório executivo AI Presence para revisão")
+def get_presence_report_draft(pixel_id: str):
+    sb = get_supabase()
+    content = _report_content(sb, _resolve_client(pixel_id))
+    version = report_version(content)
+    approved = bool(content.get("audit")) and is_approved(sb, str(content["client"]["id"]), version)
+    return {
+        **content,
+        "version": version,
+        "report_status": "APPROVED_FOR_DELIVERY" if approved else "DRAFT_FOR_REVIEW",
+        "approved_for_delivery": approved,
+        "draft_banner": None if approved else "RASCUNHO PARA REVISÃO INTERNA — NÃO ENVIADO AO CLIENTE",
+    }
+
+
+class PresenceReportApproval(BaseModel):
+    version: str = Field(pattern=r"^[0-9a-f]{64}$")
+    approved: bool
+    actor: UUID | None = None
+
+
+@router.post("/{client_id}/report/approval", summary="Decisão de envio da versão atual do relatório")
+def set_presence_report_approval(
+    client_id: UUID, body: PresenceReportApproval, auth: AuthContext = Depends(SCOPE_ADMIN_ONLY),
+):
+    sb = get_supabase()
+    client = _resolve_client(str(client_id))
+    if str(client["id"]) != str(client_id):
+        raise HTTPException(status_code=404, detail="client not found")
+    content = _report_content(sb, client)
+    if not content.get("audit") or report_version(content) != body.version:
+        raise HTTPException(status_code=409, detail="O relatório mudou. Abra a versão atual antes de decidir.")
+    actor = str(body.actor) if body.actor else auth.subject
+    record_decision(sb, str(client_id), body.version, body.approved, actor)
+    return {"version": body.version, "approved_for_delivery": body.approved}
 
 
 @router.get(
