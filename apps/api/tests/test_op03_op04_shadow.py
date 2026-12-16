@@ -113,3 +113,74 @@ def test_command_center_atc_task_and_op04_auto_promotion():
     assert "ga4_atc_missing_items" in by_key
     assert by_key["ga4_atc_missing_items"]["title"] == "add_to_cart do GA4 sem dados de produto"
     assert "op04_checkout_drop_all" in by_key
+
+
+def test_op05_reallocation_and_stock_cap():
+    from app.core.product_daily_facts import evaluate_shadow_rules_from_facts
+
+    parent_facts = [
+        # Promoted item: high clicks (10,000), 100 units -> 1% CVR, R$ 1,000 cost (CPC R$ 0.10)
+        {
+            "source_product_id": "promo_1",
+            "units_sold": 100,
+            "revenue_v2": 20000.0,
+            "ads_cost": 1000.0,
+            "ads_clicks": 10000,
+            "ads_impressions": 100000,
+            "ga4_views": 0,
+        },
+        # Hidden item: 10 units, R$ 2,000 rev (ticket R$ 200), R$ 10 cost, 5 clicks (CPC R$ 2.00)
+        {
+            "source_product_id": "hidden_1",
+            "units_sold": 10,
+            "revenue_v2": 2000.0,
+            "ads_cost": 10.0,
+            "ads_clicks": 5,
+            "ads_impressions": 100,
+            "ga4_views": 0,
+        },
+    ]
+    # Total account cost = 1010 -> 20% cap = 202.0; hidden_1 CPC = 2.0 -> max_clicks = 101 (vs 10,000 uncapped)
+    # 101 * 0.01 = 1.01 incremental units (instead of 100 units!)
+    findings = evaluate_shadow_rules_from_facts(
+        client_uuid="c1",
+        parent_facts_30d=parent_facts,
+        variant_facts_30d=[],
+        product_titles={"promo_1": "Promo", "hidden_1": "Fresubin 2 Kcal"},
+    )
+    op05 = [f for f in findings if f["rule_code"] == "OP-05"]
+    assert len(op05) == 1
+    ev = op05[0]["evidence"]
+    assert ev["capped_clicks"] == 101.0
+    assert op05[0]["estimated_impact_brl"] < 500.0
+
+    # With stock_by_pid capping units or skipping 0-stock
+    findings_zero = evaluate_shadow_rules_from_facts(
+        client_uuid="c1",
+        parent_facts_30d=parent_facts,
+        variant_facts_30d=[],
+        stock_by_pid={"hidden_1": 0},
+    )
+    assert [f for f in findings_zero if f["rule_code"] == "OP-05"] == []
+
+
+def test_op08_nutrition_vs_apparel_attributes():
+    from app.core.product_daily_facts import _missing_title_attributes
+
+    # Nutrition product missing sabor and apresentação, has marca (Fresubin) and peso/volume (500ml)
+    miss_nutri = _missing_title_attributes("Fresubin 2 Kcal 500ml", {"brand": "Fresubin"}, vertical="nutrition")
+    assert miss_nutri == ["sabor", "apresentação"]
+
+    # Complete nutrition product
+    ok_nutri = _missing_title_attributes(
+        "Fresubin 2 Kcal Baunilha 200ml Frasco",
+        {"brand": "Fresubin"},
+        vertical="nutrition",
+    )
+    assert ok_nutri == []
+
+    # Footwear product uses calcados/roupas attributes
+    miss_shoe = _missing_title_attributes("Salomon XT-6 Preto", {"brand": "Salomon"})
+    assert "gênero" in miss_shoe
+    assert "material" in miss_shoe
+    assert "sabor" not in miss_shoe
