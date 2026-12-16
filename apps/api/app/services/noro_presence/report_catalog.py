@@ -13,18 +13,21 @@ _ADS = {"displayads", "display_ads", "demand_gen_ads", "demand_gen_ads_discover_
 _REJECTED = {"disapproved", "demoted"}
 
 
-def placeholder_variant_count(sb, client_id: str, snapshot: str) -> int:
+def placeholder_variant_counts(sb, client_id: str, snapshot: str) -> tuple[int, int]:
     rows = paginate_query(
-        lambda: sb.table("merchant_products").select("id,offer_id,link")
+        lambda: sb.table("merchant_products").select("id,offer_id,link,gtin")
         .eq("client_id", client_id).eq("snapshot_date", snapshot).ilike("channel", "online")
         .ilike("title", "teste%"),
     )
     variants = set()
+    variants_with_gtin = set()
     for row in rows:
         handle = urlsplit(row.get("link") or "").path.rstrip("/").split("/")[-1].lower()
         if handle == "teste" and row.get("offer_id"):
             variants.add(row["offer_id"])
-    return len(variants)
+            if (row.get("gtin") or "").strip():
+                variants_with_gtin.add(row["offer_id"])
+    return len(variants), len(variants - variants_with_gtin)
 
 
 def build_report_catalog(sb, client_id: str, snapshot: str | None) -> dict | None:
