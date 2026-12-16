@@ -17,7 +17,7 @@ _FIELDS = "id,client_id,type,scope,scope_key,text,reason,valid_from,valid_until,
 
 
 class ClientMemoryInput(BaseModel):
-    type: Literal["decision", "restriction", "seasonality", "learning"]
+    type: Literal["decision", "restriction", "seasonality", "learning", "concorrente"]
     scope: Literal["account", "campaign", "category", "product", "rule"]
     scope_key: str | None = Field(default=None, max_length=180)
     text: str = Field(min_length=1, max_length=800)
