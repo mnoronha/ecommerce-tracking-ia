@@ -1,14 +1,23 @@
 """Versioned, read-only AI Presence evidence for the internal OP-07 rule."""
 
+import re
+import unicodedata
 from datetime import date
-from uuid import UUID
 from urllib.parse import urlsplit, urlunsplit
+from uuid import UUID
 
 from ...database import paginate_query
 from ..ai_visibility_collector import redact_pii
+from ..client_memory import list_memory
 from .cfm import is_cfm_compliant
 from .checks import classify_prompt_intent
 from .source_map import _REFUSAL_MARKERS, clean_url, normalize_domain
+
+
+def _normalized_words(value: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", value.casefold())
+    plain = "".join(char for char in decomposed if not unicodedata.combining(char))
+    return " ".join(re.findall(r"[^\W_]+", plain))
 
 
 def read_op07_evidence(
@@ -31,9 +40,15 @@ def read_op07_evidence(
         return query.eq("import_id", str(import_id)) if import_id else query
 
     metrics = paginate_query(metrics_query)
-    evidence = {"version": 1, "client_id": cid, "collection_date": day, "observations": []}
+    evidence = {"version": 1, "version_minor": 1, "client_id": cid, "collection_date": day, "observations": []}
     if not metrics:
         return evidence
+
+    competitor_names = {
+        _normalized_words(memory["text"])
+        for memory in list_memory(sb, cid)
+        if memory["type"] == "concorrente" and memory["scope"] == "account"
+    } - {""}
 
     prompts = {str(p["id"]): p for p in paginate_query(
         lambda: sb.table("ai_visibility_prompts").select("id,prompt_text,category,intent,notes").eq("client_id", cid)
@@ -88,6 +103,10 @@ def read_op07_evidence(
             continue
 
         linked = (catalog_links or {}).get(UUID(prompt_id), {})
+        normalized_response = ""
+        if competitor_names:
+            response_without_urls = re.sub(r"https?://[^\s<>)]+", " ", response, flags=re.IGNORECASE)
+            normalized_response = f" {_normalized_words(response_without_urls)} "
         evidence["observations"].append({
             "observation_id": str(row["id"]),
             "collection_run_id": str(row["import_id"]) if row.get("import_id") else None,
@@ -99,6 +118,9 @@ def read_op07_evidence(
             "surface": row["platform"],
             "location_code": row.get("collection_location_code"),
             "sources": [{"domain": host, "url": url} for url, host in sources.items()],
+            "competitor_mentions": sorted(
+                name.replace(" ", "-") for name in competitor_names if f" {name} " in normalized_response
+            ),
             "category_key": linked.get("category_key"),
             "product_key": linked.get("product_key"),
         })
