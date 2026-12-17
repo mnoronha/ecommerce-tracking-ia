@@ -31,6 +31,32 @@ def test_simulate_monthly_plan_applies_fees_and_shipping():
     assert out["investment"] == 6623.17
     assert out["payment_fee_cost_brl"] == 800.0
     assert out["net_revenue_after_fees_brl"] < 20000.0
+    assert out["margin_status"] == "OK"
+    assert out["margin_note"] is None
+    assert out["break_even_roas"] == 2.5
+
+
+def test_simulate_monthly_plan_without_margin_returns_unknown_and_no_profit_or_breakeven():
+    out = simulate_monthly_plan({
+        "scope_mode": "blended",
+        "direction": "inverse",
+        "revenue_base": "paid",
+        "target_revenue": "20000",
+        "cps": "2.00",
+        "conversion_rate": "0.02",
+        "average_ticket": "301.97",
+        "approval_rate_value": "1",
+        "approval_rate_orders": "1",
+        "reversal_rate": "0",
+        "payment_fee_pct": "4.0",
+        "avg_shipping_brl": "25.00",
+        "margin_pct": None,
+    })
+    assert out["status"] == "OK"
+    assert out["margin_status"] == "UNKNOWN"
+    assert out["margin_note"] == "Margem não informada"
+    assert out["break_even_roas"] is None
+    assert out["estimated_contribution_brl"] is None
 
 
 def test_baseline_and_daily_tracking_with_mock_db():
