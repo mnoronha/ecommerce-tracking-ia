@@ -15,7 +15,7 @@ from ..services.goal_simulator import (
     SimulationInput,
     simulate_goal_scenario,
 )
-from .economics import get_client_economics
+from .economics import compute_break_even_roas, get_client_economics
 
 _BRT = ZoneInfo("America/Sao_Paulo")
 
@@ -175,6 +175,7 @@ def simulate_monthly_plan(payload: dict[str, Any]) -> dict[str, Any]:
     fee_pct = _dec(payload.get("payment_fee_pct") or "0") or Decimal("0")
     ship_brl = _dec(payload.get("avg_shipping_brl") or "0") or Decimal("0")
     margin_pct = _dec(payload.get("margin_pct"))
+    has_valid_margin = margin_pct is not None and Decimal("0") < margin_pct <= Decimal("100")
 
     sel_rev = m.target_base_revenue
     paid_orders = m.orders_paid or m.orders_captured or Decimal("0")
@@ -187,9 +188,10 @@ def simulate_monthly_plan(payload: dict[str, Any]) -> dict[str, Any]:
     )
     est_gross_profit = (
         (net_after_fees * (margin_pct / Decimal("100")) - (m.investment or Decimal("0")))
-        if (net_after_fees is not None and margin_pct is not None)
+        if (net_after_fees is not None and has_valid_margin)
         else None
     )
+    break_even_roas = compute_break_even_roas(margin_pct) if has_valid_margin else None
 
     return {
         "status": res.status.value,
@@ -205,6 +207,9 @@ def simulate_monthly_plan(payload: dict[str, Any]) -> dict[str, Any]:
         "payment_fee_cost_brl": _round2(fee_cost),
         "shipping_cost_brl": _round2(ship_cost),
         "net_revenue_after_fees_brl": _round2(net_after_fees),
+        "margin_status": "OK" if has_valid_margin else "UNKNOWN",
+        "margin_note": None if has_valid_margin else "Margem não informada",
+        "break_even_roas": break_even_roas,
         "estimated_contribution_brl": _round2(est_gross_profit),
     }
 
