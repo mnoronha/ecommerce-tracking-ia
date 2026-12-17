@@ -7904,3 +7904,66 @@ def expire_client_memory(
 ) -> dict:
     cid = _memory_client_uuid(client_id, auth)
     return expire_memory(_get_db(), cid, memory_id)
+
+
+@router.get("/clients/{client_id}/monthly-plan", tags=["monthly-planning"])
+def get_client_monthly_plan(
+    client_id: str,
+    auth: Annotated[AuthContext, Depends(SCOPE_INTERNAL_OPERATOR)],
+    month: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}$"),
+) -> dict:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from ...core.monthly_planning import get_monthly_planning_overview
+
+    client_meta = _load_client_meta(client_id)
+    if not client_meta:
+        raise HTTPException(404, f"client not found: {client_id!r}")
+    require_client_access(auth, str(client_meta["id"]))
+    month_ref = month or datetime.now(ZoneInfo("America/Sao_Paulo")).strftime("%Y-%m")
+    slug = client_meta.get("client_id") or client_id
+    return get_monthly_planning_overview(str(client_meta["id"]), slug, month_ref, sb=_get_db())
+
+
+@router.put("/clients/{client_id}/monthly-plan", tags=["monthly-planning"])
+def put_client_monthly_plan(
+    client_id: str,
+    body: dict,
+    auth: Annotated[AuthContext, Depends(SCOPE_INTERNAL_OPERATOR)],
+    month: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}$"),
+) -> dict:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from ...core.monthly_planning import upsert_monthly_plan
+
+    client_meta = _load_client_meta(client_id)
+    if not client_meta:
+        raise HTTPException(404, f"client not found: {client_id!r}")
+    require_client_access(auth, str(client_meta["id"]))
+    month_ref = month or str(body.get("month_ref") or datetime.now(ZoneInfo("America/Sao_Paulo")).strftime("%Y-%m"))
+    if not re.fullmatch(r"\d{4}-\d{2}", month_ref):
+        raise HTTPException(422, "month_ref must be YYYY-MM")
+    slug = client_meta.get("client_id") or client_id
+    return upsert_monthly_plan(
+        str(client_meta["id"]),
+        slug,
+        month_ref,
+        body,
+        updated_by=getattr(auth, "subject", None),
+        sb=_get_db(),
+    )
+
+
+@router.post("/clients/{client_id}/monthly-plan/simulate", tags=["monthly-planning"])
+def post_client_monthly_plan_simulate(
+    client_id: str,
+    body: dict,
+    auth: Annotated[AuthContext, Depends(SCOPE_INTERNAL_OPERATOR)],
+) -> dict:
+    from ...core.monthly_planning import simulate_monthly_plan
+
+    client_meta = _load_client_meta(client_id)
+    if not client_meta:
+        raise HTTPException(404, f"client not found: {client_id!r}")
+    require_client_access(auth, str(client_meta["id"]))
+    return simulate_monthly_plan(body)
