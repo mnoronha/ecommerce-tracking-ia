@@ -19,7 +19,7 @@ Itens registrados durante auditorias e validações em produção, mantidos fora
   - Componentes legados (header/sidebar/layout) ainda disparam requisições diretas do navegador para:
     - `GET https://tracking.noroia.com.br/integrations/{clientId}/status` → `HTTP 401`
     - `GET https://tracking.noroia.com.br/alerts/{clientId}?include_resolved=false&limit=50` → `HTTP 401`
-    - `GET https://tracking.noroia.com.br/annotations/{clientId}` → `HTTP 401`
+    - `GET https://tracking.noroia.com.br/annotations/{clientId}` → `HTTP 401` (ex.: observado novamente em `2026-12-17`: `GET /annotations/enutri-4sph` → `401 Unauthorized` nos logs da API).
   - As chamadas equivalentes via BFF (`/api/integrations/...`, `/api/client-proxy/...`) já respondem `HTTP 200`. Migrar os chamadores restantes para rotas relativas do BFF.
 
 - **[2026-12-10 · Prioridade Baixa] `Minified React error #418` (hydration mismatch) no dashboard:**

@@ -380,6 +380,139 @@ def _store_attribution_input(sb, client_uuid: str, event) -> None:
 # ── Main ingestion orchestrator ───────────────────────────────────────────────
 
 
+_SINGLE_RPC_CACHE_TTL_S = 60.0
+_SINGLE_RPC_LOCK = __import__("threading").Lock()
+_SINGLE_RPC_FLAG_CACHE: dict[str, tuple[float, bool]] = {}
+
+
+def invalidate_single_rpc_flag_cache(client_uuid: Optional[str] = None) -> None:
+    with _SINGLE_RPC_LOCK:
+        if client_uuid:
+            _SINGLE_RPC_FLAG_CACHE.pop(client_uuid, None)
+        else:
+            _SINGLE_RPC_FLAG_CACHE.clear()
+
+
+def _is_single_rpc_enabled(sb, client_uuid: str) -> bool:
+    """Per-client feature flag (`core_client_truth.client_truth.tracking_single_rpc_enabled`), default False, cached 60s."""
+    import time as _time
+    now_m = _time.monotonic()
+    with _SINGLE_RPC_LOCK:
+        entry = _SINGLE_RPC_FLAG_CACHE.get(client_uuid)
+        if entry and entry[0] > now_m:
+            return entry[1]
+    enabled = False
+    try:
+        crow = sb.table("clients").select("client_id").eq("id", client_uuid).limit(1).execute().data or []
+        slug = crow[0].get("client_id") if crow else None
+        if slug:
+            trow = (
+                sb.table("core_client_truth")
+                .select("client_truth")
+                .eq("client_id", slug)
+                .order("created_at", desc=True)
+                .limit(1)
+                .execute()
+            ).data or []
+            if trow and isinstance(trow[0].get("client_truth"), dict):
+                enabled = bool(trow[0]["client_truth"].get("tracking_single_rpc_enabled"))
+    except Exception:
+        enabled = False
+    with _SINGLE_RPC_LOCK:
+        _SINGLE_RPC_FLAG_CACHE[client_uuid] = (now_m + _SINGLE_RPC_CACHE_TTL_S, enabled)
+    return enabled
+
+
+def _build_rpc_event_payload(client_uuid: str, event, request_meta: Optional[dict]) -> dict:
+    extra_props: dict = dict(getattr(event, "properties", None) or {})
+    if getattr(event, "gclid", None):
+        extra_props["gclid"] = event.gclid
+    if getattr(event, "ga_client_id", None):
+        extra_props["ga_client_id"] = event.ga_client_id
+    if getattr(event, "fbclid", None):
+        extra_props["fbclid"] = event.fbclid
+
+    consent_analytics, consent_advertising = extract_consent(event)
+    return {
+        "event_id": getattr(event, "event_id", None),
+        "event_type": _EVENT_TYPE_MAP.get(event.event_name, event.event_name),
+        "session_id": getattr(event, "session_id", None),
+        "visitor_cookie_id": getattr(event, "visitor_cookie_id", None),
+        "url": getattr(event, "url", None),
+        "referrer": getattr(event, "referrer", None),
+        "utm_source": getattr(event, "utm_source", None),
+        "utm_medium": getattr(event, "utm_medium", None),
+        "utm_campaign": getattr(event, "utm_campaign", None),
+        "utm_content": getattr(event, "utm_content", None),
+        "utm_term": getattr(event, "utm_term", None),
+        "fbp": getattr(event, "fbp", None),
+        "fbc": getattr(event, "fbc", None),
+        "gbraid": getattr(event, "gbraid", None),
+        "wbraid": getattr(event, "wbraid", None),
+        "order_id": getattr(event, "order_id", None),
+        "product_id": getattr(event, "product_id", None),
+        "product_name": getattr(event, "product_name", None),
+        "product_price": (
+            getattr(event, "value", None)
+            if getattr(event, "value", None) is not None
+            else getattr(event, "product_price", None)
+        ),
+        "product_quantity": getattr(event, "product_quantity", None),
+        "product_category": getattr(event, "product_category", None),
+        "checkout_token": extract_checkout_token(event),
+        "variant_id": getattr(event, "variant_id", None),
+        "sku": getattr(event, "sku", None),
+        "gclid": getattr(event, "gclid", None),
+        "ga_session_id": getattr(event, "ga_session_id", None),
+        "consent_analytics": consent_analytics,
+        "consent_advertising": consent_advertising,
+        "event_source": extract_event_source(event),
+        "properties": extra_props,
+        "created_at": _occurred_iso(event),
+        "identity": _identity_signals(event, request_meta),
+    }
+
+
+def _try_ingest_single_rpc(
+    sb,
+    client_uuid: str,
+    event,
+    request_meta: Optional[dict],
+    counters: dict,
+    result: dict,
+) -> bool:
+    """Attempt single-RPC ingest (`ingest_tracking_event_v1`). Returns True on success, False to fall back."""
+    try:
+        payload = _build_rpc_event_payload(client_uuid, event, request_meta)
+        resp = tracking_db(
+            "db_ingest_rpc",
+            sb.rpc("ingest_tracking_event_v1", {"p_client_id": client_uuid, "p_event": payload}),
+        )
+        data = resp.data if resp is not None else None
+        if not isinstance(data, dict) or "duplicate" not in data:
+            return False
+        if data.get("duplicate"):
+            counters["events_deduplicated"] += 1
+            result["status"] = "duplicate"
+            return True
+        if data.get("session_created"):
+            counters["sessions_created"] += 1
+        elif getattr(event, "session_id", None):
+            counters["sessions_reused"] += 1
+        id_act = data.get("identity_action")
+        if id_act == "inserted":
+            counters["identities_created"] += 1
+        elif id_act == "updated":
+            counters["identities_linked"] += 1
+        _store_attribution_input(sb, client_uuid, event)
+        counters["events_inserted"] += 1
+        result["status"] = "accepted"
+        return True
+    except Exception as exc:
+        logger.warning("tracking_single_rpc_fallback client=%s: %s", client_uuid, exc)
+        return False
+
+
 def ingest_events(sb, client_uuid: str, events: list, request_meta: Optional[dict] = None) -> dict:
     """
     Ingest a list of TrackingEventIn objects for one client.
@@ -421,6 +554,11 @@ def ingest_events(sb, client_uuid: str, events: list, request_meta: Optional[dic
         result = {"event_id": eid}
         results.append(result)
         valid_events.append((event, result))
+
+    if len(valid_events) == 1 and _is_single_rpc_enabled(sb, client_uuid):
+        ev0, res0 = valid_events[0]
+        if _try_ingest_single_rpc(sb, client_uuid, ev0, request_meta, counters, res0):
+            return {**counters, "results": results}
 
     checked, existing = _batch_duplicates(sb, client_uuid, [event for event, _ in valid_events])
     for event, result in valid_events:

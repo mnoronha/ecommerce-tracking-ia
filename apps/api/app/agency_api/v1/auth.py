@@ -351,6 +351,7 @@ def invalidate_tracking_client_cache() -> None:
     with _tracking_lock:
         _tracking_clients.clear()
         _tracking_generation += 1
+    invalidate_tracking_token_cache()
 
 
 def _get_client_uuid_for_tracking(client_id: str) -> str | None:
@@ -434,8 +435,26 @@ def require_tracking_write() -> Callable:
                 detail=f"Scope '{ctx.scope}' is not permitted for tracking ingestion",
             )
 
-        # 2. Try tracking ingest token (DB lookup)
+        # 2. Try tracking ingest token (60s in-memory cache + DB lookup fallback)
+        import threading as _threading
+        import time as _time
         token_hash = _hashlib.sha256(token.encode()).hexdigest()
+        now_m = _time.monotonic()
+        cached_client_uuid = _get_cached_tracking_token(token_hash, now_m)
+        if cached_client_uuid is not None:
+            url_client_uuid = _get_cached_tracking_client_uuid(client_id, now_m)
+            if url_client_uuid is None:
+                with ingest_stage("tracking", "client_resolution"):
+                    url_client_uuid = _get_client_uuid_for_tracking(client_id)
+                if url_client_uuid:
+                    _set_cached_tracking_client_uuid(client_id, url_client_uuid, now_m)
+            if not url_client_uuid:
+                raise HTTPException(status_code=404, detail=f"Client '{client_id}' not found")
+            if url_client_uuid != cached_client_uuid:
+                raise HTTPException(status_code=403, detail="Token is not authorized for this client")
+            return AuthContext(scope="tracking_ingest", client_ids=[cached_client_uuid],
+                               tracking_client_uuid=cached_client_uuid)
+
         from ...database import get_supabase
         sb = get_supabase()
         try:
@@ -463,11 +482,65 @@ def require_tracking_write() -> Callable:
         if url_client_uuid != token_client_uuid:
             raise HTTPException(status_code=403, detail="Token is not authorized for this client")
 
+        _set_cached_tracking_token(token_hash, token_client_uuid, now_m)
+        _set_cached_tracking_client_uuid(client_id, url_client_uuid, now_m)
         _schedule_tracking_token_touch(background_tasks, token_client_uuid, token_hash)
         return AuthContext(scope="tracking_ingest", client_ids=[token_client_uuid],
                            tracking_client_uuid=token_client_uuid)
 
     return _dep
+
+
+_TRACKING_CACHE_TTL_S = 60.0
+_TRACKING_CACHE_LOCK = __import__("threading").Lock()
+_TRACKING_TOKEN_CACHE: dict[str, tuple[float, str]] = {}
+_TRACKING_CLIENT_UUID_CACHE: dict[str, tuple[float, str]] = {}
+
+
+def _get_cached_tracking_token(token_hash: str, now_m: float) -> Optional[str]:
+    with _TRACKING_CACHE_LOCK:
+        entry = _TRACKING_TOKEN_CACHE.get(token_hash)
+        if entry and entry[0] > now_m:
+            return entry[1]
+        _TRACKING_TOKEN_CACHE.pop(token_hash, None)
+        return None
+
+
+def _set_cached_tracking_token(token_hash: str, client_uuid: str, now_m: float) -> None:
+    with _TRACKING_CACHE_LOCK:
+        _TRACKING_TOKEN_CACHE[token_hash] = (now_m + _TRACKING_CACHE_TTL_S, client_uuid)
+
+
+def _get_cached_tracking_client_uuid(client_id: str, now_m: float) -> Optional[str]:
+    with _TRACKING_CACHE_LOCK:
+        entry = _TRACKING_CLIENT_UUID_CACHE.get(client_id)
+        if entry and entry[0] > now_m:
+            return entry[1]
+        _TRACKING_CLIENT_UUID_CACHE.pop(client_id, None)
+        return None
+
+
+def _set_cached_tracking_client_uuid(client_id: str, client_uuid: str, now_m: float) -> None:
+    with _TRACKING_CACHE_LOCK:
+        _TRACKING_CLIENT_UUID_CACHE[client_id] = (now_m + _TRACKING_CACHE_TTL_S, client_uuid)
+
+
+def invalidate_tracking_token_cache(
+    *,
+    client_uuid: Optional[str] = None,
+    token_hash: Optional[str] = None,
+) -> None:
+    """Invalidate cached tracking token entries when a token is rotated or revoked."""
+    with _TRACKING_CACHE_LOCK:
+        if token_hash:
+            _TRACKING_TOKEN_CACHE.pop(token_hash, None)
+        if client_uuid:
+            drop_keys = [k for k, v in _TRACKING_TOKEN_CACHE.items() if v[1] == client_uuid]
+            for k in drop_keys:
+                _TRACKING_TOKEN_CACHE.pop(k, None)
+        if not token_hash and not client_uuid:
+            _TRACKING_TOKEN_CACHE.clear()
+            _TRACKING_CLIENT_UUID_CACHE.clear()
 
 
 SCOPE_TRACKING_WRITE = require_tracking_write()
