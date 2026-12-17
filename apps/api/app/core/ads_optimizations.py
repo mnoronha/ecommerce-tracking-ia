@@ -840,7 +840,7 @@ def promote_phase2_to_action_queue(
         .execute()
     ).data or []
     truth_dict = truth_row[0].get("client_truth") if truth_row else {}
-    if client_id == "enutri" or (isinstance(truth_dict, dict) and truth_dict.get("media_optimizations_enabled") is False):
+    if isinstance(truth_dict, dict) and truth_dict.get("media_optimizations_enabled") is False:
         return {"client_id": client_id, "promoted_count": 0, "skipped_reason": "media_optimizations_disabled", "action_keys": []}
 
     preview = load_phase2_preview(client_uuid, client_id, sb=db)
