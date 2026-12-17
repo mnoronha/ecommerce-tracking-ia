@@ -454,6 +454,7 @@ def evaluate_ad_assets_and_sitelinks(
     *,
     broken_urls: Optional[set[str]] = None,
     active_campaign_names: Optional[dict[str, str]] = None,
+    campaign_channel_types: Optional[dict[str, str]] = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """(c) Audit RSA strength, PMax asset group completeness (video/images), and extensions/sitelinks."""
     broken = {str(u).strip() for u in (broken_urls or set()) if u}
@@ -517,8 +518,13 @@ def evaluate_ad_assets_and_sitelinks(
                     })
 
     missing_extensions: list[dict[str, Any]] = []
+    ch_map = campaign_channel_types or {}
     for cid, cname in (active_campaign_names or {}).items():
         if _is_physical_store_campaign(cname):
+            continue
+        ctype = str(ch_map.get(cid) or "").upper()
+        clow = str(cname or "").lower()
+        if ctype in ("SHOPPING", "DEMAND_GEN") or "demand gen" in clow or "shopping" in clow:
             continue
         present = ext_by_camp.get(cid, set())
         missing = [t for t in ("SITELINK", "CALLOUT", "STRUCTURED_SNIPPET") if t not in present]
@@ -526,6 +532,7 @@ def evaluate_ad_assets_and_sitelinks(
             missing_extensions.append({
                 "campaign_id": cid,
                 "campaign_name": cname,
+                "channel_type": ctype or None,
                 "missing_types": missing,
                 "suggestion": f"Adicionar extensões ausentes ({', '.join(missing)}) na campanha '{cname}'.",
                 "ads_write": False,
@@ -651,6 +658,11 @@ def load_phase2_preview(
         for c in camp_rows
         if c.get("campaign_id") and c.get("campaign_name")
     }
+    camp_channels = {
+        str(c["campaign_id"]): str(c.get("channel_type") or "")
+        for c in camp_rows
+        if c.get("campaign_id")
+    }
     # Probe sitelink URLs read-only (HEAD/GET) for HTTP >= 400
     broken_urls: set[str] = set()
     try:
@@ -675,6 +687,7 @@ def load_phase2_preview(
         assets_data,
         broken_urls=broken_urls,
         active_campaign_names=active_camps,
+        campaign_channel_types=camp_channels,
     )
 
     pmax_themes = fetch_pmax_search_themes(g_cid, rtok) if (g_cid and rtok) else []
@@ -697,4 +710,126 @@ def load_phase2_preview(
         "c_assets_and_sitelinks": assets_audit,
         "d_pmax_themes_collected_count": len(pmax_themes),
         "d_pmax_cross_themes": cross_themes,
+    }
+
+
+def promote_phase2_to_action_queue(
+    client_uuid: str,
+    client_id: str,
+    *,
+    sb=None,
+) -> dict[str, Any]:
+    """Promote Phase 2 Google Ads optimization findings (a, b, c — never d) to `internal_action_queue`."""
+    db = sb or get_supabase()
+    preview = load_phase2_preview(client_uuid, client_id, sb=db)
+    if preview.get("error"):
+        return preview
+
+    existing_rows = paginate_query(
+        lambda: (
+            db.table("internal_action_queue")
+            .select("action_key, state")
+            .eq("client_id", client_uuid)
+            .eq("subject_type", "google_ads_optimization")
+            .order("action_key")
+        ),
+        order_by=None,
+    )
+    existing_state = {str(r["action_key"]): str(r.get("state") or "PENDING_REVIEW") for r in existing_rows}
+
+    upserts: list[dict[str, Any]] = []
+    client_label = "LK" if client_id == "lk-sneakers" else client_id.upper()
+
+    # (b) Budget lost on high-ROAS campaigns
+    b_list = preview.get("b_budget_lost") or []
+    if b_list:
+        akey = "ads_opt:budget_lost"
+        upserts.append({
+            "client_id": client_uuid,
+            "action_key": akey,
+            "subject_type": "google_ads_optimization",
+            "subject_id": "budget_lost",
+            "state": existing_state.get(akey, "PENDING_REVIEW"),
+            "evidence": {
+                "rule_code": "ADS_BUDGET_LOST",
+                "title": "Aumentar orçamento das campanhas limitadas com ROAS alto",
+                "recommendation": "Aumentar ~20% por semana, acompanhar ROAS e parcela perdida; medir em 14/30 dias.",
+                "owner": f"NoroLabs (alinhar verba com a {client_label})",
+                "severity": "HIGH",
+                "campaigns": b_list,
+                "ads_write": False,
+            },
+        })
+
+    # (c) Broken sitelinks
+    c_data = preview.get("c_assets_and_sitelinks") or {}
+    broken = c_data.get("broken_sitelinks") or []
+    if broken:
+        akey = "ads_opt:broken_sitelinks"
+        upserts.append({
+            "client_id": client_uuid,
+            "action_key": akey,
+            "subject_type": "google_ads_optimization",
+            "subject_id": "broken_sitelinks",
+            "state": existing_state.get(akey, "PENDING_REVIEW"),
+            "evidence": {
+                "rule_code": "ADS_BROKEN_SITELINK",
+                "title": "Corrigir sitelink quebrado imediatamente",
+                "recommendation": "Corrigir URL certa e nome do sitelink (ex.: 'Yeezy' em vez de 'Yezzy' /collections/yeezy).",
+                "owner": "NoroLabs",
+                "severity": "HIGH",
+                "sitelinks": broken,
+                "ads_write": False,
+            },
+        })
+
+    # (c) Missing extensions (excluding SHOPPING and DEMAND_GEN)
+    missing_ext = c_data.get("missing_extensions") or []
+    if missing_ext:
+        akey = "ads_opt:missing_extensions"
+        upserts.append({
+            "client_id": client_uuid,
+            "action_key": akey,
+            "subject_type": "google_ads_optimization",
+            "subject_id": "missing_extensions",
+            "state": existing_state.get(akey, "PENDING_REVIEW"),
+            "evidence": {
+                "rule_code": "ADS_MISSING_EXTENSION",
+                "title": "Adicionar extensões ausentes nas campanhas",
+                "recommendation": "Adicionar sitelinks, frases de destaque (callout) e snippets estruturados nas campanhas Search/PMax elegíveis.",
+                "owner": "NoroLabs",
+                "severity": "MEDIUM",
+                "campaigns": missing_ext,
+                "ads_write": False,
+            },
+        })
+
+    # (a) January liquidation promotion question
+    promo = (preview.get("a_promotions") or {}).get("finding")
+    if promo:
+        akey = "ads_opt:january_promotion"
+        upserts.append({
+            "client_id": client_uuid,
+            "action_key": akey,
+            "subject_type": "google_ads_optimization",
+            "subject_id": "january_promotion",
+            "state": existing_state.get(akey, "PENDING_REVIEW"),
+            "evidence": {
+                "rule_code": "ADS_JANUARY_PROMO",
+                "title": f"A {client_label} fará promoção na liquidação de janeiro? Se sim, cadastrar promoção no Merchant/Google Ads até 05/01",
+                "recommendation": f"Confirmar com a {client_label} e, se positivo, cadastrar promoção no Google Merchant Center e recurso de promoção no Google Ads até 05/01.",
+                "owner": client_label,
+                "severity": "MEDIUM",
+                "event": promo,
+                "ads_write": False,
+            },
+        })
+
+    if upserts:
+        db.table("internal_action_queue").upsert(upserts, on_conflict="client_id,action_key").execute()
+
+    return {
+        "client_id": client_id,
+        "promoted_count": len(upserts),
+        "action_keys": [u["action_key"] for u in upserts],
     }
