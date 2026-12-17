@@ -78,6 +78,14 @@ def normalize_action_queue_item(
         owner = evidence.get("owner")
         sev_raw = str(evidence.get("severity") or "MEDIUM").upper()
         severity = sev_raw if sev_raw in _SEVERITY_RANK else "MEDIUM"
+    elif subject_type == "google_ads_optimization":
+        rc = str(evidence.get("rule_code") or "ADS_OPTIMIZATION")
+        rules = [rc]
+        title = str(evidence.get("title") or subject_id)
+        recommendation = str(evidence.get("recommendation") or "")
+        owner = str(evidence.get("owner") or "NoroLabs")
+        sev_raw = str(evidence.get("severity") or "MEDIUM").upper()
+        severity = sev_raw if sev_raw in _SEVERITY_RANK else "MEDIUM"
     else:
         rules_dict = dict(evidence.get("rules")) if isinstance(evidence.get("rules"), dict) else {}
         impact_sum = 0.0
@@ -635,6 +643,7 @@ def build_grouped_tasks(
     op06_items: list[dict[str, Any]] = []
     op01_02_items: list[dict[str, Any]] = []
     ai_presence_items: list[dict[str, Any]] = []
+    ads_opt_items: list[dict[str, Any]] = []
     other_items: list[dict[str, Any]] = []
     grouped_keys: set[str] = set()
 
@@ -645,6 +654,10 @@ def build_grouped_tasks(
         rules = set(it.get("rules") or [])
         if "AI_PRESENCE" in rules:
             ai_presence_items.append(it)
+            grouped_keys.add(akey)
+            continue
+        if rules & {"ADS_BUDGET_LOST", "ADS_BROKEN_SITELINK", "ADS_MISSING_EXTENSION", "ADS_JANUARY_PROMO"}:
+            ads_opt_items.append(it)
             grouped_keys.add(akey)
             continue
 
@@ -889,6 +902,111 @@ def build_grouped_tasks(
             "items": outside_items,
             "ads_write": False,
         }))
+
+    for aitem in ads_opt_items:
+        arules = set(aitem.get("rules") or [])
+        aev = aitem.get("evidence") or {}
+        if "ADS_BUDGET_LOST" in arules:
+            camps = aev.get("campaigns") or []
+            desc_camps = "; ".join(
+                f"{c.get('campaign_name')} ({c.get('budget_lost_is_pct')}% perdido, ROAS {c.get('roas_30d')}×)"
+                for c in camps
+            )
+            tasks.append(_with_exec({
+                "group_key": "ads_opt_budget_lost",
+                "title": aitem.get("title") or "Aumentar orçamento das campanhas limitadas com ROAS alto",
+                "description": desc_camps or "Campanhas com parcela de impressões perdida por orçamento e ROAS acima do equilíbrio.",
+                "channel": "Google Ads",
+                "account_label": f"Google {g_cid}",
+                "campaign_type": "Orçamento diário (Shopping / PMax)",
+                "steps": [
+                    "Alinhar disponibilidade de verba com o cliente antes de alterar orçamentos.",
+                    "Aumentar o orçamento diário em ~20% por semana nas campanhas listadas.",
+                    "Acompanhar ROAS e parcela de impressões perdida por orçamento semanalmente.",
+                ],
+                "why": desc_camps or "Campanhas limitadas por orçamento com retorno alto.",
+                "how_to_measure": "Parcela de impressões perdida por orçamento, cliques, receita e ROAS em 14 e 30 dias.",
+                "owner": aitem.get("owner") or "NoroLabs",
+                "impact_band": "HIGH",
+                "impact_band_label": _BAND_LABEL["HIGH"],
+                "_agg_weight": 75000.0,
+                "items_count": len(camps) or 1,
+                "asset_groups": [],
+                "items": [aitem],
+                "ads_write": False,
+            }))
+        elif "ADS_BROKEN_SITELINK" in arules:
+            slinks = aev.get("sitelinks") or []
+            tasks.append(_with_exec({
+                "group_key": "ads_opt_broken_sitelink",
+                "title": aitem.get("title") or "Corrigir sitelink quebrado imediatamente",
+                "description": "Sitelink ativo apontando para URL com erro HTTP ≥ 400.",
+                "channel": "Google Ads",
+                "account_label": f"Google {g_cid}",
+                "campaign_type": "Extensões de Search (Sitelink)",
+                "steps": [
+                    "Abrir a extensão de sitelink na campanha afetada (ex.: 'Yezzy' → /collections/yeezy).",
+                    "Corrigir a URL de destino para uma página ativa da loja e ajustar o texto para 'Yeezy'.",
+                    "Confirmar status aprovado e HTTP 200 na URL final.",
+                ],
+                "why": f"{len(slinks)} sitelink(s) ativo(s) retornando erro ao clicar.",
+                "how_to_measure": "Sitelink com URL válida (HTTP 200) e sem erros na próxima verificação.",
+                "owner": aitem.get("owner") or "NoroLabs",
+                "impact_band": "HIGH",
+                "impact_band_label": _BAND_LABEL["HIGH"],
+                "_agg_weight": 65000.0,
+                "items_count": len(slinks) or 1,
+                "asset_groups": [],
+                "items": [aitem],
+                "ads_write": False,
+            }))
+        elif "ADS_MISSING_EXTENSION" in arules:
+            mcamps = aev.get("campaigns") or []
+            tasks.append(_with_exec({
+                "group_key": "ads_opt_missing_extensions",
+                "title": aitem.get("title") or "Adicionar extensões ausentes nas campanhas",
+                "description": "Campanhas Search/PMax sem sitelinks, frases de destaque (callout) ou snippets estruturados.",
+                "channel": "Google Ads",
+                "account_label": f"Google {g_cid}",
+                "campaign_type": "Recursos / Extensões (Search / PMax)",
+                "steps": [
+                    "Revisar as campanhas elegíveis listadas (Shopping e Demand Gen já filtrados).",
+                    "Adicionar sitelinks, callouts e snippets estruturados respeitando políticas e travas do cliente.",
+                ],
+                "why": f"{len(mcamps)} campanhas Search/PMax ativas estão sem todas as extensões recomendadas.",
+                "how_to_measure": "CTR e taxa de cliques das campanhas em 14 e 30 dias.",
+                "owner": aitem.get("owner") or "NoroLabs",
+                "impact_band": "MEDIUM",
+                "impact_band_label": _BAND_LABEL["MEDIUM"],
+                "_agg_weight": 20000.0,
+                "items_count": len(mcamps) or 1,
+                "asset_groups": [],
+                "items": [aitem],
+                "ads_write": False,
+            }))
+        elif "ADS_JANUARY_PROMO" in arules:
+            tasks.append(_with_exec({
+                "group_key": "ads_opt_january_promo",
+                "title": aitem.get("title") or "Promoção na liquidação de janeiro",
+                "description": "Confirmar se haverá promoção de liquidação de janeiro (05/01–20/01) para ativar no Merchant e Google Ads.",
+                "channel": "Google Merchant Center + Google Ads",
+                "account_label": f"Merchant {mc_id} · Google {g_cid}",
+                "campaign_type": "Calendário comercial (Liquidação de Janeiro)",
+                "steps": [
+                    "Confirmar com o cliente se haverá campanha/cupom de liquidação de janeiro.",
+                    "Se sim, cadastrar a promoção no Merchant Center e o recurso de promoção no Google Ads até 05/01.",
+                ],
+                "why": "Nenhuma promoção ativa encontrada no Google Ads/Merchant para a janela de 05/01 a 20/01.",
+                "how_to_measure": "Promoção aprovada e ativa antes de 05/01.",
+                "owner": aitem.get("owner") or "Cliente",
+                "impact_band": "MEDIUM",
+                "impact_band_label": _BAND_LABEL["MEDIUM"],
+                "_agg_weight": 25000.0,
+                "items_count": 1,
+                "asset_groups": [],
+                "items": [aitem],
+                "ads_write": False,
+            }))
 
     if ai_presence_items:
         band = _max_band(ai_presence_items)

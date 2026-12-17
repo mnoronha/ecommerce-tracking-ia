@@ -131,11 +131,13 @@ def test_phase2_january_promotions_budget_assets_and_pmax_themes():
             "campaign_extensions": [{"campaign_id": "1", "campaign_name": "Search", "field_type": "SITELINK", "link_text": "Ofertas", "final_urls": ["https://lk.com/404"]}],
         },
         broken_urls={"https://lk.com/404"},
-        active_campaign_names={"1": "Search"},
+        active_campaign_names={"1": "Search", "4": "NL Shopping Sneakers", "5": "[NL] Demand Gen"},
+        campaign_channel_types={"1": "SEARCH", "4": "SHOPPING", "5": "DEMAND_GEN"},
     )
     assert len(assets["weak_rsa"]) == 1
     assert "sem vídeo (YouTube)" in assets["incomplete_pmax_groups"][0]["gaps"]
     assert len(assets["broken_sitelinks"]) == 1
+    assert [m["campaign_id"] for m in assets["missing_extensions"]] == ["1"]
     assert assets["missing_extensions"][0]["missing_types"] == ["CALLOUT", "STRUCTURED_SNIPPET"]
 
     themes = evaluate_pmax_cross_campaign_themes(
