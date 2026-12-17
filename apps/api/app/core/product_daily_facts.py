@@ -1915,7 +1915,7 @@ def promote_op07_shadow_to_queue(
             db.table("internal_action_queue")
             .select("action_key, state, evidence")
             .eq("client_id", client_uuid)
-            .eq("subject_type", "ai_presence_prompt")
+            .eq("subject_type", "presence_finding")
             .order("action_key")
         ),
         order_by=None,
@@ -1946,7 +1946,7 @@ def promote_op07_shadow_to_queue(
         upserts.append({
             "client_id": client_uuid,
             "action_key": akey,
-            "subject_type": "ai_presence_prompt",
+            "subject_type": "presence_finding",
             "subject_id": sid,
             "state": state,
             "evidence": ev,

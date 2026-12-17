@@ -72,20 +72,19 @@ def normalize_action_queue_item(
     regulatory_review = bool(evidence.get("regulatory_review"))
 
     if subject_type == "presence_finding":
-        rules = ["AI_PRESENCE"]
-        title = str(evidence.get("summary") or subject_id)
-        recommendation = evidence.get("recommendation")
-        owner = evidence.get("owner")
-        sev_raw = str(evidence.get("severity") or "MEDIUM").upper()
-        severity = sev_raw if sev_raw in _SEVERITY_RANK else "MEDIUM"
-    elif subject_type == "ai_presence_prompt":
-        rules = ["OP-07"]
-        title = str(evidence.get("title") or subject_id)
-        recommendation = str(
-            evidence.get("recommendation")
-            or "Conteúdo, SEO da página, feed ou presença off-site para responder à consulta sem marca."
-        )
-        owner = str(evidence.get("owner") or "NoroLabs")
+        if str(evidence.get("rule_code") or "") == "OP-07":
+            rules = ["OP-07"]
+            title = str(evidence.get("title") or subject_id)
+            recommendation = str(
+                evidence.get("recommendation")
+                or "Conteúdo, SEO da página, feed ou presença off-site para responder à consulta sem marca."
+            )
+            owner = str(evidence.get("owner") or "NoroLabs")
+        else:
+            rules = ["AI_PRESENCE"]
+            title = str(evidence.get("summary") or subject_id)
+            recommendation = evidence.get("recommendation")
+            owner = evidence.get("owner")
         sev_raw = str(evidence.get("severity") or "MEDIUM").upper()
         severity = sev_raw if sev_raw in _SEVERITY_RANK else "MEDIUM"
     elif subject_type == "google_ads_optimization":
