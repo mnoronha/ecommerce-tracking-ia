@@ -487,7 +487,7 @@ def test_background_touch_failure_keeps_inserted_events_and_is_throttled(monkeyp
             assert response.status_code == 200
             assert response.json()["events_inserted"] == 1
     assert client_query.execute.call_count == 1
-    assert token_query.execute.call_count == 2
+    assert token_query.execute.call_count == 1
     assert touch.call_count == 1
     assert [row["event_id"] for row in ingestion_db.inserts["tracking_events"]] == ["event-one", "event-two"]
     assert "tracking_token_last_used_failed" in caplog.text
