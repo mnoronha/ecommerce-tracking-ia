@@ -612,13 +612,18 @@ def _load_sellable_outside_feed(
     return out
 
 
+_GENERIC_TITLE_PREFIXES = {"tênis", "tenis", "camiseta", "camisa", "jaqueta", "calça", "calca", "boné", "bone", "meia", "suplemento", "dieta"}
+
+
 def _brand_asset_group(title: str) -> str:
-    low = (title or "").lower()
-    if "salomon" in low or "xt-6" in low:
-        return "Salomon XT-6"
-    if "onitsuka" in low or "mexico 66" in low:
-        return "Onitsuka Mexico 66"
-    return "Outras marcas"
+    """Derive asset group label dynamically from the client's own product title (never hardcoded client brands)."""
+    tokens = [t.strip(",.-|/()[]") for t in (title or "").split() if t.strip(",.-|/()[]")]
+    cleaned = [t for t in tokens if t.lower() not in _GENERIC_TITLE_PREFIXES]
+    if not cleaned:
+        return "Principais produtos"
+    if len(cleaned) >= 2:
+        return f"{cleaned[0]} {cleaned[1]}"
+    return cleaned[0]
 
 
 def build_grouped_tasks(
@@ -734,26 +739,27 @@ def build_grouped_tasks(
             groups.setdefault(pit["asset_group"], []).append(pit)
         band = _max_band(pmax_items)
         steps = [
-            "Google Ads: criar campanha PMax 'Mais vendidos' com orçamento próprio e grupos por marca (Item ID / custom_label).",
-            "Excluir da listagem produtos com OP-02 ativo ou OP-01 por falta de tamanhos principais.",
-            "Merchant Center: aplicar custom_label via feed suplementar (não sobrescrever regra da Simprosys).",
+            "Google Ads: criar campanha PMax 'Mais vendidos' com orçamento próprio e grupos por produto/linha (Item ID / custom_label).",
+            "Excluir da listagem produtos com OP-02 ativo ou OP-01 por falta de estoque/grade principal.",
+            "Merchant Center: aplicar custom_label via feed suplementar (não sobrescrever regra do feed principal).",
             "Meta Ads: criar/separar conjunto 'Mais vendidos' dentro de campanha de Catálogo Advantage+.",
         ]
         if has_op08_in_pmax:
             steps.append(
-                "Para os produtos com título fraco (OP-08) nesta lista, ajustar o título no feed incluindo gênero e material (sem criar tarefa separada)."
+                "Para os produtos com título fraco (OP-08) nesta lista, ajustar o título no feed incluindo os atributos ausentes (sem criar tarefa separada)."
             )
+        group_names_preview = "; ".join(list(groups.keys())[:4]) or "grupos por produto"
         tasks.append(_with_exec({
             "group_key": "pmax_bestsellers",
             "title": "Criar campanha PMax 'Mais vendidos' + Catálogo Meta Advantage+",
             "description": (
                 "Escalar produtos campeões de venda sem mídia dedicada, excluindo itens com OP-02 ativo "
-                "ou OP-01 por falta de numerações principais."
+                "ou OP-01 por falta de estoque/grade principal."
             ),
             "channel": "Google Ads + Meta Ads",
             "account_label": f"Google {g_cid} · Meta {m_act}",
             "campaign_type": (
-                "Google: PMax própria com grupos de recursos por marca (Salomon XT-6; Onitsuka Mexico 66; Outras) "
+                f"Google: PMax própria com grupos de recursos ({group_names_preview}) "
                 "via filtro de Item ID ou custom_label | Meta: Catálogo Advantage+ com conjunto 'Mais vendidos'"
             ),
             "steps": steps,
@@ -883,12 +889,12 @@ def build_grouped_tasks(
             "group_key": "sellable_outside_feed",
             "title": "Incluir no Google os produtos vendáveis fora do feed",
             "description": "Produtos ativos na Shopify sem oferta vinculada no Google Merchant Center.",
-            "channel": "Google Merchant Center + Simprosys",
+            "channel": "Google Merchant Center + Feed da Loja",
             "account_label": f"Merchant {mc_id}",
             "campaign_type": "Feed principal / Shopping / PMax",
             "steps": [
-                "Validar se os produtos ativos fora do feed têm estoque e preço corretos na Shopify.",
-                "Verificar na Simprosys se há filtro ou regra excluindo esses produtos do envio ao Merchant.",
+                "Validar se os produtos ativos fora do feed têm estoque e preço corretos na loja.",
+                "Verificar na integração de feed da loja se há filtro ou regra excluindo esses produtos do envio ao Merchant.",
                 "Liberar a sincronização no feed e confirmar aprovação em Produtos no Merchant Center.",
             ],
             "why": f"{len(outside_items)} produtos ativos na loja estão sem oferta publicada no Google Merchant Center.",
@@ -937,16 +943,20 @@ def build_grouped_tasks(
             }))
         elif "ADS_BROKEN_SITELINK" in arules:
             slinks = aev.get("sitelinks") or []
+            sl_desc = "; ".join(
+                f"'{s.get('link_text')}' → {s.get('broken_url')} ({s.get('campaign_name')})"
+                for s in slinks[:3]
+            ) or "Sitelink ativo retornando erro HTTP ≥ 400."
             tasks.append(_with_exec({
                 "group_key": "ads_opt_broken_sitelink",
                 "title": aitem.get("title") or "Corrigir sitelink quebrado imediatamente",
-                "description": "Sitelink ativo apontando para URL com erro HTTP ≥ 400.",
+                "description": sl_desc,
                 "channel": "Google Ads",
                 "account_label": f"Google {g_cid}",
                 "campaign_type": "Extensões de Search (Sitelink)",
                 "steps": [
-                    "Abrir a extensão de sitelink na campanha afetada (ex.: 'Yezzy' → /collections/yeezy).",
-                    "Corrigir a URL de destino para uma página ativa da loja e ajustar o texto para 'Yeezy'.",
+                    f"Abrir os sitelinks com erro nas campanhas afetadas: {sl_desc}.",
+                    "Corrigir a URL de destino para uma página ativa da loja e revisar o texto do sitelink.",
                     "Confirmar status aprovado e HTTP 200 na URL final.",
                 ],
                 "why": f"{len(slinks)} sitelink(s) ativo(s) retornando erro ao clicar.",
@@ -1098,20 +1108,20 @@ def build_grouped_tasks(
             "group_key": "ads_cancellations_gsf",
             "title": "Entender cancelamentos/reembolsos e ajustar conversões do Google Ads",
             "description": (
-                "Investigar motivos de cancelamento/reembolso com o cliente e evitar que a meta primária do Google Ads "
-                "(Simprosys GSF na página de obrigado) otimize lances em cima de pedidos cancelados."
+                "Investigar motivos de cancelamento/reembolso com o cliente e evitar que a meta primária de compra do Google Ads "
+                "otimize lances em cima de pedidos cancelados."
             ),
-            "channel": "Shopify + Google Ads (Simprosys GSF)",
+            "channel": "Loja + Google Ads",
             "account_label": f"Google {g_cid}",
-            "campaign_type": "Conversão primária (Purchase - GSF) / Qualidade de pedidos",
+            "campaign_type": "Conversão primária de compra / Qualidade de pedidos",
             "steps": [
                 "Revisar com o cliente os cancelamentos por desistência/troca ('customer') e cartão recusado ('declined'), separando trocas de pedidos perdidos.",
-                "Validar que a conversão primária 'Purchase - Primary Goal - Data-driven - GSF' dispara no thank-you client-side e inclui pedidos cancelados posteriormente.",
+                "Validar se a conversão primária de compra dispara na página de obrigado e inclui pedidos cancelados posteriormente.",
                 "Avaliar envio de retração/ajuste de conversões canceladas via Google Ads API ou migração para conversão server-side apenas de pedidos pagos.",
             ],
             "why": (
                 f"{canc_7d} de {ord_created_7d} pedidos ({canc_pct}%) em 7 dias foram reembolsados/cancelados; "
-                "a meta primária (Simprosys GSF) contabiliza esses pedidos na otimização."
+                "a meta primária de compra pode estar contabilizando esses pedidos na otimização."
             ),
             "how_to_measure": (
                 "Redução da diferença entre conversões no Google Ads e pedidos pagos líquidos em 14 e 30 dias, "

@@ -184,7 +184,7 @@ def test_impact_bands_and_grouped_tasks_exclude_op01_op02_from_pmax():
     ])
     by_key = {t["group_key"]: t for t in tasks}
     assert by_key["pmax_bestsellers"]["items_count"] == 2
-    assert {ag["name"] for ag in by_key["pmax_bestsellers"]["asset_groups"]} == {"Salomon XT-6", "Onitsuka Mexico 66"}
+    assert {ag["name"] for ag in by_key["pmax_bestsellers"]["asset_groups"]} == {"Salomon XT-6", "Onitsuka Tiger"}
     assert by_key["pmax_bestsellers"]["impact_band_label"] == "Alto"
     assert by_key["feed_gtin_fix"]["items_count"] == 1
     assert by_key["op01_op02_review"]["items_count"] == 2
@@ -258,7 +258,7 @@ def test_ga4_capture_alerts_pagbrasil_and_cancellations_tasks():
 
     assert "ads_cancellations_gsf" in by_key
     assert by_key["ads_cancellations_gsf"]["title"] == "Entender cancelamentos/reembolsos e ajustar conversões do Google Ads"
-    assert by_key["ads_cancellations_gsf"]["channel"] == "Shopify + Google Ads (Simprosys GSF)"
+    assert by_key["ads_cancellations_gsf"]["channel"] == "Loja + Google Ads"
 
 
 def test_pixel_paused_status_from_core_data_sources():
@@ -285,7 +285,7 @@ def test_op08_merged_into_pmax_bestsellers_without_separate_task():
     )
     assert len(tasks) == 1
     assert tasks[0]["group_key"] == "pmax_bestsellers"
-    assert any("gênero e material" in st for st in tasks[0]["steps"])
+    assert any("atributos ausentes" in st for st in tasks[0]["steps"])
     assert tasks[0]["items"][0]["has_op08"] is True
 
 
@@ -327,3 +327,46 @@ def test_op06_price_competitiveness_normalized_and_grouped_for_enutri():
     assert task["items"][0]["evidence"]["rules"]["OP-06"]["price"] == 150.0
     assert task["items"][0]["evidence"]["rules"]["OP-06"]["benchmark_price"] == 120.0
     assert task["items"][0]["evidence"]["rules"]["OP-06"]["price_diff_pct"] == 25.0
+
+
+def test_command_center_zero_cross_client_leakage():
+    """Garante que o Command Center de um cliente nunca contenha marcas/produtos/termos de outro."""
+    import json
+    from app.core.command_center import build_grouped_tasks, normalize_action_queue_item
+
+    enutri_item = normalize_action_queue_item({
+        "action_key": "shopify_product:7678123147456",
+        "subject_type": "shopify_product",
+        "subject_id": "7678123147456",
+        "state": "PENDING_REVIEW",
+        "evidence": {"rules": {"OP-05": {"title": "Novasource Senior 1L", "estimated_impact_brl": 285.94}}},
+    })
+    enutri_item["impact_band"] = "HIGH"
+    enutri_item["impact_band_label"] = "Alto"
+    outside_enutri = [{"action_key": "outside:1", "subject_type": "shopify_product", "subject_id": "1", "title": "Fresubin 2 Kcal", "impact_band": "MEDIUM", "impact_band_label": "Médio"}]
+    enutri_tasks = build_grouped_tasks(
+        [enutri_item],
+        sellable_outside_feed=outside_enutri,
+        account_meta={"client_id": "enutri", "google_ads_customer_id": "999", "meta_ad_account_id": "act_999", "merchant_center_id": "113495131"},
+        tracking_status={"orders_created_7d": 50, "cancelled_or_refunded_7d": 6},
+    )
+    enutri_blob = json.dumps(enutri_tasks, ensure_ascii=False).lower()
+    for forbidden in ("salomon", "onitsuka", "mexico 66", "yeezy", "yezzy", "simprosys", "lk-sneakers"):
+        assert forbidden not in enutri_blob, f"Vazamento de '{forbidden}' no Command Center da Enutri!"
+
+    lk_item = normalize_action_queue_item({
+        "action_key": "shopify_product:8924520415454",
+        "subject_type": "shopify_product",
+        "subject_id": "8924520415454",
+        "state": "PENDING_REVIEW",
+        "evidence": {"rules": {"OP-05": {"title": "Tênis Onitsuka Tiger Mexico 66", "estimated_impact_brl": 2495.99}}},
+    })
+    lk_item["impact_band"] = "HIGH"
+    lk_item["impact_band_label"] = "Alto"
+    lk_tasks = build_grouped_tasks(
+        [lk_item],
+        account_meta={"client_id": "lk-sneakers", "google_ads_customer_id": "162-897-1213", "meta_ad_account_id": "act_124", "merchant_center_id": "612630830"},
+    )
+    lk_blob = json.dumps(lk_tasks, ensure_ascii=False).lower()
+    for forbidden in ("fresubin", "novasource", "nutren", "enutri"):
+        assert forbidden not in lk_blob, f"Vazamento de '{forbidden}' no Command Center da LK!"
