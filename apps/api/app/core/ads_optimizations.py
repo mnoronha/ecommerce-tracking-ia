@@ -959,3 +959,194 @@ def promote_phase2_to_action_queue(
         "promoted_count": len(upserts),
         "action_keys": [u["action_key"] for u in upserts],
     }
+
+
+# ── Phase 3: Filtered Google Ads Recommendations (read-only) ──────────────────
+
+_DISCARDED_GOOGLE_REC_TYPES: dict[str, str] = {
+    "CAMPAIGN_BUDGET": "Aumento de orçamento sem evidência de ROAS/equilíbrio (já avaliado pelo motor próprio).",
+    "FORECASTING_CAMPAIGN_BUDGET": "Projeção de aumento de orçamento descartada.",
+    "MARGINAL_ROI_CAMPAIGN_BUDGET": "Sugestão automática de orçamento descartada.",
+    "MOVE_UNUSED_BUDGET": "Realocação automática de orçamento descartada.",
+    "MAXIMIZE_CLICKS_OPT_IN": "Estratégia de lances focada em cliques sem controle de retorno.",
+    "MAXIMIZE_CONVERSIONS_OPT_IN": "Troca automática de estratégia de lances sem validação humana.",
+    "TARGET_CPA_OPT_IN": "Alteração automática de lance descartada.",
+    "SET_TARGET_CPA": "Alteração automática de CPA-alvo descartada.",
+    "TARGET_ROAS_OPT_IN": "Alteração automática de lance descartada.",
+    "FORECASTING_SET_TARGET_ROAS": "Alteração automática de ROAS-alvo descartada.",
+    "ENHANCED_CPC_OPT_IN": "Alteração automática de lance descartada.",
+    "USE_BROAD_MATCH_KEYWORD": "Expansão para correspondência ampla aumenta desperdício.",
+    "KEYWORD_MATCH_TYPE": "Expansão de correspondência de palavras-chave descartada.",
+    "DISPLAY_EXPANSION_OPT_IN": "Expansão automática para Rede de Display descartada.",
+    "SEARCH_PARTNERS_OPT_IN": "Expansão automática para Parceiros de Pesquisa descartada.",
+    "UPGRADE_LOCAL_CAMPAIGN_TO_PERFORMANCE_MAX": "Migração automática de campanha descartada.",
+    "OPTIMIZE_AD_ROTATION": "Ajuste automático de rotação sem evidência.",
+}
+
+_KEPT_GOOGLE_REC_LABELS: dict[str, str] = {
+    "RESPONSIVE_SEARCH_AD_IMPROVE_AD_STRENGTH": "Melhorar força do anúncio responsivo de pesquisa",
+    "IMPROVE_PERFORMANCE_MAX_AD_STRENGTH": "Melhorar força dos recursos da campanha PMax",
+    "IMPROVE_DEMAND_GEN_AD_STRENGTH": "Melhorar força dos anúncios Demand Gen",
+    "RESPONSIVE_SEARCH_AD_ASSET": "Completar recursos de anúncio responsivo de pesquisa",
+    "RESPONSIVE_SEARCH_AD": "Adicionar anúncio responsivo de pesquisa",
+    "TEXT_AD": "Atualizar anúncio de texto",
+    "SITELINK_ASSET": "Adicionar sitelinks recomendados",
+    "SITELINK_EXTENSION": "Adicionar extensões de sitelink",
+    "CALLOUT_ASSET": "Adicionar frases de destaque (callout)",
+    "CALLOUT_EXTENSION": "Adicionar extensões de destaque",
+    "STRUCTURED_SNIPPET_ASSET": "Adicionar snippets estruturados",
+    "SHOPPING_ADD_GTIN": "Corrigir GTIN ausente no feed Shopping",
+    "SHOPPING_ADD_COLOR": "Adicionar atributo de cor no feed Shopping",
+    "SHOPPING_ADD_GENDER": "Adicionar atributo de gênero no feed Shopping",
+    "SHOPPING_ADD_SIZE": "Adicionar atributo de tamanho no feed Shopping",
+    "SHOPPING_ADD_AGE_GROUP": "Adicionar faixa etária no feed Shopping",
+    "SHOPPING_FIX_DISAPPROVED_PRODUCTS": "Corrigir produtos reprovados no Merchant",
+    "SHOPPING_FIX_SUSPENDED_MERCHANT_CENTER_ACCOUNT": "Resolver suspensão de conta Merchant",
+    "ENHANCED_CONVERSIONS": "Revisar conversões otimizadas",
+    "FIX_CONVERSION_TRACKING": "Corrigir rastreamento de conversões",
+}
+
+
+def filter_google_recommendations_phase3(
+    raw_recommendations: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Filter raw Google Ads recommendations, discarding spend/bidding bloat without evidence."""
+    kept: list[dict[str, Any]] = []
+    discarded: list[dict[str, Any]] = []
+    for rec in raw_recommendations:
+        if rec.get("dismissed") is True:
+            continue
+        rtype = str(rec.get("type") or "UNKNOWN").upper()
+        if rtype in _DISCARDED_GOOGLE_REC_TYPES:
+            discarded.append({
+                "type": rtype,
+                "campaign": rec.get("campaign"),
+                "reason": _DISCARDED_GOOGLE_REC_TYPES[rtype],
+            })
+            continue
+        if rtype not in _KEPT_GOOGLE_REC_LABELS:
+            discarded.append({
+                "type": rtype,
+                "campaign": rec.get("campaign"),
+                "reason": "Tipo não homologado para promoção automática; mantido fora da fila.",
+            })
+            continue
+        kept.append({
+            "resource_name": rec.get("resource_name"),
+            "type": rtype,
+            "label": _KEPT_GOOGLE_REC_LABELS[rtype],
+            "campaign": rec.get("campaign"),
+            "impact": rec.get("impact") or {},
+            "ads_write": False,
+        })
+    return {
+        "kept": kept,
+        "discarded": discarded,
+        "kept_count": len(kept),
+        "discarded_count": len(discarded),
+        "ads_write": False,
+    }
+
+
+def collect_and_evaluate_phase3(
+    client_uuid: str,
+    client_id: str,
+    *,
+    sb=None,
+) -> dict[str, Any]:
+    """Read-only collection and filtering of Google Ads recommendations (Phase 3)."""
+    from ..config import settings
+    from ..services.crypto import decrypt_secret
+    from google.ads.googleads.client import GoogleAdsClient
+
+    db = sb or get_supabase()
+    crow = (
+        db.table("clients")
+        .select("google_ads_customer_id, google_ads_refresh_token, google_ads_login_customer_id")
+        .eq("id", client_uuid)
+        .limit(1)
+        .execute()
+    ).data or []
+    if not crow or not crow[0].get("google_ads_customer_id") or not crow[0].get("google_ads_refresh_token"):
+        return {"client_id": client_id, "error": "google_ads_not_connected", "kept": [], "discarded": [], "kept_count": 0, "discarded_count": 0}
+
+    cfg = {
+        "developer_token": settings.GOOGLE_ADS_DEVELOPER_TOKEN,
+        "client_id": settings.GOOGLE_ADS_OAUTH_CLIENT_ID,
+        "client_secret": settings.GOOGLE_ADS_OAUTH_CLIENT_SECRET,
+        "refresh_token": decrypt_secret(str(crow[0]["google_ads_refresh_token"])),
+        "use_proto_plus": True,
+    }
+    login_cid = crow[0].get("google_ads_login_customer_id") or settings.GOOGLE_ADS_MANAGER_ID
+    if login_cid:
+        cfg["login_customer_id"] = str(login_cid).replace("-", "")
+    ga = GoogleAdsClient.load_from_dict(cfg).get_service("GoogleAdsService")
+    cust = str(crow[0]["google_ads_customer_id"]).replace("-", "")
+
+    q = (
+        "SELECT recommendation.resource_name, recommendation.type, "
+        "recommendation.campaign, recommendation.dismissed "
+        "FROM recommendation WHERE recommendation.dismissed = FALSE"
+    )
+    raw: list[dict[str, Any]] = []
+    for row in ga.search(customer_id=cust, query=q):
+        rec = row.recommendation
+        raw.append({
+            "resource_name": rec.resource_name,
+            "type": rec.type_.name,
+            "campaign": rec.campaign or None,
+            "dismissed": bool(rec.dismissed),
+        })
+    filtered = filter_google_recommendations_phase3(raw)
+    return {"client_id": client_id, "raw_count": len(raw), **filtered}
+
+
+def promote_phase3_to_action_queue(
+    client_uuid: str,
+    client_id: str,
+    phase3_result: dict[str, Any],
+    *,
+    sb=None,
+) -> dict[str, Any]:
+    """Promote filtered Phase 3 Google recommendations into `internal_action_queue` (zero Ads writes)."""
+    kept = phase3_result.get("kept") or []
+    if not kept:
+        return {"client_id": client_id, "promoted_count": 0, "action_keys": []}
+
+    db = sb or get_supabase()
+    akey = "ads_opt:google_recommendations"
+    existing = (
+        db.table("internal_action_queue")
+        .select("state")
+        .eq("client_id", client_uuid)
+        .eq("action_key", akey)
+        .limit(1)
+        .execute()
+    ).data or []
+    state = existing[0].get("state") if existing else "PENDING_REVIEW"
+
+    by_type: dict[str, int] = {}
+    for item in kept:
+        lbl = str(item.get("label") or item.get("type") or "")
+        by_type[lbl] = by_type.get(lbl, 0) + 1
+    summary = "; ".join(f"{lbl} ({cnt})" for lbl, cnt in by_type.items())
+
+    row = {
+        "client_id": client_uuid,
+        "action_key": akey,
+        "subject_type": "google_ads_optimization",
+        "subject_id": "google_recommendations",
+        "state": state or "PENDING_REVIEW",
+        "evidence": {
+            "rule_code": "ADS_GOOGLE_RECOMMENDATION",
+            "title": "Revisar recomendações filtradas do Google Ads",
+            "recommendation": f"Aplicar somente após validação humana: {summary}.",
+            "owner": "NoroLabs",
+            "severity": "MEDIUM",
+            "recommendations": kept,
+            "discarded_count": int(phase3_result.get("discarded_count") or 0),
+            "ads_write": False,
+        },
+    }
+    db.table("internal_action_queue").upsert([row], on_conflict="client_id,action_key").execute()
+    return {"client_id": client_id, "promoted_count": 1, "action_keys": [akey]}

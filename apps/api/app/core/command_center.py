@@ -670,7 +670,7 @@ def build_grouped_tasks(
             ai_presence_items.append(it)
             grouped_keys.add(akey)
             continue
-        if rules & {"ADS_BUDGET_LOST", "ADS_BROKEN_SITELINK", "ADS_MISSING_EXTENSION", "ADS_JANUARY_PROMO"}:
+        if rules & {"ADS_BUDGET_LOST", "ADS_BROKEN_SITELINK", "ADS_MISSING_EXTENSION", "ADS_JANUARY_PROMO", "ADS_GOOGLE_RECOMMENDATION"}:
             ads_opt_items.append(it)
             grouped_keys.add(akey)
             continue
@@ -1030,6 +1030,30 @@ def build_grouped_tasks(
                 "impact_band_label": _BAND_LABEL["MEDIUM"],
                 "_agg_weight": 25000.0,
                 "items_count": 1,
+                "asset_groups": [],
+                "items": [aitem],
+                "ads_write": False,
+            }))
+        elif "ADS_GOOGLE_RECOMMENDATION" in arules:
+            recs = aev.get("recommendations") or []
+            tasks.append(_with_exec({
+                "group_key": "ads_opt_google_recommendations",
+                "title": aitem.get("title") or "Revisar recomendações filtradas do Google Ads",
+                "description": aitem.get("recommendation") or "Recomendações estruturais filtradas do Google Ads (sem sugestões de aumento automático de verba).",
+                "channel": "Google Ads",
+                "account_label": f"Google {g_cid}",
+                "campaign_type": "Qualidade / Recursos / Feed (filtradas)",
+                "steps": [
+                    "Revisar cada recomendação filtrada abaixo (sugestões de orçamento e lances automáticos já foram descartadas).",
+                    "Aplicar manualmente no Google Ads apenas as que fizerem sentido para a conta.",
+                ],
+                "why": f"{len(recs)} recomendações estruturais válidas ({aev.get('discarded_count', 0)} descartadas por falta de evidência).",
+                "how_to_measure": "Força do anúncio, aprovações no Merchant e CTR/ROAS em 14 e 30 dias.",
+                "owner": aitem.get("owner") or "NoroLabs",
+                "impact_band": "MEDIUM",
+                "impact_band_label": _BAND_LABEL["MEDIUM"],
+                "_agg_weight": 45000.0,
+                "items_count": len(recs) or 1,
                 "asset_groups": [],
                 "items": [aitem],
                 "ads_write": False,
