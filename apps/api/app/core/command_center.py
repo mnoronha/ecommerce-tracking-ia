@@ -78,6 +78,16 @@ def normalize_action_queue_item(
         owner = evidence.get("owner")
         sev_raw = str(evidence.get("severity") or "MEDIUM").upper()
         severity = sev_raw if sev_raw in _SEVERITY_RANK else "MEDIUM"
+    elif subject_type == "ai_presence_prompt":
+        rules = ["OP-07"]
+        title = str(evidence.get("title") or subject_id)
+        recommendation = str(
+            evidence.get("recommendation")
+            or "Conteúdo, SEO da página, feed ou presença off-site para responder à consulta sem marca."
+        )
+        owner = str(evidence.get("owner") or "NoroLabs")
+        sev_raw = str(evidence.get("severity") or "MEDIUM").upper()
+        severity = sev_raw if sev_raw in _SEVERITY_RANK else "MEDIUM"
     elif subject_type == "google_ads_optimization":
         rc = str(evidence.get("rule_code") or "ADS_OPTIMIZATION")
         rules = [rc]
@@ -657,7 +667,7 @@ def build_grouped_tasks(
             continue
         akey = str(it.get("action_key") or "")
         rules = set(it.get("rules") or [])
-        if "AI_PRESENCE" in rules:
+        if rules & {"AI_PRESENCE", "OP-07"}:
             ai_presence_items.append(it)
             grouped_keys.add(akey)
             continue
