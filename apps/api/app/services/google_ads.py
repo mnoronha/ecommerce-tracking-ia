@@ -702,9 +702,10 @@ def fetch_campaign_budget_lost_is(
     """Read-only fetch of campaign spend, ROAS and budget-lost impression share."""
     q = (
         "SELECT campaign.id, campaign.name, campaign.status, campaign.advertising_channel_type, "
+        "campaign.advertising_channel_sub_type, "
         "campaign_budget.amount_micros, "
         "metrics.cost_micros, metrics.impressions, metrics.clicks, "
-        "metrics.conversions, metrics.conversions_value, "
+        "metrics.conversions, metrics.conversions_value, metrics.all_conversions, "
         "metrics.search_budget_lost_impression_share, "
         "metrics.content_budget_lost_impression_share "
         "FROM campaign "
@@ -718,17 +719,20 @@ def fetch_campaign_budget_lost_is(
         b = row.get("campaignBudget") or {}
         spend = round(int(m.get("costMicros") or 0) / 1_000_000, 2)
         conv_val = round(float(m.get("conversionsValue") or 0), 2)
+        all_conv = round(float(m.get("allConversions") or 0), 2)
         s_lost = m.get("searchBudgetLostImpressionShare")
         c_lost = m.get("contentBudgetLostImpressionShare")
         rows.append({
             "campaign_id": c.get("id"),
             "campaign_name": c.get("name"),
             "channel_type": c.get("advertisingChannelType"),
+            "channel_sub_type": c.get("advertisingChannelSubType"),
             "daily_budget_brl": round(int(b.get("amountMicros") or 0) / 1_000_000, 2) if b.get("amountMicros") else None,
             "spend": spend,
             "impressions": int(m.get("impressions") or 0),
             "clicks": int(m.get("clicks") or 0),
             "conversions": round(float(m.get("conversions") or 0), 2),
+            "all_conversions": all_conv,
             "conversions_value": conv_val,
             "roas": round(conv_val / spend, 2) if spend > 0 else None,
             "search_budget_lost_is": float(s_lost) if s_lost is not None else None,

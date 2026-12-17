@@ -16,12 +16,45 @@ _DEFAULT_BRAND_TERMS: dict[str, tuple[str, ...]] = {
     "enutri": ("enutri", "e-nutri"),
     "clinica-tarcio-caetano": ("tarcio", "tárcio", "tarcio caetano", "tárcio caetano", "clinica tarcio"),
 }
-_PHYSICAL_STORE_TOKENS = ("loja-fisica", "loja fisica", "loja_fisica", "store_visit", "store visit")
+_PHYSICAL_STORE_TOKENS = ("loja-fisica", "loja fisica", "loja física", "store_visit", "store visit")
+_LOCAL_WORD_RE = re.compile(r"\blocal\b", re.IGNORECASE)
+
+
+def classify_campaign_scope(
+    campaign_name: Optional[str] = None,
+    *,
+    campaign_id: Optional[str] = None,
+    channel_sub_type: Optional[str] = None,
+    goal_type: Optional[str] = None,
+    manual_physical_campaigns: Optional[list[str]] = None,
+) -> dict[str, Any]:
+    """Identify whether a campaign is 'Loja física' or 'Online' (name, goal/subtype, or manual config)."""
+    cname = str(campaign_name or "").strip()
+    cid = str(campaign_id or "").strip()
+    low = cname.lower()
+    sub = str(channel_sub_type or "").upper()
+    goal = str(goal_type or "").upper()
+    manual_set = {str(x).strip().lower() for x in (manual_physical_campaigns or []) if x}
+
+    is_phys = (
+        any(tok in low for tok in _PHYSICAL_STORE_TOKENS)
+        or bool(_LOCAL_WORD_RE.search(cname))
+        or "LOCAL" in sub
+        or "STORE_VISIT" in sub
+        or "LOCAL" in goal
+        or "STORE_VISIT" in goal
+        or (cname and low in manual_set)
+        or (cid and cid.lower() in manual_set)
+    )
+    return {
+        "is_physical_store": is_phys,
+        "campaign_scope": "Loja física" if is_phys else "Online",
+        "metric_focus": "visitas_e_acoes_locais" if is_phys else "roas_online",
+    }
 
 
 def _is_physical_store_campaign(campaign_name: Optional[str]) -> bool:
-    low = str(campaign_name or "").lower()
-    return any(tok in low for tok in _PHYSICAL_STORE_TOKENS)
+    return classify_campaign_scope(campaign_name)["is_physical_store"]
 
 
 def _build_brand_patterns(client_id: str, extra_brand_terms: Optional[list[str]] = None) -> list[re.Pattern[str]]:
@@ -412,14 +445,22 @@ def evaluate_budget_lost_opportunities(
     break_even_roas: Optional[float] = None,
     min_lost_is: float = 0.15,
     min_spend_30d: float = 200.0,
+    manual_physical_campaigns: Optional[list[str]] = None,
 ) -> list[dict[str, Any]]:
-    """(b) Campaigns limited by budget with ROAS above break-even (or >= 2.0x fallback)."""
+    """(b) Campaigns limited by budget: Online uses ROAS > break-even; Loja física uses local actions (never online ROAS)."""
     roas_floor = float(break_even_roas) if (break_even_roas is not None and break_even_roas > 0) else 2.0
     out: list[dict[str, Any]] = []
     for r in campaign_rows or []:
         cname = str(r.get("campaign_name") or "")
-        if _is_physical_store_campaign(cname):
-            continue
+        cid = str(r.get("campaign_id") or "")
+        scope_info = classify_campaign_scope(
+            cname,
+            campaign_id=cid,
+            channel_sub_type=r.get("channel_sub_type"),
+            goal_type=r.get("goal_type"),
+            manual_physical_campaigns=manual_physical_campaigns,
+        )
+        is_phys = scope_info["is_physical_store"]
         spend = float(r.get("spend") or 0.0)
         roas = r.get("roas")
         lost_s = r.get("search_budget_lost_is")
@@ -428,23 +469,53 @@ def evaluate_budget_lost_opportunities(
             float(lost_s) if lost_s is not None else 0.0,
             float(lost_c) if lost_c is not None else 0.0,
         )
-        if spend < min_spend_30d or roas is None or float(roas) <= roas_floor or lost_is < min_lost_is:
+        if spend < min_spend_30d or lost_is < min_lost_is:
             continue
-        out.append({
-            "campaign_id": r.get("campaign_id"),
-            "campaign_name": cname,
-            "channel_type": r.get("channel_type"),
-            "daily_budget_brl": r.get("daily_budget_brl"),
-            "spend_30d": round(spend, 2),
-            "roas_30d": float(roas),
-            "roas_floor": round(roas_floor, 2),
-            "budget_lost_is_pct": round(lost_is * 100.0, 1),
-            "suggestion": (
-                f"Campanha '{cname}' perdeu {lost_is*100:.1f}% das impressões por orçamento "
-                f"com ROAS {float(roas):.2f}× (acima do piso {roas_floor:.2f}×). Avaliar aumento gradual de orçamento."
-            ),
-            "ads_write": False,
-        })
+
+        if is_phys:
+            local_actions = float(r.get("all_conversions") or r.get("conversions") or 0.0)
+            if local_actions <= 0:
+                continue
+            cpa_local = round(spend / local_actions, 2)
+            out.append({
+                "campaign_id": cid,
+                "campaign_name": cname,
+                "channel_type": r.get("channel_type"),
+                "campaign_scope": "Loja física",
+                "metric_focus": "visitas_e_acoes_locais",
+                "daily_budget_brl": r.get("daily_budget_brl"),
+                "spend_30d": round(spend, 2),
+                "local_actions_30d": round(local_actions, 2),
+                "cost_per_local_action_brl": cpa_local,
+                "roas_30d": None,
+                "roas_floor": None,
+                "budget_lost_is_pct": round(lost_is * 100.0, 1),
+                "suggestion": (
+                    f"[Loja física] Campanha '{cname}' perdeu {lost_is*100:.1f}% das impressões por orçamento "
+                    f"com {local_actions:.0f} ações locais/visitas (R$ {cpa_local:.2f}/ação local). Avaliar aumento gradual de orçamento."
+                ),
+                "ads_write": False,
+            })
+        else:
+            if roas is None or float(roas) <= roas_floor:
+                continue
+            out.append({
+                "campaign_id": cid,
+                "campaign_name": cname,
+                "channel_type": r.get("channel_type"),
+                "campaign_scope": "Online",
+                "metric_focus": "roas_online",
+                "daily_budget_brl": r.get("daily_budget_brl"),
+                "spend_30d": round(spend, 2),
+                "roas_30d": float(roas),
+                "roas_floor": round(roas_floor, 2),
+                "budget_lost_is_pct": round(lost_is * 100.0, 1),
+                "suggestion": (
+                    f"Campanha '{cname}' perdeu {lost_is*100:.1f}% das impressões por orçamento "
+                    f"com ROAS {float(roas):.2f}× (acima do piso {roas_floor:.2f}×). Avaliar aumento gradual de orçamento."
+                ),
+                "ads_write": False,
+            })
     out.sort(key=lambda x: (-x["budget_lost_is_pct"], -x["spend_30d"]))
     return out
 
@@ -455,26 +526,30 @@ def evaluate_ad_assets_and_sitelinks(
     broken_urls: Optional[set[str]] = None,
     active_campaign_names: Optional[dict[str, str]] = None,
     campaign_channel_types: Optional[dict[str, str]] = None,
+    manual_physical_campaigns: Optional[list[str]] = None,
 ) -> dict[str, list[dict[str, Any]]]:
-    """(c) Audit RSA strength, PMax asset group completeness (video/images), and extensions/sitelinks."""
+    """(c) Audit RSA strength, PMax asset group completeness, and extensions/sitelinks (tagging Loja física)."""
     broken = {str(u).strip() for u in (broken_urls or set()) if u}
+
+    def _scope(cname: Optional[str], cid: Optional[str] = None) -> dict[str, Any]:
+        return classify_campaign_scope(cname, campaign_id=cid, manual_physical_campaigns=manual_physical_campaigns)
 
     weak_rsa: list[dict[str, Any]] = []
     for ad in (assets_data or {}).get("rsa_ads") or []:
-        if _is_physical_store_campaign(ad.get("campaign_name")):
-            continue
+        sc = _scope(ad.get("campaign_name"), ad.get("campaign_id"))
         strength = str(ad.get("ad_strength") or "").upper()
         if strength in ("POOR", "AVERAGE"):
+            prefix = "[Loja física] " if sc["is_physical_store"] else ""
             weak_rsa.append({
                 **ad,
-                "suggestion": f"Melhorar força do RSA ({strength}) no grupo '{ad.get('ad_group_name')}' adicionando títulos e descrições distintos.",
+                "campaign_scope": sc["campaign_scope"],
+                "suggestion": f"{prefix}Melhorar força do RSA ({strength}) no grupo '{ad.get('ad_group_name')}' adicionando títulos e descrições distintos.",
                 "ads_write": False,
             })
 
     incomplete_pmax: list[dict[str, Any]] = []
     for ag in (assets_data or {}).get("pmax_asset_groups") or []:
-        if _is_physical_store_campaign(ag.get("campaign_name")):
-            continue
+        sc = _scope(ag.get("campaign_name"), ag.get("campaign_id"))
         counts = ag.get("counts") or {}
         videos = int(counts.get("YOUTUBE_VIDEO") or 0)
         images = (
@@ -491,10 +566,12 @@ def evaluate_ad_assets_and_sitelinks(
         if headlines < 5:
             gaps.append(f"poucos títulos ({headlines})")
         if gaps:
+            prefix = "[Loja física] " if sc["is_physical_store"] else ""
             incomplete_pmax.append({
                 **ag,
+                "campaign_scope": sc["campaign_scope"],
                 "gaps": gaps,
-                "suggestion": f"Completar grupo PMax '{ag.get('asset_group_name')}' ({ag.get('campaign_name')}): {', '.join(gaps)}.",
+                "suggestion": f"{prefix}Completar grupo PMax '{ag.get('asset_group_name')}' ({ag.get('campaign_name')}): {', '.join(gaps)}.",
                 "ads_write": False,
             })
 
@@ -503,25 +580,25 @@ def evaluate_ad_assets_and_sitelinks(
     for ext in (assets_data or {}).get("campaign_extensions") or []:
         cid = str(ext.get("campaign_id") or "")
         cname = str(ext.get("campaign_name") or "")
-        if _is_physical_store_campaign(cname):
-            continue
+        sc = _scope(cname, cid)
         ft = str(ext.get("field_type") or "")
         ext_by_camp.setdefault(cid, set()).add(ft)
         if ft == "SITELINK":
             for u in ext.get("final_urls") or []:
                 if str(u).strip() in broken:
+                    prefix = "[Loja física] " if sc["is_physical_store"] else ""
                     broken_sitelinks.append({
                         **ext,
+                        "campaign_scope": sc["campaign_scope"],
                         "broken_url": u,
-                        "suggestion": f"Corrigir/pausar sitelink '{ext.get('link_text')}' na campanha '{cname}' (URL quebrada: {u}).",
+                        "suggestion": f"{prefix}Corrigir/pausar sitelink '{ext.get('link_text')}' na campanha '{cname}' (URL quebrada: {u}).",
                         "ads_write": False,
                     })
 
     missing_extensions: list[dict[str, Any]] = []
     ch_map = campaign_channel_types or {}
     for cid, cname in (active_campaign_names or {}).items():
-        if _is_physical_store_campaign(cname):
-            continue
+        sc = _scope(cname, cid)
         ctype = str(ch_map.get(cid) or "").upper()
         clow = str(cname or "").lower()
         if ctype in ("SHOPPING", "DEMAND_GEN") or "demand gen" in clow or "shopping" in clow:
@@ -529,12 +606,14 @@ def evaluate_ad_assets_and_sitelinks(
         present = ext_by_camp.get(cid, set())
         missing = [t for t in ("SITELINK", "CALLOUT", "STRUCTURED_SNIPPET") if t not in present]
         if missing:
+            prefix = "[Loja física] " if sc["is_physical_store"] else ""
             missing_extensions.append({
                 "campaign_id": cid,
                 "campaign_name": cname,
+                "campaign_scope": sc["campaign_scope"],
                 "channel_type": ctype or None,
                 "missing_types": missing,
-                "suggestion": f"Adicionar extensões ausentes ({', '.join(missing)}) na campanha '{cname}'.",
+                "suggestion": f"{prefix}Adicionar extensões ausentes ({', '.join(missing)}) na campanha '{cname}'.",
                 "ads_write": False,
             })
 
@@ -551,13 +630,12 @@ def evaluate_pmax_cross_campaign_themes(
     asset_group_themes: list[dict[str, Any]],
     *,
     min_conversions: float = 2.0,
+    manual_physical_campaigns: Optional[list[str]] = None,
 ) -> list[dict[str, Any]]:
-    """(d) Suggest PMax search themes ONLY when a non-store term converts outside a group covering it (or high uncovered volume)."""
+    """(d) Suggest PMax search themes when a term converts outside a group covering it (tagging Loja física with local metric)."""
     themes_by_camp: dict[str, set[str]] = {}
     all_covered_themes: set[str] = set()
     for t in asset_group_themes or []:
-        if _is_physical_store_campaign(t.get("campaign_name")):
-            continue
         txt = str(t.get("search_theme") or "").strip().lower()
         cid = str(t.get("campaign_id") or "")
         if txt:
@@ -567,8 +645,7 @@ def evaluate_pmax_cross_campaign_themes(
     dedup: dict[tuple[str, str], dict[str, Any]] = {}
     for r in search_terms_rows or []:
         cname = str(r.get("campaign_name") or "")
-        if _is_physical_store_campaign(cname):
-            continue
+        cid = str(r.get("campaign_id") or "")
         if str(r.get("source_type") or "") != "pmax_category":
             continue
         term = str(r.get("search_term") or "").strip()
@@ -576,30 +653,33 @@ def evaluate_pmax_cross_campaign_themes(
         if not term or convs < min_conversions:
             continue
         t_low = term.lower()
-        cid = str(r.get("campaign_id") or "")
         if t_low in themes_by_camp.get(cid, set()):
             continue
+        sc = classify_campaign_scope(cname, campaign_id=cid, manual_physical_campaigns=manual_physical_campaigns)
         key = (cid, t_low)
         prev = dedup.get(key)
         val = round(float(r.get("conversions_value") or 0.0), 2)
-        if prev is None or val > prev["conversions_value"]:
+        if prev is None or convs > prev["conversions"]:
             reason = (
                 "converteu em outra campanha/grupo diferente do que já tem esse tema cadastrado"
                 if t_low in all_covered_themes
                 else "converteu sem estar cadastrado como search_theme em nenhum grupo de recursos"
             )
+            prefix = "[Loja física] " if sc["is_physical_store"] else ""
             dedup[key] = {
                 "campaign_id": cid,
                 "campaign_name": cname,
+                "campaign_scope": sc["campaign_scope"],
+                "metric_focus": sc["metric_focus"],
                 "search_term": term,
                 "conversions": convs,
-                "conversions_value": val,
+                "conversions_value": None if sc["is_physical_store"] else val,
                 "reason": reason,
-                "suggestion": f"Avaliar inclusão de '{term}' como search theme no grupo dedicado ({reason}).",
+                "suggestion": f"{prefix}Avaliar inclusão de '{term}' como search theme no grupo dedicado ({reason}).",
                 "ads_write": False,
             }
     out = list(dedup.values())
-    out.sort(key=lambda x: (-x["conversions_value"], -x["conversions"], x["search_term"]))
+    out.sort(key=lambda x: (-(x["conversions_value"] or 0.0), -x["conversions"], x["search_term"]))
     return out
 
 
@@ -640,7 +720,9 @@ def load_phase2_preview(
         .limit(1)
         .execute()
     ).data or []
-    break_even_roas = get_client_economics(truth_row[0].get("client_truth") if truth_row else None).get("break_even_roas")
+    truth_dict = truth_row[0].get("client_truth") if truth_row else None
+    break_even_roas = get_client_economics(truth_dict).get("break_even_roas")
+    manual_phys = list((truth_dict or {}).get("physical_store_campaigns") or [])
 
     today = datetime.now(timezone.utc).date()
     start_30d = (today - timedelta(days=30)).isoformat()
@@ -650,7 +732,11 @@ def load_phase2_preview(
     promo_check = evaluate_january_promotions_check(ads_promos, [], today_date=today)
 
     camp_rows = fetch_campaign_budget_lost_is(g_cid, rtok, start_30d, end_30d) if (g_cid and rtok) else []
-    budget_opps = evaluate_budget_lost_opportunities(camp_rows, break_even_roas=break_even_roas)
+    budget_opps = evaluate_budget_lost_opportunities(
+        camp_rows,
+        break_even_roas=break_even_roas,
+        manual_physical_campaigns=manual_phys,
+    )
 
     assets_data = fetch_ad_assets_and_sitelinks(g_cid, rtok) if (g_cid and rtok) else {}
     active_camps = {
@@ -688,6 +774,7 @@ def load_phase2_preview(
         broken_urls=broken_urls,
         active_campaign_names=active_camps,
         campaign_channel_types=camp_channels,
+        manual_physical_campaigns=manual_phys,
     )
 
     pmax_themes = fetch_pmax_search_themes(g_cid, rtok) if (g_cid and rtok) else []
@@ -701,10 +788,33 @@ def load_phase2_preview(
         ),
         order_by=None,
     )
-    cross_themes = evaluate_pmax_cross_campaign_themes(st_rows, pmax_themes)
+    cross_themes = evaluate_pmax_cross_campaign_themes(
+        st_rows,
+        pmax_themes,
+        manual_physical_campaigns=manual_phys,
+    )
 
     return {
         "client_id": client_id,
+        "physical_store_campaigns_detected": [
+            {
+                "campaign_id": c.get("campaign_id"),
+                "campaign_name": c.get("campaign_name"),
+                **classify_campaign_scope(
+                    c.get("campaign_name"),
+                    campaign_id=c.get("campaign_id"),
+                    channel_sub_type=c.get("channel_sub_type"),
+                    manual_physical_campaigns=manual_phys,
+                ),
+            }
+            for c in camp_rows
+            if classify_campaign_scope(
+                c.get("campaign_name"),
+                campaign_id=c.get("campaign_id"),
+                channel_sub_type=c.get("channel_sub_type"),
+                manual_physical_campaigns=manual_phys,
+            )["is_physical_store"]
+        ],
         "a_promotions": promo_check,
         "b_budget_lost": budget_opps,
         "c_assets_and_sitelinks": assets_audit,
@@ -721,6 +831,18 @@ def promote_phase2_to_action_queue(
 ) -> dict[str, Any]:
     """Promote Phase 2 Google Ads optimization findings (a, b, c — never d) to `internal_action_queue`."""
     db = sb or get_supabase()
+    truth_row = (
+        db.table("core_client_truth")
+        .select("client_truth")
+        .eq("client_id", client_id)
+        .order("created_at", desc=True)
+        .limit(1)
+        .execute()
+    ).data or []
+    truth_dict = truth_row[0].get("client_truth") if truth_row else {}
+    if client_id == "enutri" or (isinstance(truth_dict, dict) and truth_dict.get("media_optimizations_enabled") is False):
+        return {"client_id": client_id, "promoted_count": 0, "skipped_reason": "media_optimizations_disabled", "action_keys": []}
+
     preview = load_phase2_preview(client_uuid, client_id, sb=db)
     if preview.get("error"):
         return preview
