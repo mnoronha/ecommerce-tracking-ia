@@ -589,3 +589,271 @@ def fetch_shopping_product_insights(
 
     logger.info("google_ads: %d shopping product-day rows fetched for %s", len(rows), clean_cid)
     return rows
+
+
+def _gaql_search_stream(
+    customer_id: str,
+    refresh_token: str,
+    query: str,
+    manager_id: Optional[str] = None,
+    label: str = "query",
+) -> list[dict]:
+    """Read-only GAQL searchStream helper (best-effort, returns [] on failure)."""
+    if not all([
+        customer_id,
+        refresh_token,
+        settings.GOOGLE_ADS_DEVELOPER_TOKEN,
+        settings.GOOGLE_ADS_OAUTH_CLIENT_ID,
+        settings.GOOGLE_ADS_OAUTH_CLIENT_SECRET,
+    ]):
+        return []
+    access_token = _get_access_token(
+        settings.GOOGLE_ADS_OAUTH_CLIENT_ID,
+        settings.GOOGLE_ADS_OAUTH_CLIENT_SECRET,
+        refresh_token,
+    )
+    if not access_token:
+        return []
+    clean_cid = customer_id.replace("-", "").replace(" ", "")
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "developer-token": settings.GOOGLE_ADS_DEVELOPER_TOKEN,
+        "Content-Type": "application/json",
+    }
+    mcc = manager_id or settings.GOOGLE_ADS_MANAGER_ID
+    if mcc:
+        headers["login-customer-id"] = mcc.replace("-", "")
+    try:
+        resp = httpx.post(
+            f"{_ADS_API}/customers/{clean_cid}/googleAds:searchStream",
+            headers=headers,
+            json={"query": query},
+            timeout=30.0,
+        )
+    except Exception as exc:
+        logger.warning("google_ads %s: %s", label, exc)
+        return []
+    if resp.status_code != 200:
+        logger.warning("google_ads %s HTTP %s: %s", label, resp.status_code, resp.text[:300])
+        return []
+    out: list[dict] = []
+    payload = resp.json()
+    chunks = payload if isinstance(payload, list) else [payload]
+    for chunk in chunks:
+        out.extend(chunk.get("results", []))
+    return out
+
+
+def fetch_promotion_assets(
+    customer_id: str,
+    refresh_token: str,
+    manager_id: Optional[str] = None,
+) -> list[dict]:
+    """Read-only fetch of Google Ads PROMOTION assets (campaign_asset & customer_asset)."""
+    q_camp = (
+        "SELECT campaign.id, campaign.name, campaign_asset.status, "
+        "asset.id, asset.name, asset.promotion_asset.promotion_target, "
+        "asset.promotion_asset.start_date, asset.promotion_asset.end_date "
+        "FROM campaign_asset "
+        "WHERE asset.type = 'PROMOTION' AND campaign_asset.status != 'REMOVED'"
+    )
+    q_cust = (
+        "SELECT customer_asset.status, asset.id, asset.name, "
+        "asset.promotion_asset.promotion_target, "
+        "asset.promotion_asset.start_date, asset.promotion_asset.end_date "
+        "FROM customer_asset "
+        "WHERE asset.type = 'PROMOTION' AND customer_asset.status != 'REMOVED'"
+    )
+    promos: list[dict] = []
+    for row in _gaql_search_stream(customer_id, refresh_token, q_camp, manager_id, "promotion_campaign_asset"):
+        pa = (row.get("asset") or {}).get("promotionAsset") or {}
+        promos.append({
+            "scope": "campaign",
+            "campaign_id": (row.get("campaign") or {}).get("id"),
+            "campaign_name": (row.get("campaign") or {}).get("name"),
+            "status": (row.get("campaignAsset") or {}).get("status"),
+            "asset_id": (row.get("asset") or {}).get("id"),
+            "target": pa.get("promotionTarget") or (row.get("asset") or {}).get("name"),
+            "start_date": pa.get("startDate"),
+            "end_date": pa.get("endDate"),
+        })
+    for row in _gaql_search_stream(customer_id, refresh_token, q_cust, manager_id, "promotion_customer_asset"):
+        pa = (row.get("asset") or {}).get("promotionAsset") or {}
+        promos.append({
+            "scope": "customer",
+            "campaign_id": None,
+            "campaign_name": None,
+            "status": (row.get("customerAsset") or {}).get("status"),
+            "asset_id": (row.get("asset") or {}).get("id"),
+            "target": pa.get("promotionTarget") or (row.get("asset") or {}).get("name"),
+            "start_date": pa.get("startDate"),
+            "end_date": pa.get("endDate"),
+        })
+    return promos
+
+
+def fetch_campaign_budget_lost_is(
+    customer_id: str,
+    refresh_token: str,
+    start_date: str,
+    end_date: str,
+    manager_id: Optional[str] = None,
+) -> list[dict]:
+    """Read-only fetch of campaign spend, ROAS and budget-lost impression share."""
+    q = (
+        "SELECT campaign.id, campaign.name, campaign.status, campaign.advertising_channel_type, "
+        "campaign_budget.amount_micros, "
+        "metrics.cost_micros, metrics.impressions, metrics.clicks, "
+        "metrics.conversions, metrics.conversions_value, "
+        "metrics.search_budget_lost_impression_share, "
+        "metrics.content_budget_lost_impression_share "
+        "FROM campaign "
+        f"WHERE segments.date BETWEEN '{start_date}' AND '{end_date}' "
+        "AND campaign.status = 'ENABLED' AND metrics.cost_micros > 0"
+    )
+    rows: list[dict] = []
+    for row in _gaql_search_stream(customer_id, refresh_token, q, manager_id, "campaign_budget_lost_is"):
+        c = row.get("campaign") or {}
+        m = row.get("metrics") or {}
+        b = row.get("campaignBudget") or {}
+        spend = round(int(m.get("costMicros") or 0) / 1_000_000, 2)
+        conv_val = round(float(m.get("conversionsValue") or 0), 2)
+        s_lost = m.get("searchBudgetLostImpressionShare")
+        c_lost = m.get("contentBudgetLostImpressionShare")
+        rows.append({
+            "campaign_id": c.get("id"),
+            "campaign_name": c.get("name"),
+            "channel_type": c.get("advertisingChannelType"),
+            "daily_budget_brl": round(int(b.get("amountMicros") or 0) / 1_000_000, 2) if b.get("amountMicros") else None,
+            "spend": spend,
+            "impressions": int(m.get("impressions") or 0),
+            "clicks": int(m.get("clicks") or 0),
+            "conversions": round(float(m.get("conversions") or 0), 2),
+            "conversions_value": conv_val,
+            "roas": round(conv_val / spend, 2) if spend > 0 else None,
+            "search_budget_lost_is": float(s_lost) if s_lost is not None else None,
+            "content_budget_lost_is": float(c_lost) if c_lost is not None else None,
+        })
+    return rows
+
+
+def fetch_ad_assets_and_sitelinks(
+    customer_id: str,
+    refresh_token: str,
+    manager_id: Optional[str] = None,
+) -> dict[str, list[dict]]:
+    """Read-only fetch of RSA strength, PMax asset group asset counts, and campaign extensions."""
+    q_rsa = (
+        "SELECT campaign.id, campaign.name, campaign.status, ad_group.id, ad_group.name, "
+        "ad_group_ad.ad.id, ad_group_ad.ad_strength, ad_group_ad.status "
+        "FROM ad_group_ad "
+        "WHERE ad_group_ad.ad.type = 'RESPONSIVE_SEARCH_AD' "
+        "AND ad_group_ad.status = 'ENABLED' AND campaign.status = 'ENABLED'"
+    )
+    rsa_ads = [
+        {
+            "campaign_id": (r.get("campaign") or {}).get("id"),
+            "campaign_name": (r.get("campaign") or {}).get("name"),
+            "ad_group_id": (r.get("adGroup") or {}).get("id"),
+            "ad_group_name": (r.get("adGroup") or {}).get("name"),
+            "ad_id": ((r.get("adGroupAd") or {}).get("ad") or {}).get("id"),
+            "ad_strength": (r.get("adGroupAd") or {}).get("adStrength"),
+        }
+        for r in _gaql_search_stream(customer_id, refresh_token, q_rsa, manager_id, "rsa_strength")
+    ]
+
+    q_pmax = (
+        "SELECT campaign.id, campaign.name, campaign.status, asset_group.id, asset_group.name, "
+        "asset_group.status, asset_group.ad_strength, asset_group_asset.field_type, asset_group_asset.status "
+        "FROM asset_group_asset "
+        "WHERE asset_group.status = 'ENABLED' AND campaign.status = 'ENABLED' "
+        "AND asset_group_asset.status != 'REMOVED'"
+    )
+    ag_map: dict[str, dict] = {}
+    for r in _gaql_search_stream(customer_id, refresh_token, q_pmax, manager_id, "pmax_assets"):
+        ag = r.get("assetGroup") or {}
+        ag_id = str(ag.get("id") or "")
+        if not ag_id:
+            continue
+        b = ag_map.setdefault(
+            ag_id,
+            {
+                "campaign_id": (r.get("campaign") or {}).get("id"),
+                "campaign_name": (r.get("campaign") or {}).get("name"),
+                "asset_group_id": ag_id,
+                "asset_group_name": ag.get("name"),
+                "ad_strength": ag.get("adStrength"),
+                "counts": {},
+            },
+        )
+        ft = str((r.get("assetGroupAsset") or {}).get("fieldType") or "UNKNOWN")
+        b["counts"][ft] = b["counts"].get(ft, 0) + 1
+
+    q_ext = (
+        "SELECT campaign.id, campaign.name, campaign.status, campaign_asset.field_type, campaign_asset.status, "
+        "asset.id, asset.name "
+        "FROM campaign_asset "
+        "WHERE campaign.status = 'ENABLED' AND campaign_asset.status != 'REMOVED' "
+        "AND campaign_asset.field_type IN ('SITELINK', 'CALLOUT', 'STRUCTURED_SNIPPET', 'PROMOTION')"
+    )
+    q_sl = (
+        "SELECT campaign.id, campaign.name, campaign.status, campaign_asset.status, campaign_asset.field_type, "
+        "asset.id, asset.sitelink_asset.link_text, asset.final_urls "
+        "FROM campaign_asset "
+        "WHERE campaign.status = 'ENABLED' AND campaign_asset.status != 'REMOVED' "
+        "AND campaign_asset.field_type = 'SITELINK'"
+    )
+    sl_urls: dict[str, tuple[Optional[str], list[str]]] = {}
+    for r in _gaql_search_stream(customer_id, refresh_token, q_sl, manager_id, "campaign_sitelinks"):
+        aid = str((r.get("asset") or {}).get("id") or "")
+        lt = ((r.get("asset") or {}).get("sitelinkAsset") or {}).get("linkText")
+        furls = (r.get("asset") or {}).get("finalUrls") or []
+        if aid:
+            sl_urls[aid] = (lt, furls)
+
+    extensions = []
+    for r in _gaql_search_stream(customer_id, refresh_token, q_ext, manager_id, "campaign_extensions"):
+        aid = str((r.get("asset") or {}).get("id") or "")
+        lt, furls = sl_urls.get(aid, ((r.get("asset") or {}).get("name"), []))
+        extensions.append({
+            "campaign_id": (r.get("campaign") or {}).get("id"),
+            "campaign_name": (r.get("campaign") or {}).get("name"),
+            "field_type": (r.get("campaignAsset") or {}).get("fieldType"),
+            "status": (r.get("campaignAsset") or {}).get("status"),
+            "asset_id": aid,
+            "link_text": lt,
+            "final_urls": furls,
+        })
+    return {
+        "rsa_ads": rsa_ads,
+        "pmax_asset_groups": list(ag_map.values()),
+        "campaign_extensions": extensions,
+    }
+
+
+def fetch_pmax_search_themes(
+    customer_id: str,
+    refresh_token: str,
+    manager_id: Optional[str] = None,
+) -> list[dict]:
+    """Read-only fetch of PMax search_theme signals per asset_group."""
+    q = (
+        "SELECT campaign.id, campaign.name, campaign.status, asset_group.id, asset_group.name, "
+        "asset_group.status, asset_group_signal.search_theme.text "
+        "FROM asset_group_signal "
+        "WHERE campaign.status = 'ENABLED' AND asset_group.status = 'ENABLED'"
+    )
+    out: list[dict] = []
+    for r in _gaql_search_stream(customer_id, refresh_token, q, manager_id, "pmax_search_themes"):
+        sig = r.get("assetGroupSignal") or {}
+        st = (sig.get("searchTheme") or {}).get("text")
+        if not st:
+            continue
+        out.append({
+            "campaign_id": (r.get("campaign") or {}).get("id"),
+            "campaign_name": (r.get("campaign") or {}).get("name"),
+            "asset_group_id": (r.get("assetGroup") or {}).get("id"),
+            "asset_group_name": (r.get("assetGroup") or {}).get("name"),
+            "search_theme": str(st).strip(),
+        })
+    return out
