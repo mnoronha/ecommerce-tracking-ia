@@ -762,16 +762,16 @@ def build_grouped_tasks(
     if op05_restock_items:
         tasks.append(_with_exec({
             "group_key": "op05_restock_info",
-            "title": "Reposição de estoque (produtos com baixa cobertura — não aumentar verba)",
-            "description": "Produtos com boa venda orgânica, mas abaixo do estoque mínimo (≥ 5 unid. ou ≥ 14 dias de cobertura). Informativo para reposição antes de escalar mídia.",
+            "title": "Produtos que vendem bem com estoque para menos de 21 dias",
+            "description": "Produtos com boa venda orgânica, mas abaixo do estoque mínimo (≥ 5 unid. e ≥ 21 dias de cobertura). Informativo para reposição antes de escalar mídia.",
             "channel": "Loja / Estoque",
             "account_label": "Catálogo Shopify",
             "campaign_type": "Informativo de estoque (sem aumento de verba)",
             "steps": [
                 "Avaliar reposição dos produtos listados antes de criar ou ampliar campanhas para eles.",
-                "Não aumentar verba de mídia enquanto o estoque estiver abaixo de 5 unidades e de 14 dias de cobertura.",
+                "Não aumentar verba de mídia enquanto o estoque estiver abaixo de 5 unidades ou de 21 dias de cobertura.",
             ],
-            "why": f"{len(op05_restock_items)} produtos com alta venda têm menos de 5 unidades e menos de 14 dias de cobertura.",
+            "why": f"{len(op05_restock_items)} produtos com alta venda têm menos de 5 unidades ou menos de 21 dias de cobertura.",
             "how_to_measure": "Normalização do estoque para ≥ 5 unidades ou ≥ 14 dias de cobertura.",
             "owner": "Cliente",
             "impact_band": "LOW",

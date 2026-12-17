@@ -84,6 +84,13 @@ def default_brazil_events(year: int) -> list[CommercialEvent]:
             impact="holiday",
         ),
         CommercialEvent(
+            id="liquidacao_janeiro",
+            name="Liquidação de Janeiro",
+            start=date(year, 1, 5),
+            end=date(year, 1, 20),
+            impact="peak",
+        ),
+        CommercialEvent(
             id="dia_do_consumidor",
             name="Dia do Consumidor",
             start=date(year, 3, 15),

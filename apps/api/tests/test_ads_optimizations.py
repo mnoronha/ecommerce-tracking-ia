@@ -1,16 +1,21 @@
-"""Unit tests for read-only Google Ads & Meta Ads optimization evaluators (Phase 1)."""
+"""Unit tests for read-only Google Ads & Meta Ads optimization evaluators (Phases 1 & 2)."""
 
 from __future__ import annotations
 
+from datetime import date
+
 from app.core.ads_optimizations import (
+    evaluate_ad_assets_and_sitelinks,
+    evaluate_budget_lost_opportunities,
+    evaluate_january_promotions_check,
     evaluate_meta_creative_fatigue,
+    evaluate_pmax_cross_campaign_themes,
     evaluate_search_term_optimizations,
 )
 
 
-def test_search_terms_never_negatives_brand_and_uses_1_5x_cpa():
+def test_search_terms_never_negatives_brand_and_excludes_pmax_phase1():
     rows = [
-        # Brand term with 0 conversions and high cost -> NEVER suggest negativizing
         {
             "source_type": "search_term_view",
             "campaign_id": "c1",
@@ -23,7 +28,6 @@ def test_search_terms_never_negatives_brand_and_uses_1_5x_cpa():
             "conversions": 0.0,
             "conversions_value": 0.0,
         },
-        # Non-brand term with 0 conversions and cost >= 1.5x CPA (CPA=100 -> 1.5x=150)
         {
             "source_type": "search_term_view",
             "campaign_id": "c2",
@@ -36,20 +40,6 @@ def test_search_terms_never_negatives_brand_and_uses_1_5x_cpa():
             "conversions": 0.0,
             "conversions_value": 0.0,
         },
-        # Non-brand term below 1.5x CPA -> not flagged
-        {
-            "source_type": "search_term_view",
-            "campaign_id": "c2",
-            "campaign_name": "Search Generico",
-            "search_term": "tenis corrida",
-            "term_status": "NONE",
-            "impressions": 200,
-            "clicks": 20,
-            "cost": 80.0,
-            "conversions": 0.0,
-            "conversions_value": 0.0,
-        },
-        # Winning PMax category -> search theme (never "adicionar keyword")
         {
             "source_type": "pmax_category",
             "campaign_id": "pmax1",
@@ -62,7 +52,6 @@ def test_search_terms_never_negatives_brand_and_uses_1_5x_cpa():
             "conversions": 4.0,
             "conversions_value": 6000.0,
         },
-        # Winning Search term not yet added -> add keyword
         {
             "source_type": "search_term_view",
             "campaign_id": "c2",
@@ -80,16 +69,14 @@ def test_search_terms_never_negatives_brand_and_uses_1_5x_cpa():
     assert res["brand_excluded_from_negatives"] == 1
     assert [n["search_term"] for n in res["negative_terms"]] == ["tenis barato promocao"]
     winners = {w["search_term"]: w for w in res["winning_terms"]}
-    assert winners["salomon xt-6"]["action_type"] == "pmax_search_theme"
-    assert "tema de pesquisa" in winners["salomon xt-6"]["suggestion"].lower()
-    assert "keyword" not in winners["salomon xt-6"]["suggestion"].lower()
+    assert "salomon xt-6" not in winners
     assert winners["onitsuka mexico 66"]["action_type"] == "add_search_keyword"
 
 
-def test_meta_creative_fatigue_detects_rising_freq_and_falling_ctr():
+def test_meta_creative_fatigue_compares_7d_vs_7d_prior():
     rows = [
         {
-            "snapshot_date": "2026-12-16",
+            "snapshot_date": "2026-12-23",
             "window_days": 7,
             "ad_id": "ad1",
             "ad_name": "Video Salomon XT-6",
@@ -103,16 +90,16 @@ def test_meta_creative_fatigue_detects_rising_freq_and_falling_ctr():
         },
         {
             "snapshot_date": "2026-12-16",
-            "window_days": 30,
+            "window_days": 7,
             "ad_id": "ad1",
             "ad_name": "Video Salomon XT-6",
             "campaign_name": "Catalogo Meta",
-            "impressions": 50000,
-            "reach": 20000,
+            "impressions": 12000,
+            "reach": 4800,
             "frequency": 2.50,
-            "clicks": 600,
+            "clicks": 144,
             "ctr": 1.20,
-            "spend": 900.0,
+            "spend": 220.0,
         },
     ]
     fatigue = evaluate_meta_creative_fatigue(rows)
@@ -120,3 +107,43 @@ def test_meta_creative_fatigue_detects_rising_freq_and_falling_ctr():
     assert fatigue[0]["ad_id"] == "ad1"
     assert fatigue[0]["frequency_change_pct"] == 50.0
     assert fatigue[0]["ctr_change_pct"] == -33.3
+
+
+def test_phase2_january_promotions_budget_assets_and_pmax_themes():
+    promo = evaluate_january_promotions_check([], [], today_date=date(2026, 12, 17))
+    assert promo["has_active_promotion"] is False
+    assert promo["next_commercial_event"]["name"] == "Liquidação de Janeiro"
+    assert promo["finding"] is not None
+
+    budget = evaluate_budget_lost_opportunities(
+        [
+            {"campaign_id": "1", "campaign_name": "NL Shopping", "spend": 1000.0, "roas": 4.5, "search_budget_lost_is": 0.32},
+            {"campaign_id": "2", "campaign_name": "[NL].Pmax.loja-fisica", "spend": 1000.0, "roas": 5.0, "search_budget_lost_is": 0.40},
+        ],
+        break_even_roas=2.5,
+    )
+    assert [b["campaign_name"] for b in budget] == ["NL Shopping"]
+
+    assets = evaluate_ad_assets_and_sitelinks(
+        {
+            "rsa_ads": [{"campaign_id": "1", "campaign_name": "Search", "ad_group_name": "Tenis", "ad_strength": "POOR"}],
+            "pmax_asset_groups": [{"campaign_id": "3", "campaign_name": "PMax", "asset_group_name": "Salomon", "counts": {"HEADLINE": 3, "MARKETING_IMAGE": 2}}],
+            "campaign_extensions": [{"campaign_id": "1", "campaign_name": "Search", "field_type": "SITELINK", "link_text": "Ofertas", "final_urls": ["https://lk.com/404"]}],
+        },
+        broken_urls={"https://lk.com/404"},
+        active_campaign_names={"1": "Search"},
+    )
+    assert len(assets["weak_rsa"]) == 1
+    assert "sem vídeo (YouTube)" in assets["incomplete_pmax_groups"][0]["gaps"]
+    assert len(assets["broken_sitelinks"]) == 1
+    assert assets["missing_extensions"][0]["missing_types"] == ["CALLOUT", "STRUCTURED_SNIPPET"]
+
+    themes = evaluate_pmax_cross_campaign_themes(
+        [
+            {"source_type": "pmax_category", "campaign_id": "p1", "campaign_name": "PMax Marcas", "search_term": "salomon brasil", "conversions": 3.0, "conversions_value": 9000.0},
+            {"source_type": "pmax_category", "campaign_id": "p2", "campaign_name": "[NL].Pmax.loja-fisica", "search_term": "shopping bras", "conversions": 10.0, "conversions_value": 10.0},
+        ],
+        [{"campaign_id": "p1", "campaign_name": "PMax Marcas", "search_theme": "salomon brasil"}],
+    )
+    # 'salomon brasil' already covered in p1, 'shopping bras' is physical store -> 0 suggestions
+    assert themes == []

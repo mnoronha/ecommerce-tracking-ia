@@ -16,6 +16,12 @@ _DEFAULT_BRAND_TERMS: dict[str, tuple[str, ...]] = {
     "enutri": ("enutri", "e-nutri"),
     "clinica-tarcio-caetano": ("tarcio", "tárcio", "tarcio caetano", "tárcio caetano", "clinica tarcio"),
 }
+_PHYSICAL_STORE_TOKENS = ("loja-fisica", "loja fisica", "loja_fisica", "store_visit", "store visit")
+
+
+def _is_physical_store_campaign(campaign_name: Optional[str]) -> bool:
+    low = str(campaign_name or "").lower()
+    return any(tok in low for tok in _PHYSICAL_STORE_TOKENS)
 
 
 def _build_brand_patterns(client_id: str, extra_brand_terms: Optional[list[str]] = None) -> list[re.Pattern[str]]:
@@ -134,20 +140,12 @@ def evaluate_search_term_optimizations(
                     "ads_write": False,
                 })
 
-        # 2. Winning term candidate
-        if convs >= min_winning_conversions:
+        # 2. Winning term candidate (Search only; PMax search themes moved to Phase 2 cross-campaign rule)
+        if convs >= min_winning_conversions and stype == "search_term_view":
             roas = round(conv_val / cost, 2) if cost > 0 else None
             if break_even_roas is not None and roas is not None and roas < break_even_roas:
                 continue
-            if stype == "pmax_category":
-                winning_terms.append({
-                    **item,
-                    "roas": roas,
-                    "action_type": "pmax_search_theme",
-                    "suggestion": f"Usar '{term}' como tema de pesquisa (search theme) na PMax ou avaliar campanha de Pesquisa dedicada.",
-                    "ads_write": False,
-                })
-            elif status not in ("ADDED", "EXCLUDED", "ADDED_EXCLUDED"):
+            if status not in ("ADDED", "EXCLUDED", "ADDED_EXCLUDED"):
                 winning_terms.append({
                     **item,
                     "roas": roas,
@@ -176,30 +174,32 @@ def evaluate_meta_creative_fatigue(
     max_ctr_ratio: float = 0.85,
     min_spend_7d: float = 50.0,
 ) -> list[dict[str, Any]]:
-    """Detect Meta creative fatigue from `meta_ad_window_metrics` (`7d` vs `30d` or previous `7d`)."""
+    """Detect Meta creative fatigue from `meta_ad_window_metrics` comparing 7d vs 7d (>=7 days prior)."""
     if not window_rows:
         return []
 
+    from datetime import date
     dates = sorted({str(r.get("snapshot_date") or "") for r in window_rows if r.get("snapshot_date")})
     if not dates:
         return []
     latest_date = dates[-1]
-    prev_date = dates[-2] if len(dates) >= 2 else None
+    latest_d = date.fromisoformat(latest_date[:10])
+    prior_candidates = [d for d in dates[:-1] if (latest_d - date.fromisoformat(d[:10])).days >= 7]
+    if not prior_candidates:
+        return []
+    prev_date = prior_candidates[-1]
 
     curr_7d: dict[str, dict[str, Any]] = {}
-    curr_30d: dict[str, dict[str, Any]] = {}
     prev_7d: dict[str, dict[str, Any]] = {}
     for r in window_rows:
         sdate = str(r.get("snapshot_date") or "")
         w = int(r.get("window_days") or 0)
         aid = str(r.get("ad_id") or "")
-        if not aid:
+        if not aid or w != 7:
             continue
-        if sdate == latest_date and w == 7:
+        if sdate == latest_date:
             curr_7d[aid] = r
-        elif sdate == latest_date and w == 30:
-            curr_30d[aid] = r
-        elif prev_date and sdate == prev_date and w == 7:
+        elif sdate == prev_date:
             prev_7d[aid] = r
 
     findings: list[dict[str, Any]] = []
@@ -210,8 +210,8 @@ def evaluate_meta_creative_fatigue(
         if spend_7d < min_spend_7d or freq_7d < min_frequency_7d or ctr_7d <= 0:
             continue
 
-        base = curr_30d.get(aid) or prev_7d.get(aid)
-        base_label = "30d" if aid in curr_30d else "7d_anterior"
+        base = prev_7d.get(aid)
+        base_label = f"7d ({prev_date})"
         if not base:
             continue
         freq_base = float(base.get("frequency") or 0.0)
@@ -337,4 +337,364 @@ def load_phase1_preview(
         "meta_window_rows_count": len(meta_rows),
         "search_terms": st_res,
         "meta_creative_fatigue": meta_fatigue,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Phase 2 Evaluators (Read-Only):
+# (a) Commercial promotions (Liquidação de Janeiro)
+# (b) Budget-lost impression share with good ROAS
+# (c) Ad assets (RSA strength, PMax missing video/images) & sitelinks/extensions
+# (d) PMax search themes (cross-campaign / uncovered volume, excl. loja física)
+# ---------------------------------------------------------------------------
+
+def evaluate_january_promotions_check(
+    ads_promotions: list[dict[str, Any]],
+    merchant_promotions: list[dict[str, Any]],
+    *,
+    today_date=None,
+    lookahead_days: int = 30,
+) -> dict[str, Any]:
+    """(a) Check whether Merchant or Google Ads has an active promotion for the next commercial date."""
+    from datetime import date, timedelta
+    from .commercial_calendar import detect_commercial_events
+
+    ref = today_date or date.today()
+    upcoming = detect_commercial_events(ref, ref + timedelta(days=lookahead_days))
+    # Focus on Liquidação de Janeiro when in window, otherwise next peak commercial event
+    liq_events = [e for e in upcoming if e.get("id") == "liquidacao_janeiro"]
+    peak_events = liq_events or [e for e in upcoming if e.get("impact") == "peak"] or upcoming
+    next_event = peak_events[0] if peak_events else None
+
+    active_ads = [p for p in (ads_promotions or []) if str(p.get("status") or "").upper() == "ENABLED"]
+    active_merchant = [m for m in (merchant_promotions or []) if str(m.get("status") or "").upper() in ("ACTIVE", "ENABLED", "APPROVED", "")]
+    has_promotion = bool(active_ads or active_merchant)
+
+    finding = None
+    if next_event and not has_promotion:
+        ev_start = date.fromisoformat(str(next_event["start"])[:10])
+        ev_end = date.fromisoformat(str(next_event["end"])[:10])
+        finding = {
+            "rule": "PROMO_MISSING_COMMERCIAL_DATE",
+            "event_id": next_event.get("id"),
+            "event_name": next_event.get("name"),
+            "event_start": ev_start.isoformat(),
+            "event_end": ev_end.isoformat(),
+            "ads_promotions_count": len(active_ads),
+            "merchant_promotions_count": len(active_merchant),
+            "suggestion": (
+                f"Cadastrar promoção no Google Merchant Center e recurso de promoção no Google Ads "
+                f"para '{next_event.get('name')}' ({ev_start.strftime('%d/%m')}–{ev_end.strftime('%d/%m')})."
+            ),
+            "ads_write": False,
+        }
+    return {
+        "next_commercial_event": (
+            {
+                "id": next_event.get("id"),
+                "name": next_event.get("name"),
+                "start": str(next_event.get("start") or "")[:10],
+                "end": str(next_event.get("end") or "")[:10],
+            }
+            if next_event
+            else None
+        ),
+        "has_active_promotion": has_promotion,
+        "ads_promotions_count": len(active_ads),
+        "merchant_promotions_count": len(active_merchant),
+        "finding": finding,
+    }
+
+
+def evaluate_budget_lost_opportunities(
+    campaign_rows: list[dict[str, Any]],
+    *,
+    break_even_roas: Optional[float] = None,
+    min_lost_is: float = 0.15,
+    min_spend_30d: float = 200.0,
+) -> list[dict[str, Any]]:
+    """(b) Campaigns limited by budget with ROAS above break-even (or >= 2.0x fallback)."""
+    roas_floor = float(break_even_roas) if (break_even_roas is not None and break_even_roas > 0) else 2.0
+    out: list[dict[str, Any]] = []
+    for r in campaign_rows or []:
+        cname = str(r.get("campaign_name") or "")
+        if _is_physical_store_campaign(cname):
+            continue
+        spend = float(r.get("spend") or 0.0)
+        roas = r.get("roas")
+        lost_s = r.get("search_budget_lost_is")
+        lost_c = r.get("content_budget_lost_is")
+        lost_is = max(
+            float(lost_s) if lost_s is not None else 0.0,
+            float(lost_c) if lost_c is not None else 0.0,
+        )
+        if spend < min_spend_30d or roas is None or float(roas) <= roas_floor or lost_is < min_lost_is:
+            continue
+        out.append({
+            "campaign_id": r.get("campaign_id"),
+            "campaign_name": cname,
+            "channel_type": r.get("channel_type"),
+            "daily_budget_brl": r.get("daily_budget_brl"),
+            "spend_30d": round(spend, 2),
+            "roas_30d": float(roas),
+            "roas_floor": round(roas_floor, 2),
+            "budget_lost_is_pct": round(lost_is * 100.0, 1),
+            "suggestion": (
+                f"Campanha '{cname}' perdeu {lost_is*100:.1f}% das impressões por orçamento "
+                f"com ROAS {float(roas):.2f}× (acima do piso {roas_floor:.2f}×). Avaliar aumento gradual de orçamento."
+            ),
+            "ads_write": False,
+        })
+    out.sort(key=lambda x: (-x["budget_lost_is_pct"], -x["spend_30d"]))
+    return out
+
+
+def evaluate_ad_assets_and_sitelinks(
+    assets_data: dict[str, list[dict[str, Any]]],
+    *,
+    broken_urls: Optional[set[str]] = None,
+    active_campaign_names: Optional[dict[str, str]] = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """(c) Audit RSA strength, PMax asset group completeness (video/images), and extensions/sitelinks."""
+    broken = {str(u).strip() for u in (broken_urls or set()) if u}
+
+    weak_rsa: list[dict[str, Any]] = []
+    for ad in (assets_data or {}).get("rsa_ads") or []:
+        if _is_physical_store_campaign(ad.get("campaign_name")):
+            continue
+        strength = str(ad.get("ad_strength") or "").upper()
+        if strength in ("POOR", "AVERAGE"):
+            weak_rsa.append({
+                **ad,
+                "suggestion": f"Melhorar força do RSA ({strength}) no grupo '{ad.get('ad_group_name')}' adicionando títulos e descrições distintos.",
+                "ads_write": False,
+            })
+
+    incomplete_pmax: list[dict[str, Any]] = []
+    for ag in (assets_data or {}).get("pmax_asset_groups") or []:
+        if _is_physical_store_campaign(ag.get("campaign_name")):
+            continue
+        counts = ag.get("counts") or {}
+        videos = int(counts.get("YOUTUBE_VIDEO") or 0)
+        images = (
+            int(counts.get("MARKETING_IMAGE") or 0)
+            + int(counts.get("SQUARE_MARKETING_IMAGE") or 0)
+            + int(counts.get("PORTRAIT_MARKETING_IMAGE") or 0)
+        )
+        headlines = int(counts.get("HEADLINE") or 0) + int(counts.get("LONG_HEADLINE") or 0)
+        gaps: list[str] = []
+        if videos == 0:
+            gaps.append("sem vídeo (YouTube)")
+        if images < 3:
+            gaps.append(f"poucas imagens ({images})")
+        if headlines < 5:
+            gaps.append(f"poucos títulos ({headlines})")
+        if gaps:
+            incomplete_pmax.append({
+                **ag,
+                "gaps": gaps,
+                "suggestion": f"Completar grupo PMax '{ag.get('asset_group_name')}' ({ag.get('campaign_name')}): {', '.join(gaps)}.",
+                "ads_write": False,
+            })
+
+    ext_by_camp: dict[str, set[str]] = {}
+    broken_sitelinks: list[dict[str, Any]] = []
+    for ext in (assets_data or {}).get("campaign_extensions") or []:
+        cid = str(ext.get("campaign_id") or "")
+        cname = str(ext.get("campaign_name") or "")
+        if _is_physical_store_campaign(cname):
+            continue
+        ft = str(ext.get("field_type") or "")
+        ext_by_camp.setdefault(cid, set()).add(ft)
+        if ft == "SITELINK":
+            for u in ext.get("final_urls") or []:
+                if str(u).strip() in broken:
+                    broken_sitelinks.append({
+                        **ext,
+                        "broken_url": u,
+                        "suggestion": f"Corrigir/pausar sitelink '{ext.get('link_text')}' na campanha '{cname}' (URL quebrada: {u}).",
+                        "ads_write": False,
+                    })
+
+    missing_extensions: list[dict[str, Any]] = []
+    for cid, cname in (active_campaign_names or {}).items():
+        if _is_physical_store_campaign(cname):
+            continue
+        present = ext_by_camp.get(cid, set())
+        missing = [t for t in ("SITELINK", "CALLOUT", "STRUCTURED_SNIPPET") if t not in present]
+        if missing:
+            missing_extensions.append({
+                "campaign_id": cid,
+                "campaign_name": cname,
+                "missing_types": missing,
+                "suggestion": f"Adicionar extensões ausentes ({', '.join(missing)}) na campanha '{cname}'.",
+                "ads_write": False,
+            })
+
+    return {
+        "weak_rsa": weak_rsa,
+        "incomplete_pmax_groups": incomplete_pmax,
+        "broken_sitelinks": broken_sitelinks,
+        "missing_extensions": missing_extensions,
+    }
+
+
+def evaluate_pmax_cross_campaign_themes(
+    search_terms_rows: list[dict[str, Any]],
+    asset_group_themes: list[dict[str, Any]],
+    *,
+    min_conversions: float = 2.0,
+) -> list[dict[str, Any]]:
+    """(d) Suggest PMax search themes ONLY when a non-store term converts outside a group covering it (or high uncovered volume)."""
+    themes_by_camp: dict[str, set[str]] = {}
+    all_covered_themes: set[str] = set()
+    for t in asset_group_themes or []:
+        if _is_physical_store_campaign(t.get("campaign_name")):
+            continue
+        txt = str(t.get("search_theme") or "").strip().lower()
+        cid = str(t.get("campaign_id") or "")
+        if txt:
+            themes_by_camp.setdefault(cid, set()).add(txt)
+            all_covered_themes.add(txt)
+
+    dedup: dict[tuple[str, str], dict[str, Any]] = {}
+    for r in search_terms_rows or []:
+        cname = str(r.get("campaign_name") or "")
+        if _is_physical_store_campaign(cname):
+            continue
+        if str(r.get("source_type") or "") != "pmax_category":
+            continue
+        term = str(r.get("search_term") or "").strip()
+        convs = float(r.get("conversions") or 0.0)
+        if not term or convs < min_conversions:
+            continue
+        t_low = term.lower()
+        cid = str(r.get("campaign_id") or "")
+        if t_low in themes_by_camp.get(cid, set()):
+            continue
+        key = (cid, t_low)
+        prev = dedup.get(key)
+        val = round(float(r.get("conversions_value") or 0.0), 2)
+        if prev is None or val > prev["conversions_value"]:
+            reason = (
+                "converteu em outra campanha/grupo diferente do que já tem esse tema cadastrado"
+                if t_low in all_covered_themes
+                else "converteu sem estar cadastrado como search_theme em nenhum grupo de recursos"
+            )
+            dedup[key] = {
+                "campaign_id": cid,
+                "campaign_name": cname,
+                "search_term": term,
+                "conversions": convs,
+                "conversions_value": val,
+                "reason": reason,
+                "suggestion": f"Avaliar inclusão de '{term}' como search theme no grupo dedicado ({reason}).",
+                "ads_write": False,
+            }
+    out = list(dedup.values())
+    out.sort(key=lambda x: (-x["conversions_value"], -x["conversions"], x["search_term"]))
+    return out
+
+
+def load_phase2_preview(
+    client_uuid: str,
+    client_id: str,
+    *,
+    sb=None,
+) -> dict[str, Any]:
+    """Read-only Phase 2 audit preview (a: Jan promotions, b: Budget Lost IS, c: Assets/Sitelinks, d: PMax Search Themes)."""
+    from datetime import datetime, timedelta, timezone
+    from ..services.crypto import decrypt_secret
+    from ..services.google_ads import (
+        fetch_ad_assets_and_sitelinks,
+        fetch_campaign_budget_lost_is,
+        fetch_pmax_search_themes,
+        fetch_promotion_assets,
+    )
+
+    db = sb or get_supabase()
+    crow = (
+        db.table("clients")
+        .select("google_ads_customer_id, google_ads_refresh_token")
+        .eq("id", client_uuid)
+        .limit(1)
+        .execute()
+    ).data or []
+    if not crow:
+        return {"error": "client_not_found"}
+
+    g_cid = str(crow[0].get("google_ads_customer_id") or "")
+    rtok = decrypt_secret(str(crow[0].get("google_ads_refresh_token") or ""))
+    truth_row = (
+        db.table("core_client_truth")
+        .select("client_truth")
+        .eq("client_id", client_id)
+        .order("created_at", desc=True)
+        .limit(1)
+        .execute()
+    ).data or []
+    break_even_roas = get_client_economics(truth_row[0].get("client_truth") if truth_row else None).get("break_even_roas")
+
+    today = datetime.now(timezone.utc).date()
+    start_30d = (today - timedelta(days=30)).isoformat()
+    end_30d = (today - timedelta(days=1)).isoformat()
+
+    ads_promos = fetch_promotion_assets(g_cid, rtok) if (g_cid and rtok) else []
+    promo_check = evaluate_january_promotions_check(ads_promos, [], today_date=today)
+
+    camp_rows = fetch_campaign_budget_lost_is(g_cid, rtok, start_30d, end_30d) if (g_cid and rtok) else []
+    budget_opps = evaluate_budget_lost_opportunities(camp_rows, break_even_roas=break_even_roas)
+
+    assets_data = fetch_ad_assets_and_sitelinks(g_cid, rtok) if (g_cid and rtok) else {}
+    active_camps = {
+        str(c["campaign_id"]): str(c["campaign_name"])
+        for c in camp_rows
+        if c.get("campaign_id") and c.get("campaign_name")
+    }
+    # Probe sitelink URLs read-only (HEAD/GET) for HTTP >= 400
+    broken_urls: set[str] = set()
+    try:
+        import httpx
+        checked: set[str] = set()
+        for ext in assets_data.get("campaign_extensions") or []:
+            if ext.get("field_type") == "SITELINK":
+                for u in ext.get("final_urls") or []:
+                    u_str = str(u).strip()
+                    if not u_str or u_str in checked or len(checked) >= 25:
+                        continue
+                    checked.add(u_str)
+                    try:
+                        resp = httpx.get(u_str, follow_redirects=True, timeout=8.0)
+                        if resp.status_code >= 400:
+                            broken_urls.add(u_str)
+                    except Exception:
+                        broken_urls.add(u_str)
+    except Exception:
+        pass
+    assets_audit = evaluate_ad_assets_and_sitelinks(
+        assets_data,
+        broken_urls=broken_urls,
+        active_campaign_names=active_camps,
+    )
+
+    pmax_themes = fetch_pmax_search_themes(g_cid, rtok) if (g_cid and rtok) else []
+    st_rows = paginate_query(
+        lambda: (
+            db.table("google_ads_search_terms")
+            .select("source_type, campaign_id, campaign_name, search_term, conversions, conversions_value")
+            .eq("client_id", client_uuid)
+            .gte("window_end", start_30d)
+            .order("conversions_value", desc=True)
+        ),
+        order_by=None,
+    )
+    cross_themes = evaluate_pmax_cross_campaign_themes(st_rows, pmax_themes)
+
+    return {
+        "client_id": client_id,
+        "a_promotions": promo_check,
+        "b_budget_lost": budget_opps,
+        "c_assets_and_sitelinks": assets_audit,
+        "d_pmax_themes_collected_count": len(pmax_themes),
+        "d_pmax_cross_themes": cross_themes,
     }
