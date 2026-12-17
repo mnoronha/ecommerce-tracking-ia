@@ -57,6 +57,49 @@ def _is_physical_store_campaign(campaign_name: Optional[str]) -> bool:
     return classify_campaign_scope(campaign_name)["is_physical_store"]
 
 
+def split_google_campaign_summary(
+    campaign_rows: list[dict[str, Any]],
+    manual_physical_campaigns: Optional[list[str]] = None,
+) -> dict[str, Any]:
+    """Separate online PURCHASE metrics from physical-store & fixed-1.0 conversion noise."""
+    online_spend = 0.0
+    online_purchases = 0.0
+    online_revenue = 0.0
+    local_spend = 0.0
+    local_conversions = 0.0
+
+    for r in campaign_rows:
+        cname = str(r.get("campaign_name") or "")
+        sp = float(r.get("spend") or 0.0)
+        cv = float(r.get("conversions") or 0.0)
+        val = float(r.get("revenue") if r.get("revenue") is not None else (r.get("conversion_value") or 0.0))
+        cat = str(r.get("conversion_action_category") or "PURCHASE").upper()
+        info = classify_campaign_scope(
+            cname,
+            campaign_id=r.get("campaign_id"),
+            manual_physical_campaigns=manual_physical_campaigns,
+        )
+        if info["is_physical_store"]:
+            local_spend += sp
+            local_conversions += cv
+        else:
+            online_spend += sp
+            if cat == "PURCHASE":
+                online_purchases += cv
+                if not (cv > 0 and abs(val - cv) < 1e-6):
+                    online_revenue += val
+
+    online_roas = round(online_revenue / online_spend, 2) if online_spend > 0 else 0.0
+    return {
+        "online_spend": round(online_spend, 2),
+        "online_purchases": round(online_purchases, 2),
+        "online_revenue": round(online_revenue, 2),
+        "online_roas": online_roas,
+        "local_spend": round(local_spend, 2),
+        "local_conversions": round(local_conversions, 2),
+    }
+
+
 def _build_brand_patterns(client_id: str, extra_brand_terms: Optional[list[str]] = None) -> list[re.Pattern[str]]:
     raw_terms = list(_DEFAULT_BRAND_TERMS.get(client_id, ()))
     if client_id:

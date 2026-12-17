@@ -64,10 +64,17 @@ def _get_google_token(refresh_token: str) -> Optional[str]:
 
 # ── Google Ads spend ──────────────────────────────────────────────────────────
 
-def _fetch_google_spend(customer_id: str, refresh_token: str, target_date: date, manager_id: Optional[str] = None) -> Optional[dict]:
+def _fetch_google_spend(
+    customer_id: str,
+    refresh_token: str,
+    target_date: date,
+    manager_id: Optional[str] = None,
+    manual_physical_campaigns: Optional[list[str]] = None,
+) -> Optional[dict]:
     """
     Query Google Ads Reporting API for spend on target_date.
-    Returns dict with spend/impressions/clicks/conversions or None on failure.
+    Separates physical-store campaigns ("Loja física") and fixed-1.0 non-purchase actions
+    so `conversions` / `conversion_value` in `ad_spend` reflect ONLY online PURCHASE actions.
     """
     if not all([settings.GOOGLE_ADS_DEVELOPER_TOKEN, settings.GOOGLE_ADS_OAUTH_CLIENT_ID, settings.GOOGLE_ADS_OAUTH_CLIENT_SECRET]):
         return None
@@ -79,10 +86,15 @@ def _fetch_google_spend(customer_id: str, refresh_token: str, target_date: date,
     clean_cid = customer_id.replace("-", "").replace(" ", "")
     date_str  = target_date.isoformat()
 
-    query = (
-        f"SELECT metrics.cost_micros, metrics.impressions, metrics.clicks, "
+    query_spend = (
+        f"SELECT campaign.name, metrics.cost_micros, metrics.impressions, metrics.clicks "
+        f"FROM campaign "
+        f"WHERE segments.date = '{date_str}'"
+    )
+    query_conv = (
+        f"SELECT campaign.name, segments.conversion_action_category, "
         f"metrics.conversions, metrics.conversions_value "
-        f"FROM customer "
+        f"FROM campaign "
         f"WHERE segments.date = '{date_str}'"
     )
 
@@ -96,31 +108,50 @@ def _fetch_google_spend(customer_id: str, refresh_token: str, target_date: date,
 
     url = f"{_GOOGLE_ADS_API}/customers/{clean_cid}/googleAds:search"
     try:
-        resp = httpx.post(url, json={"query": query}, headers=headers, timeout=30.0)
+        from ..core.ads_optimizations import classify_campaign_scope
+
+        resp = httpx.post(url, json={"query": query_spend}, headers=headers, timeout=30.0)
         if resp.status_code != 200:
             logger.warning("google_spend: HTTP %s for customer %s: %s", resp.status_code, customer_id, resp.text[:200])
             return None
-        body = resp.json()
-        results = body.get("results") or []
-        # Sum across all rows (one row per day at customer level)
+        results = (resp.json().get("results") or [])
         total_spend_micros = 0
         total_impressions  = 0
         total_clicks       = 0
-        total_conversions  = 0.0
-        total_conversion_value = 0.0
         for row in results:
             m = row.get("metrics") or {}
             total_spend_micros   += int(m.get("costMicros", 0))
             total_impressions    += int(m.get("impressions", 0))
             total_clicks         += int(m.get("clicks", 0))
-            total_conversions    += float(m.get("conversions", 0))
-            total_conversion_value += float(m.get("conversionsValue", 0))
+
+        online_purchases = 0.0
+        online_conv_value = 0.0
+        local_conversions = 0.0
+        resp_c = httpx.post(url, json={"query": query_conv}, headers=headers, timeout=30.0)
+        if resp_c.status_code == 200:
+            for row in (resp_c.json().get("results") or []):
+                cname = str((row.get("campaign") or {}).get("name") or "")
+                seg = row.get("segments") or {}
+                cat = str(seg.get("conversionActionCategory") or "").upper()
+                m = row.get("metrics") or {}
+                cv = float(m.get("conversions", 0) or 0)
+                val = float(m.get("conversionsValue", 0) or 0)
+                scope = classify_campaign_scope(cname, manual_physical_campaigns=manual_physical_campaigns).get("campaign_scope")
+                if scope == "Loja física":
+                    local_conversions += cv
+                elif cat == "PURCHASE":
+                    # Guard: fixed-1.0 actions (val == cv and cv >= 1 with no real order value) never sum into online revenue
+                    online_purchases += cv
+                    if not (cv > 0 and abs(val - cv) < 1e-6):
+                        online_conv_value += val
+
         return {
-            "spend":            round(total_spend_micros / 1_000_000, 2),
-            "impressions":      total_impressions,
-            "clicks":           total_clicks,
-            "conversions":      round(total_conversions, 2),
-            "conversion_value": round(total_conversion_value, 2),
+            "spend":             round(total_spend_micros / 1_000_000, 2),
+            "impressions":       total_impressions,
+            "clicks":            total_clicks,
+            "conversions":       round(online_purchases, 2),
+            "conversion_value":  round(online_conv_value, 2),
+            "local_conversions": round(local_conversions, 2),
         }
     except Exception as exc:
         logger.warning("google_spend: fetch failed for %s: %s", customer_id, exc)
