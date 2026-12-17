@@ -26,11 +26,12 @@ from xml.etree import ElementTree
 import httpx
 
 from ...database import paginate_query
-from .. import core_web_vitals, crypto, ga4_reporting, merchant_center, robots_validator, schema_auditor
+from .. import core_web_vitals, crypto, ga4_reporting, merchant_center, schema_auditor
 from .anvisa import is_anvisa_regulated_client
 from .appearance_period import compare_appearance_periods, summarize_appearance_period
 from .business_profile import worker_credentials
 from .discovery import bing_index_evidence, citable_content_sample, validate_answers_with_ai
+from .robots_access import probe_public_robots
 from .models import CHECK_CATALOG, CheckResult, FindingSpec
 
 logger = logging.getLogger(__name__)
@@ -1430,73 +1431,34 @@ def check_access_robots(domain: Optional[str]) -> CheckResult:
     if not domain:
         return _unknown("access.robots", "Domínio público indisponível.")
 
-    res = robots_validator.validate_robots_txt(domain)
-    error = res.get("fetch_error")
-    if error:
-        if error in {"HTTP 401", "HTTP 403", "HTTP 429"}:
-            return _unknown("access.robots", f"Acesso ao robots.txt bloqueado ({error}).", {"domain": domain})
-        if error in {"HTTP 404", "HTTP 410"}:
-            evidence = {"domain": domain, "fetch_error": error}
-            return _make_result(
-                "access.robots",
-                "WARN",
-                confidence="HIGH",
-                sample_coverage=1.0,
-                evidence=evidence,
-                findings=[
-                    FindingSpec(
-                        check_id="access.robots",
-                        entity="missing",
-                        severity="LOW",
-                        owner="DEVELOPER",
-                        summary=f"robots.txt ausente em https://{domain}/robots.txt ({error}).",
-                        recommendation="Publicar robots.txt explícito liberando Googlebot e crawlers de IA (GPTBot, PerplexityBot, ClaudeBot) e apontando para o sitemap.",
-                        evidence={"check_id": "access.robots", **evidence},
-                        confidence="HIGH",
-                    )
-                ],
-            )
+    evidence = probe_public_robots(domain)
+    search_blocked = evidence["search_blocked"]
+    blocked = evidence["blocked_bots"]
+    if search_blocked or blocked:
+        agents = search_blocked or blocked
         return _make_result(
-            "access.robots",
-            "ERROR",
-            confidence="LOW",
-            evidence={"domain": domain, "reason": f"Falha técnica ao consultar robots.txt ({error})."},
+            "access.robots", "FAIL", confidence="HIGH", evidence=evidence, sample_coverage=1.0,
+            findings=[FindingSpec(
+                check_id="access.robots", entity="blocked_crawlers",
+                severity="CRITICAL" if search_blocked else "HIGH", owner="DEVELOPER",
+                summary=f"Bloqueio de rastreamento detectado em {domain}: {', '.join(agents)}.",
+                recommendation="Conferir as regras do robots.txt e a resposta do servidor ou WAF para os agentes afetados.",
+                evidence={"check_id": "access.robots", **evidence}, confidence="HIGH",
+            )],
         )
-
-    blocked = [b["name"] for b in (res.get("bots") or []) if b.get("blocked")]
-    evidence = {
-        "domain": domain,
-        "bots_checked": len(res.get("bots") or []),
-        "blocked_bots": blocked,
-    }
-    if blocked:
+    if evidence["search_inconclusive"] or evidence["robots_status"] not in (200, 404, 410):
+        return _unknown("access.robots", "Parte do teste de acesso está inconclusiva.", evidence)
+    if evidence["robots_status"] in (404, 410):
         return _make_result(
-            "access.robots",
-            "FAIL",
-            confidence="HIGH",
-            sample_coverage=1.0,
-            evidence=evidence,
-            findings=[
-                FindingSpec(
-                    check_id="access.robots",
-                    entity="blocked_crawlers",
-                    severity="HIGH",
-                    owner="DEVELOPER",
-                    summary=f"robots.txt de {domain} bloqueia crawlers relevantes: {', '.join(blocked)}.",
-                    recommendation="Revisar regras Disallow no robots.txt para liberar os crawlers bloqueados nas páginas públicas.",
-                    evidence={"check_id": "access.robots", **evidence},
-                    confidence="HIGH",
-                )
-            ],
+            "access.robots", "WARN", confidence="HIGH", sample_coverage=1.0, evidence=evidence,
+            findings=[FindingSpec(
+                check_id="access.robots", entity="missing", severity="LOW", owner="DEVELOPER",
+                summary="robots.txt ausente. A página respondeu aos agentes testados.",
+                recommendation="Publicar um robots.txt com as regras para conteúdo público e a referência do sitemap.",
+                evidence={"check_id": "access.robots", **evidence}, confidence="HIGH",
+            )],
         )
-
-    return _make_result(
-        "access.robots",
-        "PASS",
-        confidence="HIGH",
-        sample_coverage=1.0,
-        evidence=evidence,
-    )
+    return _make_result("access.robots", "PASS", confidence="HIGH", evidence=evidence, sample_coverage=1.0)
 
 
 # ── 8. perf.cwv (SEO Technical — inclui LCP mobile 3,2s da LK) ───────────────

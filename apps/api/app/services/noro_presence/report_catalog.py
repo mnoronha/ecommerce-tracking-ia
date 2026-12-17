@@ -3,6 +3,8 @@
 from collections import defaultdict
 from urllib.parse import urlsplit
 
+from postgrest.exceptions import APIError
+
 from ...database import paginate_query
 
 _RETAIL = {
@@ -35,11 +37,16 @@ def build_report_catalog(sb, client_id: str, snapshot: str | None) -> dict | Non
         return None
     retail_filter = ",".join(sorted(_RETAIL))
     ads_filter = ",".join(sorted(_ADS))
-    rows = paginate_query(
-        lambda: sb.table("merchant_product_statuses").select("id,product_id,destination,approval_status")
-        .eq("client_id", client_id).eq("snapshot_date", snapshot).like("product_id", "online:%")
-        .or_(f"destination.in.({retail_filter}),and(destination.in.({ads_filter}),approval_status.eq.disapproved)"),
-    )
+    try:
+        rows = paginate_query(
+            lambda: sb.table("merchant_product_statuses").select("id,product_id,destination,approval_status")
+            .eq("client_id", client_id).eq("snapshot_date", snapshot).like("product_id", "online:%")
+            .or_(f"destination.in.({retail_filter}),and(destination.in.({ads_filter}),approval_status.eq.disapproved)"),
+        )
+    except APIError as exc:
+        if exc.code != "57014":
+            raise
+        return None
     statuses = defaultdict(lambda: defaultdict(set))
     ads_blocked = defaultdict(set)
     for row in rows:
