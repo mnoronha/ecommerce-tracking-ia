@@ -766,6 +766,10 @@ def promote_phase2_to_action_queue(
     broken = c_data.get("broken_sitelinks") or []
     if broken:
         akey = "ads_opt:broken_sitelinks"
+        sl_summary = "; ".join(
+            f"'{s.get('link_text')}' → {s.get('broken_url')}"
+            for s in broken[:3]
+        )
         upserts.append({
             "client_id": client_uuid,
             "action_key": akey,
@@ -775,7 +779,7 @@ def promote_phase2_to_action_queue(
             "evidence": {
                 "rule_code": "ADS_BROKEN_SITELINK",
                 "title": "Corrigir sitelink quebrado imediatamente",
-                "recommendation": "Corrigir URL certa e nome do sitelink (ex.: 'Yeezy' em vez de 'Yezzy' /collections/yeezy).",
+                "recommendation": f"Corrigir URL e texto do(s) sitelink(s) com erro: {sl_summary}.",
                 "owner": "NoroLabs",
                 "severity": "HIGH",
                 "sitelinks": broken,
