@@ -71,7 +71,7 @@ class _FakeSB:
             {
                 "client_id": "uuid-lk",
                 "action_key": "op07:prompt-1",
-                "subject_type": "ai_presence_prompt",
+                "subject_type": "presence_finding",
                 "subject_id": "prompt-1",
                 "state": "APPROVED",
                 "evidence": {},
