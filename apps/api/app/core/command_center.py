@@ -914,10 +914,18 @@ def build_grouped_tasks(
         aev = aitem.get("evidence") or {}
         if "ADS_BUDGET_LOST" in arules:
             camps = aev.get("campaigns") or []
-            desc_camps = "; ".join(
-                f"{c.get('campaign_name')} ({c.get('budget_lost_is_pct')}% perdido, ROAS {c.get('roas_30d')}×)"
-                for c in camps
-            )
+            desc_parts = []
+            for c in camps:
+                tag = "[Loja física] " if c.get("campaign_scope") == "Loja física" else ""
+                if c.get("campaign_scope") == "Loja física":
+                    desc_parts.append(
+                        f"{tag}{c.get('campaign_name')} ({c.get('budget_lost_is_pct')}% perdido, {c.get('local_actions_30d')} ações locais)"
+                    )
+                else:
+                    desc_parts.append(
+                        f"{c.get('campaign_name')} ({c.get('budget_lost_is_pct')}% perdido, ROAS {c.get('roas_30d')}×)"
+                    )
+            desc_camps = "; ".join(desc_parts)
             tasks.append(_with_exec({
                 "group_key": "ads_opt_budget_lost",
                 "title": aitem.get("title") or "Aumentar orçamento das campanhas limitadas com ROAS alto",

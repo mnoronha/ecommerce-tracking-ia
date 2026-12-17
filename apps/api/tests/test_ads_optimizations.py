@@ -118,11 +118,16 @@ def test_phase2_january_promotions_budget_assets_and_pmax_themes():
     budget = evaluate_budget_lost_opportunities(
         [
             {"campaign_id": "1", "campaign_name": "NL Shopping", "spend": 1000.0, "roas": 4.5, "search_budget_lost_is": 0.32},
-            {"campaign_id": "2", "campaign_name": "[NL].Pmax.loja-fisica", "spend": 1000.0, "roas": 5.0, "search_budget_lost_is": 0.40},
+            {"campaign_id": "2", "campaign_name": "[NL].Pmax.loja-fisica", "spend": 1000.0, "roas": 0.1, "all_conversions": 120.0, "search_budget_lost_is": 0.40},
         ],
         break_even_roas=2.5,
     )
-    assert [b["campaign_name"] for b in budget] == ["NL Shopping"]
+    by_b = {b["campaign_name"]: b for b in budget}
+    assert set(by_b.keys()) == {"NL Shopping", "[NL].Pmax.loja-fisica"}
+    assert by_b["[NL].Pmax.loja-fisica"]["campaign_scope"] == "Loja física"
+    assert by_b["[NL].Pmax.loja-fisica"]["metric_focus"] == "visitas_e_acoes_locais"
+    assert by_b["[NL].Pmax.loja-fisica"]["roas_30d"] is None
+    assert "[Loja física]" in by_b["[NL].Pmax.loja-fisica"]["suggestion"]
 
     assets = evaluate_ad_assets_and_sitelinks(
         {
@@ -147,5 +152,7 @@ def test_phase2_january_promotions_budget_assets_and_pmax_themes():
         ],
         [{"campaign_id": "p1", "campaign_name": "PMax Marcas", "search_theme": "salomon brasil"}],
     )
-    # 'salomon brasil' already covered in p1, 'shopping bras' is physical store -> 0 suggestions
-    assert themes == []
+    # 'salomon brasil' already covered in p1; 'shopping bras' is tagged Loja física (not excluded!) with local metric
+    assert len(themes) == 1
+    assert themes[0]["campaign_scope"] == "Loja física"
+    assert themes[0]["conversions_value"] is None
