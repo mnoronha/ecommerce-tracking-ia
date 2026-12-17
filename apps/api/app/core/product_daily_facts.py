@@ -1887,3 +1887,76 @@ def promote_shadow_to_action_queue(
         "merged_with_existing": merged_cnt,
         "inserted_new": inserted_cnt,
     }
+
+
+def promote_op07_shadow_to_queue(
+    client_uuid: str,
+    client_id: str,
+    *,
+    sb=None,
+) -> dict[str, Any]:
+    """Promote validated shadow OP-07 prompts into `internal_action_queue` (preserving existing state)."""
+    db = sb or get_supabase()
+    shadow_rows = paginate_query(
+        lambda: (
+            db.table("shadow_opportunities")
+            .select("rule_code, subject_type, subject_id, title, evidence")
+            .eq("client_id", client_uuid)
+            .eq("rule_code", "OP-07")
+            .order("subject_id")
+        ),
+        order_by=None,
+    )
+    if not shadow_rows:
+        return {"client_id": client_id, "shadow_items_read": 0, "promoted": 0, "inserted_new": 0, "updated_existing": 0}
+
+    existing_rows = paginate_query(
+        lambda: (
+            db.table("internal_action_queue")
+            .select("action_key, state, evidence")
+            .eq("client_id", client_uuid)
+            .eq("subject_type", "ai_presence_prompt")
+            .order("action_key")
+        ),
+        order_by=None,
+    )
+    existing_by_key = {str(r["action_key"]): r for r in existing_rows}
+
+    upserts: list[dict[str, Any]] = []
+    inserted_cnt = 0
+    updated_cnt = 0
+    for sr in shadow_rows:
+        sid = str(sr.get("subject_id") or "")
+        if not sid:
+            continue
+        akey = f"op07:{sid}"
+        existing = existing_by_key.get(akey)
+        ev = dict(sr.get("evidence") or {})
+        ev.pop("shadow_mode", None)
+        ev["rule_code"] = "OP-07"
+        ev["title"] = sr.get("title") or sid
+        ev["owner"] = ev.get("owner") or "NoroLabs"
+        ev["severity"] = ev.get("severity") or "MEDIUM"
+        if existing:
+            state = existing.get("state") or "PENDING_REVIEW"
+            updated_cnt += 1
+        else:
+            state = "PENDING_REVIEW"
+            inserted_cnt += 1
+        upserts.append({
+            "client_id": client_uuid,
+            "action_key": akey,
+            "subject_type": "ai_presence_prompt",
+            "subject_id": sid,
+            "state": state,
+            "evidence": ev,
+        })
+
+    written = _batch_upsert(db, "internal_action_queue", upserts, "client_id,action_key") if upserts else 0
+    return {
+        "client_id": client_id,
+        "shadow_items_read": len(shadow_rows),
+        "promoted": written,
+        "inserted_new": inserted_cnt,
+        "updated_existing": updated_cnt,
+    }
