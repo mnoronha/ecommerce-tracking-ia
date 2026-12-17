@@ -218,7 +218,7 @@ def evaluate_shadow_rules_from_facts(
             sc_int = int(stock_cap)
             daily_sales = units / 30.0
             coverage_days = round(sc_int / daily_sales, 1) if daily_sales > 0 else None
-            has_min_stock = (sc_int >= 5) or (coverage_days is not None and coverage_days >= 14.0)
+            has_min_stock = (sc_int >= 5) and (coverage_days is not None and coverage_days >= 21.0)
             if not has_min_stock:
                 op05_restock_only.append((pid, agg, cost_share, sc_int, coverage_days))
                 continue
@@ -228,6 +228,7 @@ def evaluate_shadow_rules_from_facts(
     for pid, agg, cost_share, sc_int, coverage_days in op05_restock_only:
         units = agg["units_sold"]
         avg_ticket = round(agg["revenue_v2"] / units, 2) if units > 0 else 0.0
+        cov_txt = f"{coverage_days:.1f}" if coverage_days is not None else "0.0"
         findings.append(
             {
                 "client_id": client_uuid,
@@ -252,8 +253,8 @@ def evaluate_shadow_rules_from_facts(
                     "coverage_days": coverage_days,
                     "impact_status": "reposição informativa",
                     "impact_scope": "estoque_insuficiente",
-                    "impact_formula": f"Estoque atual ({sc_int} unid., {coverage_days or 0:.1f}d de cobertura) abaixo do mínimo (≥ 5 unid. ou ≥ 14d) — apenas reposição.",
-                    "recommendation": "Reposição de estoque necessária antes de escalar mídia (informativo — não aumentar verba).",
+                    "impact_formula": f"vende bem ({units} unid./30d) e o estoque cobre só {cov_txt} dias (mínimo: ≥ 5 unid. e ≥ 21 dias).",
+                    "recommendation": f"Vende bem e o estoque cobre só {cov_txt} dias — planejar reposição antes de escalar mídia (não aumentar verba).",
                 },
             }
         )

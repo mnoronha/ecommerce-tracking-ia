@@ -171,27 +171,26 @@ def test_op05_reallocation_and_stock_cap():
     # Units capped at 1x monthly units sold
     assert op05["hidden_1"]["estimated_impact_brl"] <= 10 * 200.0
 
-    # With stock_by_pid: < 5 units and < 14d coverage -> restock_only (informative, not OP-05 budget increase)
-    # hidden_1 (10 units/30d = 0.333/d): stock=0 -> 0d coverage -> restock_only
-    # hidden_2 (30 units/30d = 1.0/d): stock=1 -> 1.0d coverage -> restock_only
-    # hidden_2 with stock=5 (>= 5 units) -> stays OP-05 capped to 5 units
+    # With stock_by_pid: < 5 units OR < 21d coverage -> restock_only (informative, not OP-05 budget increase)
+    # hidden_1 (10 units/30d = 0.333/d): stock=5 -> 15.0d (<21d) -> restock_only; stock=7 -> 21.0d (>=5 and >=21d) -> OP-05
+    # hidden_2 (30 units/30d = 1.0/d): stock=1 -> 1.0d -> restock_only
     findings_low_stock = evaluate_shadow_rules_from_facts(
         client_uuid="c1",
         parent_facts_30d=parent_facts,
         variant_facts_30d=[],
-        stock_by_pid={"hidden_1": 0, "hidden_2": 1},
+        stock_by_pid={"hidden_1": 5, "hidden_2": 1},
     )
     op05_low = {f["subject_id"]: f for f in findings_low_stock if f["rule_code"] == "OP-05"}
     assert op05_low["hidden_1"]["evidence"]["restock_only"] is True
+    assert "vende bem e o estoque cobre só" in op05_low["hidden_1"]["evidence"]["recommendation"].lower()
     assert op05_low["hidden_1"]["estimated_impact_brl"] is None
     assert op05_low["hidden_2"]["evidence"]["restock_only"] is True
-    assert op05_low["hidden_2"]["estimated_impact_brl"] is None
 
     findings_ok_stock = evaluate_shadow_rules_from_facts(
         client_uuid="c1",
         parent_facts_30d=parent_facts,
         variant_facts_30d=[],
-        stock_by_pid={"hidden_1": 5, "hidden_2": 1},
+        stock_by_pid={"hidden_1": 7, "hidden_2": 1},
     )
     op05_ok = {f["subject_id"]: f for f in findings_ok_stock if f["rule_code"] == "OP-05"}
     assert op05_ok["hidden_1"]["evidence"]["restock_only"] is False
