@@ -80,13 +80,13 @@ from .auth import (
     SCOPE_ANY_AUTH,
     SCOPE_CLIENT_VIEWER,
     SCOPE_CONTEXT_READ,
+    SCOPE_HERMES_PROPOSAL_WRITE,
     SCOPE_HERMES_WRITE,
     SCOPE_PLATFORM_WRITE,
     SCOPE_READ_ANY,
     SCOPE_RECOMMENDATION_APPROVE,
     SCOPE_ANALYSIS_QUEUE,
     SCOPE_TRACKING_WRITE,
-    SCOPE_WRITE_ANY,
     AuthContext,
     _get_client_uuid_for_tracking,
     require_scopes,
@@ -3539,7 +3539,7 @@ def create_recommendation_for_diagnosis(
 def create_change(
     body: ChangeCreate,
     idempotency_key: Optional[str] = Header(default=None),
-    _auth: Annotated[AuthContext, Depends(SCOPE_HERMES_WRITE)] = None,
+    _auth: Annotated[AuthContext, Depends(SCOPE_PLATFORM_WRITE)] = None,
 ) -> ChangeOut:
     db = _get_db()
     try:
@@ -3684,7 +3684,7 @@ def _action_event_row_to_out(row: dict) -> ActionEventOut:
 def create_action_event(
     body: ActionEventCreate,
     idempotency_key: Optional[str] = Header(default=None),
-    _auth: Annotated[AuthContext, Depends(SCOPE_WRITE_ANY)] = None,
+    _auth: Annotated[AuthContext, Depends(SCOPE_HERMES_PROPOSAL_WRITE)] = None,
 ) -> ActionEventOut:
     db = _get_db()
     occurred = (body.occurred_at or datetime.now(timezone.utc)).isoformat()
@@ -3716,7 +3716,7 @@ def create_action_event(
 def create_alert_feedback(
     body: AlertFeedbackCreate,
     idempotency_key: Optional[str] = Header(default=None),
-    _auth: Annotated[AuthContext, Depends(SCOPE_HERMES_WRITE)] = None,
+    _auth: Annotated[AuthContext, Depends(SCOPE_PLATFORM_WRITE)] = None,
 ) -> None:
     return None
 
@@ -3732,7 +3732,7 @@ def create_alert_feedback(
 def create_report_narrative(
     body: ReportNarrativeCreate,
     idempotency_key: Optional[str] = Header(default=None),
-    _auth: Annotated[AuthContext, Depends(SCOPE_HERMES_WRITE)] = None,
+    _auth: Annotated[AuthContext, Depends(SCOPE_PLATFORM_WRITE)] = None,
 ) -> ReportNarrativeOut:
     db = _get_db()
     # Verify the contract exists
@@ -3800,7 +3800,7 @@ def transition_narrative(
     body: NarrativeTransition,
     background_tasks: BackgroundTasks,
     idempotency_key: Optional[str] = Header(default=None, alias="idempotency-key"),
-    _auth: Annotated[AuthContext, Depends(SCOPE_WRITE_ANY)] = None,
+    _auth: Annotated[AuthContext, Depends(SCOPE_PLATFORM_WRITE)] = None,
 ) -> ReportNarrativeOut:
     if not _is_valid_uuid(narrative_id):
         raise HTTPException(404, f"narrative not found: {narrative_id!r}")
@@ -4052,7 +4052,7 @@ def decide_alert_rule_suggestion(
     suggestion_id: str,
     body: AlertRuleSuggestionDecision,
     idempotency_key: Optional[str] = Header(default=None, alias="idempotency-key"),
-    _auth: Annotated[AuthContext, Depends(SCOPE_WRITE_ANY)] = None,
+    _auth: Annotated[AuthContext, Depends(SCOPE_PLATFORM_WRITE)] = None,
 ) -> AlertRuleSuggestionOut:
     new_status = (
         AlertRuleSuggestionStatus.APPROVED
@@ -4552,11 +4552,11 @@ def create_learning_candidate(
     insert_row = {
         "statement":                body.statement,
         "scope":                    scope_str,
-        "evidence_level":           str(body.evidence_level),
+        "evidence_level":           body.evidence_level.value if hasattr(body.evidence_level, "value") else str(body.evidence_level),
         "evidence_refs":            body.evidence_refs,
         "context":                  body.context,
         "client_id":                canonical_client_id,
-        "visibility_scope":         str(body.visibility_scope),
+        "visibility_scope":         body.visibility_scope.value if hasattr(body.visibility_scope, "value") else str(body.visibility_scope),
         "source_action_id":         body.source_action_id,
         "source_recommendation_id": body.source_recommendation_id,
         "outcome_id":               body.outcome_id,
@@ -5941,8 +5941,30 @@ def create_task(
     client_id: str,
     body: TaskCreate,
     idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
-    _auth: Annotated[AuthContext, Depends(SCOPE_PLATFORM_WRITE)] = None,
+    _auth: Annotated[AuthContext, Depends(SCOPE_HERMES_PROPOSAL_WRITE)] = None,
 ) -> TaskOut:
+    vis_val = (
+        body.visibility_scope.value
+        if hasattr(body.visibility_scope, "value")
+        else str(body.visibility_scope)
+    )
+    if _auth and _auth.scope == "hermes_service":
+        raw_status = (body.status or "").strip().upper()
+        if raw_status and raw_status not in ("OPEN", "PENDING", "PROPOSED"):
+            raise HTTPException(
+                422,
+                detail="hermes_service can only create tasks in pending/proposal state",
+            )
+        if body.owner and str(body.owner).strip():
+            raise HTTPException(403, detail="hermes_service cannot assign task owner")
+        if body.due_date is not None:
+            raise HTTPException(403, detail="hermes_service cannot set task due_date")
+        if vis_val != "AGENCY_ONLY":
+            raise HTTPException(
+                403,
+                detail="hermes_service cannot publish tasks to clients (AGENCY_ONLY required)",
+            )
+
     meta = _load_client_meta(client_id)
     if not meta:
         raise HTTPException(404, detail=f"client not found: {client_id!r}")
@@ -5955,11 +5977,11 @@ def create_task(
         "description":      body.description,
         "status":           "OPEN",
         "priority":         body.priority.value if hasattr(body.priority, "value") else str(body.priority),
-        "owner":            body.owner,
-        "due_date":         body.due_date.isoformat() if body.due_date else None,
+        "owner":            None if (_auth and _auth.scope == "hermes_service") else body.owner,
+        "due_date":         None if (_auth and _auth.scope == "hermes_service") else (body.due_date.isoformat() if body.due_date else None),
         "source_type":      (body.source_type.value if hasattr(body.source_type, "value") else str(body.source_type)) if body.source_type else None,
         "source_id":        str(body.source_id) if body.source_id else None,
-        "visibility_scope": body.visibility_scope.value if hasattr(body.visibility_scope, "value") else str(body.visibility_scope),
+        "visibility_scope": "AGENCY_ONLY" if (_auth and _auth.scope == "hermes_service") else vis_val,
         "sync_state":       "none",
         "created_at":       now,
         "updated_at":       now,

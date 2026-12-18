@@ -30,7 +30,7 @@ from app.agency_api.v1.auth import (
     SCOPE_CLIENT_VIEWER,
     SCOPE_PLATFORM_WRITE,
     SCOPE_READ_ANY,
-    SCOPE_WRITE_ANY,
+    SCOPE_HERMES_PROPOSAL_WRITE,
     SCOPE_HERMES_WRITE,
     SCOPE_ADMIN_ONLY,
     AuthContext,
@@ -145,7 +145,7 @@ def _app_as(auth: AuthContext) -> FastAPI:
     """App with all scope deps overridden to the given auth context."""
     app = FastAPI()
     app.include_router(agency_router)
-    for scope_dep in (SCOPE_READ_ANY, SCOPE_WRITE_ANY, SCOPE_HERMES_WRITE,
+    for scope_dep in (SCOPE_READ_ANY, SCOPE_HERMES_PROPOSAL_WRITE, SCOPE_HERMES_WRITE,
                       SCOPE_PLATFORM_WRITE, SCOPE_CLIENT_VIEWER, SCOPE_ANY_AUTH, SCOPE_ADMIN_ONLY):
         app.dependency_overrides[scope_dep] = lambda a=auth: a
     return app

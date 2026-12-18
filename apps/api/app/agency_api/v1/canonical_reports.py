@@ -5,7 +5,7 @@ from fastapi import APIRouter,Depends,Header,HTTPException,Query
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel,Field,ConfigDict
 from typing import Literal,Optional
-from .auth import SCOPE_ADMIN_ONLY,SCOPE_READ_ANY,SCOPE_HERMES_WRITE,SCOPE_PLATFORM_WRITE,AuthContext
+from .auth import SCOPE_ADMIN_ONLY,SCOPE_READ_ANY,SCOPE_HERMES_WRITE,SCOPE_PLATFORM_WRITE,SCOPE_ANALYSIS_QUEUE,AuthContext
 from ...core.canonical_reports import Reports,CoreStore,Flags,ReportError
 logger=logging.getLogger(__name__)
 router=APIRouter(prefix='/agency/v1/canonical-reports',tags=['canonical-reports'])
@@ -194,7 +194,7 @@ def put_delivery_settings(client_id:str=Query(...),body:DeliverySettingsIn=...,a
  return{'client_id':slug,**payload}
 
 @router.post('/versions',response_model=ReportVersion)
-def generate(body:Generate,auth:AuthContext=Depends(SCOPE_HERMES_WRITE)):
+def generate(body:Generate,auth:AuthContext=Depends(SCOPE_ADMIN_ONLY)):
  artifact=body.artifact.model_dump()
  scope(auth,artifact['client_id'])
  engine=artifact['canonical_engine'];flags=Flags.environment()
@@ -386,7 +386,7 @@ def pilot_run(
 def list_pending_analysis_requests(
  client_id:Optional[str]=Query(None),
  limit:int=Query(50,ge=1,le=200),
- auth:AuthContext=Depends(SCOPE_HERMES_WRITE),
+ auth:AuthContext=Depends(SCOPE_ANALYSIS_QUEUE),
 )->list[dict]:
  from ...database import get_supabase
  sb=get_supabase()

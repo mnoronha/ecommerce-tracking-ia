@@ -222,10 +222,9 @@ def test_platform_web_cannot_approve():
 
 
 def test_hermes_cannot_create_generic_task():
-    """Generic POST /tasks remains blocked to hermes_service (SCOPE_PLATFORM_WRITE)."""
+    """POST /tasks rejects hermes_service when assigning owner/due_date or non-pending status."""
     app = FastAPI()
     app.include_router(agency_router)
-    # Only override SCOPE_RECOMMENDATION_APPROVE, leave SCOPE_PLATFORM_WRITE as-is
     app.dependency_overrides[SCOPE_RECOMMENDATION_APPROVE] = lambda: _HERMES
 
     db = _make_db()
@@ -236,7 +235,7 @@ def test_hermes_cannot_create_generic_task():
             resp = c.post(
                 f"{_V1}/clients/test-client/tasks",
                 headers={"Authorization": "Bearer fake-hermes-key"},
-                json={"title": "Should be rejected"},
+                json={"title": "Should be rejected", "owner": "maicon"},
             )
     assert resp.status_code == 403
 

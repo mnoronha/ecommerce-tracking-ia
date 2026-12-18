@@ -1144,6 +1144,7 @@ class TaskCreate(_Base):
     source_type:      Optional[TaskSourceType] = None
     source_id:        Optional[str]    = None
     visibility_scope: VisibilityScope  = VisibilityScope.AGENCY_ONLY
+    status:           Optional[str]    = None
 
 
 class TaskUpdate(_Base):

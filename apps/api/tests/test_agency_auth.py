@@ -329,8 +329,8 @@ class TestGrantMatrix:
     - platform_web and hermes_service MUST NOT call admin-only /jobs list
     """
 
-    def test_hermes_can_call_decision(self):
-        """CCR-001: hermes is permitted on /decision to transmit a human decision."""
+    def test_hermes_cannot_call_alert_rule_suggestion_decision(self):
+        """Least-privilege matrix: hermes_service is blocked from /alert-rule-suggestions/*/decision."""
         with (
             patch.object(settings, "AGENCY_API_HERMES_KEY",   _HERMES_TEST_KEY),
             patch.object(settings, "AGENCY_API_ADMIN_KEY",    ""),
@@ -342,7 +342,7 @@ class TestGrantMatrix:
                 json={"decision": "APPROVED", "actor": "human-user-slug"},
                 headers={"Authorization": f"Bearer {_HERMES_TEST_KEY}"},
             )
-        assert resp.status_code == 200
+        assert resp.status_code == 403
 
     def test_hermes_denied_replay(self):
         """CCR-001: hermes_service MUST NOT replay jobs — governance denies autonomous ops."""

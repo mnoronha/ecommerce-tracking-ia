@@ -307,11 +307,11 @@ def require_scopes(*allowed_scopes: str) -> Callable:
 # They are separate callables so router.py can document intent and tests can override
 # read vs. write independently.
 
-SCOPE_READ_ANY       = require_scopes("agency_admin", "hermes_service", "platform_web")
-SCOPE_WRITE_ANY      = require_scopes("agency_admin", "hermes_service", "platform_web")
-SCOPE_HERMES_WRITE   = require_scopes("agency_admin", "hermes_service")
-SCOPE_PLATFORM_WRITE = require_scopes("agency_admin", "platform_web")
-SCOPE_ADMIN_ONLY     = require_scopes("agency_admin")
+SCOPE_READ_ANY              = require_scopes("agency_admin", "hermes_service", "platform_web")
+SCOPE_HERMES_WRITE          = require_scopes("agency_admin", "hermes_service")
+SCOPE_HERMES_PROPOSAL_WRITE = require_scopes("agency_admin", "hermes_service", "platform_web")
+SCOPE_PLATFORM_WRITE        = require_scopes("agency_admin", "platform_web")
+SCOPE_ADMIN_ONLY            = require_scopes("agency_admin")
 SCOPE_ANY_AUTH          = require_scopes("agency_admin", "hermes_service", "platform_web", "client_viewer")
 SCOPE_CLIENT_VIEWER     = require_scopes("agency_admin", "platform_web", "client_viewer")
 # Internal legacy/operational routers (PRD §21.2 S2): service tokens (admin/platform)

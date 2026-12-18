@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 from unittest.mock import MagicMock, patch
 
 from app.agency_api.v1.auth import (
-    SCOPE_ANY_AUTH, SCOPE_HERMES_WRITE, SCOPE_READ_ANY, SCOPE_WRITE_ANY, AuthContext,
+    SCOPE_ANY_AUTH, SCOPE_HERMES_PROPOSAL_WRITE, SCOPE_HERMES_WRITE, SCOPE_PLATFORM_WRITE, SCOPE_READ_ANY, AuthContext,
 )
 from app.agency_api.v1.router import router as agency_router
 
@@ -77,9 +77,10 @@ def _app(auth_admin=True):
     app.include_router(agency_router)
     auth = _AUTH_ADMIN if auth_admin else _AUTH_CLIENT
     app.dependency_overrides[SCOPE_READ_ANY]     = lambda: auth
-    app.dependency_overrides[SCOPE_ANY_AUTH]     = lambda: auth
-    app.dependency_overrides[SCOPE_HERMES_WRITE] = lambda: _AUTH_HERMES
-    app.dependency_overrides[SCOPE_WRITE_ANY]    = lambda: auth
+    app.dependency_overrides[SCOPE_ANY_AUTH]              = lambda: auth
+    app.dependency_overrides[SCOPE_HERMES_WRITE]          = lambda: _AUTH_HERMES
+    app.dependency_overrides[SCOPE_PLATFORM_WRITE]        = lambda: auth
+    app.dependency_overrides[SCOPE_HERMES_PROPOSAL_WRITE] = lambda: auth
     return app
 
 

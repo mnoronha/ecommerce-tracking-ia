@@ -14,21 +14,45 @@ _REQUIRED_ENVELOPE = {"source", "synced_at", "currency", "attribution_model", "c
 _FORBIDDEN_KEYS = {"access_token", "refresh_token", "shopify_access_token", "meta_access_token", "email", "phone"}
 
 
+_ENUTRI_UUID = "f7731f1b-d132-4a81-ab9d-1bd37c52b8e5"
+_CDS_VALID_COLS = {
+    "id", "client_id", "source_key", "source_system", "semantic_domain",
+    "source_state", "last_attempt_at", "last_data_at", "last_validated_at",
+    "last_reconciled_at", "reconciliation_state", "last_error",
+    "created_at", "updated_at", "health_state", "sla_hours",
+    "completeness_30d", "missing_days_30d",
+}
+
+
 class _FakeTbl:
     def __init__(self, name: str):
         self.name = name
-    def select(self, *_a, **_k): return self
+        self._selected: str = "*"
+
+    def select(self, cols="*", *_a, **_k):
+        self._selected = str(cols)
+        if self.name == "core_data_sources" and self._selected != "*":
+            requested = {c.strip() for c in self._selected.split(",") if c.strip()}
+            invalid = requested - _CDS_VALID_COLS
+            if invalid:
+                raise AssertionError(f"Invalid core_data_sources columns selected: {invalid}")
+        return self
+
     def eq(self, *_a, **_k): return self
+    def in_(self, *_a, **_k): return self
+    def or_(self, *_a, **_k): return self
     def gte(self, *_a, **_k): return self
     def lte(self, *_a, **_k): return self
     def order(self, *_a, **_k): return self
     def range(self, *_a, **_k): return self
     def limit(self, *_a, **_k): return self
+
     def execute(self):
         if self.name == "clients":
             return SimpleNamespace(data=[{
-                "id": "uuid-enutri",
+                "id": _ENUTRI_UUID,
                 "client_id": "enutri",
+                "pixel_id": "enutri-4sph",
                 "name": "Enutri",
                 "business_model": "ecommerce",
                 "timezone": "America/Sao_Paulo",
@@ -43,7 +67,24 @@ class _FakeTbl:
                 "tracking_enabled": True,
             }])
         if self.name == "core_data_sources":
-            return SimpleNamespace(data=[{"source_name": "shopify", "health_state": "HEALTHY", "last_success_at": "2026-12-18T12:00:00Z"}])
+            return SimpleNamespace(data=[
+                {
+                    "source_key": "shopify:enutri",
+                    "source_system": "shopify",
+                    "health_state": "HEALTHY",
+                    "source_state": "READY",
+                    "last_data_at": "2026-12-18T12:00:00Z",
+                    "last_attempt_at": "2026-12-18T12:00:00Z",
+                },
+                {
+                    "source_key": "google_ads:2825514468",
+                    "source_system": "google_ads",
+                    "health_state": "HEALTHY",
+                    "source_state": "READY",
+                    "last_data_at": "2026-12-18T07:15:44Z",
+                    "last_attempt_at": "2026-12-18T07:15:44Z",
+                },
+            ])
         if self.name == "core_budget_config":
             return SimpleNamespace(data=[{"platform": "google", "monthly_budget": 20000, "currency": "BRL"}])
         if self.name == "ad_spend":
@@ -80,26 +121,32 @@ def test_hermes_read_endpoints_allow_hermes_and_reject_anon(monkeypatch):
     app.include_router(agency_router_mod.router)
     client = TestClient(app)
 
-    paths = [
-        "/agency/v1/clients/enutri/client-context",
-        "/agency/v1/clients/enutri/pacing/forecast?month=2026-12",
-        "/agency/v1/clients/enutri/meta/performance?window_days=7",
-        "/agency/v1/clients/enutri/revenue-v2-daily?date_from=2026-12-10&date_to=2026-12-16",
-        "/agency/v1/clients/enutri/ga4/sources?days=28",
-    ]
+    for cid in ("enutri", "enutri-4sph", _ENUTRI_UUID):
+        paths = [
+            f"/agency/v1/clients/{cid}/client-context",
+            f"/agency/v1/clients/{cid}/pacing/forecast?month=2026-12",
+            f"/agency/v1/clients/{cid}/meta/performance?window_days=7",
+            f"/agency/v1/clients/{cid}/revenue-v2-daily?date_from=2026-12-10&date_to=2026-12-16",
+            f"/agency/v1/clients/{cid}/ga4/sources?days=28",
+        ]
 
-    for p in paths:
-        # Unauthenticated / publishable key -> 401
-        r_anon = client.get(p)
-        assert r_anon.status_code == 401, p
-        r_pub = client.get(p, headers={"Authorization": "Bearer sb_publishable_fake"})
-        assert r_pub.status_code == 401, p
+        for p in paths:
+            # Unauthenticated / publishable key -> 401
+            r_anon = client.get(p)
+            assert r_anon.status_code == 401, p
+            r_pub = client.get(p, headers={"Authorization": "Bearer sb_publishable_fake"})
+            assert r_pub.status_code == 401, p
 
-        # hermes_service -> 200 with mandatory envelope and zero secrets/PII
-        r_ok = client.get(p, headers={"Authorization": "Bearer hermes-secret-key"})
-        assert r_ok.status_code == 200, (p, r_ok.text)
-        body = r_ok.json()
-        assert _REQUIRED_ENVELOPE.issubset(body.keys()), (p, body.keys())
-        raw_txt = str(body)
-        for forbidden in _FORBIDDEN_KEYS:
-            assert forbidden not in raw_txt, (p, forbidden)
+            # hermes_service -> 200 with mandatory envelope and zero secrets/PII
+            r_ok = client.get(p, headers={"Authorization": "Bearer hermes-secret-key"})
+            assert r_ok.status_code == 200, (p, r_ok.text)
+            body = r_ok.json()
+            assert _REQUIRED_ENVELOPE.issubset(body.keys()), (p, body.keys())
+            if p.endswith("/client-context"):
+                assert body["client_id"] == "enutri"
+                assert body["client_uuid"] == _ENUTRI_UUID
+                assert body["synced_at_by_source"].get("shopify") == "2026-12-18T12:00:00Z"
+                assert body["health_by_source"].get("google_ads") == "HEALTHY"
+            raw_txt = str(body)
+            for forbidden in _FORBIDDEN_KEYS:
+                assert forbidden not in raw_txt, (p, forbidden)
