@@ -125,9 +125,9 @@ def test_hermes_endpoints_list_claim_done_and_reject_anon_and_platform(monkeypat
     d_res = client.patch(f"/agency/v1/analysis-requests/{rid}", json={"status": "done"}, headers=h_hdr)
     assert d_res.status_code == 200 and d_res.json()["status"] == "done"
 
-    # Re-claiming a done request -> 422
+    # Re-claiming a done request -> 409 Conflict
     bad = client.patch(f"/agency/v1/analysis-requests/{rid}", json={"status": "claimed"}, headers=h_hdr)
-    assert bad.status_code == 422
+    assert bad.status_code == 409
 
     # Publishable key -> 401
     pub = client.get("/agency/v1/analysis-requests", headers={"Authorization": "Bearer sb_publishable_fake"})
@@ -154,3 +154,68 @@ def test_require_client_access_blocks_cross_tenant_client_credential():
     with pytest.raises(HTTPException) as exc_info:
         agency_router_mod.require_client_access(client_ctx, "uuid-lk-sneakers")
     assert exc_info.value.status_code == 403
+
+
+def test_claim_returns_409_on_double_claim_and_result_is_idempotent(monkeypatch):
+    monkeypatch.setattr(agency_auth.settings, "AGENCY_API_HERMES_KEY", "hermes-secret")
+    sb = _MemQueueSB(enabled=True, max_per_hour=5)
+    enq = enqueue_analysis_request("uuid-enutri", "enutri", "high_opportunity", "opp-claim-409", sb=sb)
+    req_id = enq["request"]["id"]
+    monkeypatch.setattr(agency_router_mod, "_get_db", lambda: sb)
+
+    app = FastAPI()
+    app.include_router(agency_router_mod.router)
+    client = TestClient(app)
+    h_hdr = {"Authorization": "Bearer hermes-secret"}
+
+    # Anon/publishable rejected with 401
+    assert client.post(f"/agency/v1/analysis-requests/{req_id}/claim").status_code == 401
+    assert client.post(
+        f"/agency/v1/analysis-requests/{req_id}/result",
+        json={"summary": "ok"},
+        headers={"Authorization": "Bearer sb_publishable_fake"},
+    ).status_code == 401
+
+    # First claim succeeds (200)
+    r1 = client.post(f"/agency/v1/analysis-requests/{req_id}/claim", headers=h_hdr)
+    assert r1.status_code == 200, r1.text
+    assert r1.json()["status"] == "claimed"
+
+    # Second claim returns 409 Conflict (both POST /claim and PATCH)
+    r2 = client.post(f"/agency/v1/analysis-requests/{req_id}/claim", headers=h_hdr)
+    assert r2.status_code == 409, r2.text
+    r2_patch = client.patch(
+        f"/agency/v1/analysis-requests/{req_id}",
+        json={"status": "claimed"},
+        headers=h_hdr,
+    )
+    assert r2_patch.status_code == 409, r2_patch.text
+
+    # POST /result stores payload and finalizes (idempotent_replay=False)
+    res_body = {"status": "done", "result": {"summary": "Diagnóstico concluído", "actions": ["Revisar CPC"]}}
+    r3 = client.post(
+        f"/agency/v1/analysis-requests/{req_id}/result",
+        json=res_body,
+        headers={**h_hdr, "Idempotency-Key": "idem-key-001"},
+    )
+    assert r3.status_code == 200, r3.text
+    assert r3.json()["status"] == "done"
+    assert r3.json()["idempotent_replay"] is False
+    assert r3.json()["result_payload"]["summary"] == "Diagnóstico concluído"
+
+    # Replay with SAME Idempotency-Key -> 200 idempotent_replay=True
+    r4 = client.post(
+        f"/agency/v1/analysis-requests/{req_id}/result",
+        json=res_body,
+        headers={**h_hdr, "Idempotency-Key": "idem-key-001"},
+    )
+    assert r4.status_code == 200, r4.text
+    assert r4.json()["idempotent_replay"] is True
+
+    # Replay with DIFFERENT Idempotency-Key -> 409 Conflict
+    r5 = client.post(
+        f"/agency/v1/analysis-requests/{req_id}/result",
+        json={"status": "done", "result": {"summary": "Outro resultado"}},
+        headers={**h_hdr, "Idempotency-Key": "idem-key-different"},
+    )
+    assert r5.status_code == 409, r5.text
