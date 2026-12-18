@@ -8100,6 +8100,41 @@ def get_hermes_ga4_sources(
     return build_ga4_sources(_get_db(), str(client_meta["id"]), slug, days=days)
 
 
+@router.get("/clients/{client_id}/annotations/evaluations", tags=["hermes-read"])
+def get_hermes_annotation_evaluations(
+    client_id: str,
+    auth: Annotated[AuthContext, Depends(SCOPE_CONTEXT_READ)],
+    limit: int = Query(default=20, ge=1, le=100),
+) -> dict:
+    from ...core.hermes_read_api import _envelope
+
+    client_meta = _load_client_meta(client_id)
+    if not client_meta:
+        raise HTTPException(404, f"client not found: {client_id!r}")
+    require_client_access(auth, str(client_meta["id"]))
+    slug = client_meta.get("client_id") or client_id
+    rows = (
+        _get_db().table("annotation_evaluations")
+        .select("*")
+        .eq("client_id", str(client_meta["id"]))
+        .order("evaluated_at", desc=True)
+        .limit(limit)
+        .execute()
+    ).data or []
+    latest_ts = max((str(r["evaluated_at"]) for r in rows if r.get("evaluated_at")), default=None)
+    return {
+        **_envelope(
+            source="annotation_evaluations",
+            synced_at=latest_ts,
+            currency=str(client_meta.get("currency") or "BRL"),
+            attribution_model="ad_platform_reported_vs_control",
+            conversion_date_basis="ad_campaigns_7d_snapshot",
+        ),
+        "client_id": slug,
+        "evaluations": rows,
+    }
+
+
 @router.get("/analysis-requests", tags=["analysis-requests"])
 def get_analysis_requests(
     auth: Annotated[AuthContext, Depends(SCOPE_ANALYSIS_QUEUE)],

@@ -22,6 +22,7 @@ VALID_REQUEST_TYPES = frozenset({
     "critical_alert",
     "data_health_degraded",
     "op09_efficiency_drop",
+    "annotation_review",
 })
 VALID_STATUSES = frozenset({"pending", "claimed", "done", "failed"})
 

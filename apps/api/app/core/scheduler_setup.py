@@ -483,6 +483,19 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
         id="google_ads_search_terms_daily",
         max_instances=1,
     )
+    # Daily evaluation of change annotations (D+7 / D+14 vs control group)
+    def _run_annotation_evaluations() -> None:
+        from .annotation_evaluation import run_pending_annotation_evaluations
+        run_pending_annotation_evaluations()
+
+    scheduler.add_job(
+        _run_annotation_evaluations,
+        "cron",
+        hour=8,
+        minute=15,
+        id="annotation_evaluations_daily",
+        max_instances=1,
+    )
     scheduler.add_job(
         _run_google_ads_pmax_search_categories,
         "cron",
