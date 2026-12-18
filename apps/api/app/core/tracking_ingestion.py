@@ -482,15 +482,22 @@ def _try_ingest_single_rpc(
     result: dict,
 ) -> bool:
     """Attempt single-RPC ingest (`ingest_tracking_event_v1`). Returns True on success, False to fall back."""
+    from time import monotonic as _monotonic
+    from .tracking_cutoff import record_rpc_fallback, record_rpc_latency
+
+    t0 = _monotonic()
     try:
         payload = _build_rpc_event_payload(client_uuid, event, request_meta)
         resp = tracking_db(
             "db_ingest_rpc",
             sb.rpc("ingest_tracking_event_v1", {"p_client_id": client_uuid, "p_event": payload}),
         )
+        duration_ms = (_monotonic() - t0) * 1000.0
         data = resp.data if resp is not None else None
         if not isinstance(data, dict) or "duplicate" not in data:
+            record_rpc_fallback(client_uuid, detail="invalid_rpc_response", sb=sb)
             return False
+        record_rpc_latency(client_uuid, duration_ms, sb=sb)
         if data.get("duplicate"):
             counters["events_deduplicated"] += 1
             result["status"] = "duplicate"
@@ -510,6 +517,7 @@ def _try_ingest_single_rpc(
         return True
     except Exception as exc:
         logger.warning("tracking_single_rpc_fallback client=%s: %s", client_uuid, exc)
+        record_rpc_fallback(client_uuid, detail=str(exc), sb=sb)
         return False
 
 
@@ -525,6 +533,8 @@ def ingest_events(sb, client_uuid: str, events: list, request_meta: Optional[dic
     Zero external writes — no Meta CAPI, no Google Enhanced Conversions,
     no Platform API mutations. Evidence storage only.
     """
+    from .tracking_cutoff import is_ingest_cutoff_active
+
     counters = {
         "events_received":     len(events),
         "events_inserted":     0,
@@ -535,6 +545,22 @@ def ingest_events(sb, client_uuid: str, events: list, request_meta: Optional[dic
         "identities_created":  0,
         "identities_linked":   0,
     }
+    cutoff_on, cutoff_reason = is_ingest_cutoff_active(client_uuid)
+    if cutoff_on:
+        counters["events_rejected"] = len(events)
+        return {
+            **counters,
+            "ingest_cutoff": True,
+            "cutoff_reason": cutoff_reason,
+            "results": [
+                {
+                    "event_id": getattr(ev, "event_id", None) or "?",
+                    "status": "rejected",
+                    "reason": f"tracking_ingest_auto_cutoff:{cutoff_reason}",
+                }
+                for ev in events
+            ],
+        }
     results: list[dict] = []
     pending: list[tuple[dict, dict]] = []
     queued: dict[str, dict] = {}
