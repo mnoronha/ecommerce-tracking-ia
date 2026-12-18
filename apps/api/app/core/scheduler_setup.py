@@ -551,4 +551,24 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
         max_instances=1,
     )
 
+    def _run_merchant_detail_retention_nightly() -> None:
+        from datetime import date, timedelta
+        from .db import get_supabase
+        cutoff = (date.today() - timedelta(days=14)).isoformat()
+        sb = get_supabase()
+        for tbl in ("merchant_product_issues", "merchant_products", "merchant_product_statuses"):
+            try:
+                sb.table(tbl).delete().lt("snapshot_date", cutoff).execute()
+            except Exception as exc:
+                logger.warning("merchant_detail_retention_nightly failed on %s: %s", tbl, exc)
+
+    scheduler.add_job(
+        _run_merchant_detail_retention_nightly,
+        "cron",
+        hour=5,
+        minute=15,
+        id="merchant_detail_retention_nightly",
+        max_instances=1,
+    )
+
     return scheduler, runs
