@@ -125,6 +125,85 @@ def is_brand_term(search_term: str, brand_patterns: list[re.Pattern[str]]) -> bo
     return any(pat.search(txt) for pat in brand_patterns)
 
 
+def _strip_accents(value: str) -> str:
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFD", str(value or "")) if unicodedata.category(c) != "Mn")
+
+
+_IRRELEVANT_INTENT_RE = re.compile(
+    r"\b("
+    r"gratis|gratuito|gratuita|download|pdf|vaga|vagas|emprego|curriculo|trabalhe conosco|"
+    r"telefone|whatsapp|sac|reclame aqui|usado|usada|segunda mao|olx|mercado livre|shopee|"
+    r"replica|falsificado|pirata|como fazer|receita|bula|efeito colateral|login|entrar|cnpj"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def classify_search_term(
+    search_term: str,
+    *,
+    brand_patterns: list[re.Pattern[str]],
+    catalog_tokens: Optional[set[str]] = None,
+    competitor_terms: Optional[list[str]] = None,
+) -> dict[str, Any]:
+    """N-05: Classify a search term before recommending negative keyword addition.
+
+    Classes:
+      - `brand`: client's own brand -> NEVER negate (`negative_allowed=False`).
+      - `irrelevant_intent`: clear non-buying/informational/used/replica intent -> HIGH priority negative.
+      - `competitor`: matches known competitor from client memory -> optional negative (`review_competitor_negative`).
+      - `product_match`: overlaps active catalog SKU/model/product tokens -> DO NOT auto-negate (`review_landing_or_bid`).
+      - `generic_unconverted`: remaining generic terms -> MEDIUM priority negative with review.
+    """
+    raw = str(search_term or "").strip()
+    norm = _strip_accents(raw).lower()
+
+    if is_brand_term(raw, brand_patterns):
+        return {
+            "term_class": "brand",
+            "negative_allowed": False,
+            "priority": "BLOCKED",
+            "reason": "termo_de_marca_propria",
+        }
+
+    if _IRRELEVANT_INTENT_RE.search(norm):
+        return {
+            "term_class": "irrelevant_intent",
+            "negative_allowed": True,
+            "priority": "HIGH",
+            "reason": "intencao_nao_comercial_ou_irrelevante",
+        }
+
+    for comp in competitor_terms or []:
+        c_norm = _strip_accents(str(comp or "")).lower().strip()
+        if len(c_norm) >= 3 and re.search(rf"\b{re.escape(c_norm)}\b", norm):
+            return {
+                "term_class": "competitor",
+                "negative_allowed": True,
+                "priority": "MEDIUM",
+                "reason": f"concorrente:{c_norm}",
+            }
+
+    if catalog_tokens:
+        term_words = {w for w in re.findall(r"[a-z0-9]{3,}", norm)}
+        matched = term_words.intersection(catalog_tokens)
+        if matched:
+            return {
+                "term_class": "product_match",
+                "negative_allowed": False,
+                "priority": "REVIEW",
+                "reason": f"casa_com_catalogo:{','.join(sorted(matched)[:3])}",
+            }
+
+    return {
+        "term_class": "generic_unconverted",
+        "negative_allowed": True,
+        "priority": "MEDIUM",
+        "reason": "generico_sem_conversao",
+    }
+
+
 def evaluate_search_term_optimizations(
     search_terms_rows: list[dict[str, Any]],
     *,
@@ -133,16 +212,20 @@ def evaluate_search_term_optimizations(
     avg_ticket_brl: Optional[float] = None,
     break_even_roas: Optional[float] = None,
     extra_brand_terms: Optional[list[str]] = None,
+    catalog_tokens: Optional[set[str]] = None,
+    competitor_terms: Optional[list[str]] = None,
     min_winning_conversions: float = 2.0,
 ) -> dict[str, Any]:
     """Pure read-only evaluator for Google Ads search terms & PMax search categories.
 
     Returns:
-      - `negative_terms`: `conversions == 0` and `cost >= 1.5 * ref_cpa`, never brand terms.
-      - `winning_terms`: converting terms not yet added (`pmax_category` -> search theme;
-        `search_term_view` -> add keyword).
+      - `negative_terms`: `conversions == 0` and `cost >= 1.5 * ref_cpa`, classified via N-05
+        (never brand terms; `product_match` routed to `review_terms` instead of blind negative).
+      - `review_terms`: `product_match` terms with spend >= threshold (review landing/price/bid, do not blindly negate).
+      - `winning_terms`: converting terms not yet added (`search_term_view` -> add keyword).
     """
     brand_patterns = _build_brand_patterns(client_id, extra_brand_terms)
+    norm_catalog = {_strip_accents(str(t)).lower().strip() for t in (catalog_tokens or set()) if len(str(t).strip()) >= 3}
 
     # Reference CPA: break-even CPA when margin/ticket available, else account avg CPA 30d
     ref_cpa: Optional[float] = None
@@ -189,8 +272,10 @@ def evaluate_search_term_optimizations(
         b["conversions_value"] = round(b["conversions_value"] + float(r.get("conversions_value") or 0.0), 2)
 
     negative_terms: list[dict[str, Any]] = []
+    review_terms: list[dict[str, Any]] = []
     winning_terms: list[dict[str, Any]] = []
     brand_excluded_from_negatives = 0
+    class_counts: dict[str, int] = {}
 
     for item in agg.values():
         term = item["search_term"]
@@ -199,22 +284,55 @@ def evaluate_search_term_optimizations(
         conv_val = item["conversions_value"]
         stype = item["source_type"]
         status = item["term_status"]
-        brand_hit = is_brand_term(term, brand_patterns)
 
-        # 1. Negative candidate (only search_term_view; never brand terms)
+        # 1. Negative candidate (only search_term_view; classified before suggesting negative)
         if stype == "search_term_view" and convs == 0.0 and neg_threshold is not None and cost >= neg_threshold:
-            if brand_hit:
+            cls = classify_search_term(
+                term,
+                brand_patterns=brand_patterns,
+                catalog_tokens=norm_catalog,
+                competitor_terms=competitor_terms,
+            )
+            tclass = cls["term_class"]
+            class_counts[tclass] = class_counts.get(tclass, 0) + 1
+            if tclass == "brand":
                 brand_excluded_from_negatives += 1
             elif status not in ("EXCLUDED", "ADDED_EXCLUDED"):
-                negative_terms.append({
-                    **item,
-                    "ref_cpa_brl": ref_cpa,
-                    "cpa_source": cpa_source,
-                    "negative_threshold_brl": neg_threshold,
-                    "action_type": "add_negative_keyword",
-                    "suggestion": f"Negativar termo '{term}' na campanha {item['campaign_name']} (R$ {cost:.2f} sem conversão; limiar 1,5× = R$ {neg_threshold:.2f}).",
-                    "ads_write": False,
-                })
+                if not cls["negative_allowed"]:
+                    review_terms.append({
+                        **item,
+                        "term_class": tclass,
+                        "classification_reason": cls["reason"],
+                        "priority": cls["priority"],
+                        "ref_cpa_brl": ref_cpa,
+                        "cpa_source": cpa_source,
+                        "negative_threshold_brl": neg_threshold,
+                        "action_type": "review_landing_or_bid",
+                        "suggestion": (
+                            f"NÃO negativar automaticamente '{term}' (casa com catálogo ativo; {cls['reason']}). "
+                            f"Revisar página de destino, estoque, preço ou lance (R$ {cost:.2f} sem conversão)."
+                        ),
+                        "ads_write": False,
+                    })
+                else:
+                    action_type = (
+                        "review_competitor_negative" if tclass == "competitor" else "add_negative_keyword"
+                    )
+                    negative_terms.append({
+                        **item,
+                        "term_class": tclass,
+                        "classification_reason": cls["reason"],
+                        "priority": cls["priority"],
+                        "ref_cpa_brl": ref_cpa,
+                        "cpa_source": cpa_source,
+                        "negative_threshold_brl": neg_threshold,
+                        "action_type": action_type,
+                        "suggestion": (
+                            f"[{tclass}] Negativar termo '{term}' na campanha {item['campaign_name']} "
+                            f"(R$ {cost:.2f} sem conversão; limiar 1,5× = R$ {neg_threshold:.2f})."
+                        ),
+                        "ads_write": False,
+                    })
 
         # 2. Winning term candidate (Search only; PMax search themes moved to Phase 2 cross-campaign rule)
         if convs >= min_winning_conversions and stype == "search_term_view":
@@ -230,14 +348,18 @@ def evaluate_search_term_optimizations(
                     "ads_write": False,
                 })
 
-    negative_terms.sort(key=lambda x: (-x["cost"], -x["clicks"], x["search_term"]))
+    _prio_rank = {"HIGH": 0, "MEDIUM": 1, "REVIEW": 2}
+    negative_terms.sort(key=lambda x: (_prio_rank.get(x.get("priority", "MEDIUM"), 1), -x["cost"], -x["clicks"], x["search_term"]))
+    review_terms.sort(key=lambda x: (-x["cost"], -x["clicks"], x["search_term"]))
     winning_terms.sort(key=lambda x: (-x["conversions_value"], -x["conversions"], x["search_term"]))
     return {
         "ref_cpa_brl": ref_cpa,
         "cpa_source": cpa_source,
         "negative_threshold_brl": neg_threshold,
         "brand_excluded_from_negatives": brand_excluded_from_negatives,
+        "classification_summary": class_counts,
         "negative_terms": negative_terms,
+        "review_terms": review_terms,
         "winning_terms": winning_terms,
     }
 
@@ -542,25 +664,122 @@ def evaluate_budget_lost_opportunities(
         else:
             if roas is None or float(roas) <= roas_floor:
                 continue
+            # N-01: Evaluate by marginal ROAS (delta revenue / delta spend when spend grew >= R$ 50,
+            # else conservative 70% diminishing-returns estimate from blended ROAS).
+            marginal_roas: Optional[float] = None
+            marginal_basis = "conservative_estimate_70pct"
+            if r.get("marginal_roas") is not None:
+                marginal_roas = round(float(r["marginal_roas"]), 2)
+                marginal_basis = "provided"
+            else:
+                prev_spend = r.get("prev_spend")
+                prev_rev = r.get("prev_revenue")
+                curr_rev = r.get("revenue") if r.get("revenue") is not None else (spend * float(roas))
+                if prev_spend is not None and prev_rev is not None:
+                    delta_spend = spend - float(prev_spend)
+                    if delta_spend >= 50.0:
+                        delta_rev = float(curr_rev) - float(prev_rev)
+                        marginal_roas = round(delta_rev / delta_spend, 2)
+                        marginal_basis = "observed_delta"
+                if marginal_roas is None:
+                    marginal_roas = round(float(roas) * 0.70, 2)
+
+            if marginal_roas <= roas_floor:
+                continue
+
             out.append({
                 "campaign_id": cid,
                 "campaign_name": cname,
                 "channel_type": r.get("channel_type"),
                 "campaign_scope": "Online",
-                "metric_focus": "roas_online",
+                "metric_focus": "roas_marginal_online",
                 "daily_budget_brl": r.get("daily_budget_brl"),
                 "spend_30d": round(spend, 2),
                 "roas_30d": float(roas),
+                "marginal_roas": marginal_roas,
+                "marginal_roas_basis": marginal_basis,
                 "roas_floor": round(roas_floor, 2),
                 "budget_lost_is_pct": round(lost_is * 100.0, 1),
                 "suggestion": (
                     f"Campanha '{cname}' perdeu {lost_is*100:.1f}% das impressões por orçamento "
-                    f"com ROAS {float(roas):.2f}× (acima do piso {roas_floor:.2f}×). Avaliar aumento gradual de orçamento."
+                    f"com ROAS médio {float(roas):.2f}× e ROAS marginal {marginal_roas:.2f}× "
+                    f"(acima do piso {roas_floor:.2f}×). Aumentar ~20%/semana acompanhando ROAS marginal."
                 ),
                 "ads_write": False,
             })
     out.sort(key=lambda x: (-x["budget_lost_is_pct"], -x["spend_30d"]))
     return out
+
+
+def evaluate_broken_urls_and_gtin_conflicts(
+    url_entries: list[dict[str, Any]],
+    catalog_variants: list[dict[str, Any]],
+    *,
+    broken_urls: Optional[set[str]] = None,
+) -> dict[str, Any]:
+    """N-04: Consolidated monitor for broken ad/sitelink/offer URLs and swapped GTINs across variants."""
+    broken_set = {str(u).strip() for u in (broken_urls or set()) if u}
+    broken_findings: list[dict[str, Any]] = []
+    seen_urls: set[tuple[str, str]] = set()
+    for entry in url_entries or []:
+        url = str(entry.get("url") or entry.get("final_url") or "").strip()
+        if not url:
+            continue
+        status = entry.get("http_status")
+        is_broken = (url in broken_set) or (isinstance(status, int) and status >= 400)
+        if not is_broken:
+            continue
+        src = str(entry.get("source_type") or "sitelink")
+        key = (src, url)
+        if key in seen_urls:
+            continue
+        seen_urls.add(key)
+        broken_findings.append({
+            "source_type": src,
+            "url": url,
+            "http_status": status,
+            "label": entry.get("label") or entry.get("link_text") or entry.get("campaign_name"),
+            "campaign_name": entry.get("campaign_name"),
+            "severity": "HIGH",
+            "ads_write": False,
+        })
+
+    # Swapped / duplicate GTINs across distinct active variants/sizes/SKUs
+    by_gtin: dict[str, list[dict[str, Any]]] = {}
+    for v in catalog_variants or []:
+        if v.get("is_active") is False:
+            continue
+        gtin = re.sub(r"\D+", "", str(v.get("gtin") or ""))
+        if len(gtin) < 8:
+            continue
+        by_gtin.setdefault(gtin, []).append(v)
+
+    gtin_conflicts: list[dict[str, Any]] = []
+    for gtin, rows in by_gtin.items():
+        distinct_ids = {
+            str(r.get("variant_id") or r.get("sku") or r.get("id") or i)
+            for i, r in enumerate(rows)
+        }
+        if len(distinct_ids) <= 1:
+            continue
+        skus = sorted({str(r.get("sku")) for r in rows if r.get("sku")})
+        titles = sorted({str(r.get("title") or r.get("product_title") or "") for r in rows if (r.get("title") or r.get("product_title"))})
+        gtin_conflicts.append({
+            "gtin": gtin,
+            "variants_count": len(distinct_ids),
+            "skus": skus[:10],
+            "titles": titles[:5],
+            "severity": "HIGH" if len(distinct_ids) >= 3 else "MEDIUM",
+            "ads_write": False,
+        })
+    gtin_conflicts.sort(key=lambda x: (-x["variants_count"], x["gtin"]))
+
+    return {
+        "broken_urls_count": len(broken_findings),
+        "gtin_conflicts_count": len(gtin_conflicts),
+        "broken_urls": broken_findings,
+        "gtin_conflicts": gtin_conflicts,
+    }
 
 
 def evaluate_ad_assets_and_sitelinks(
