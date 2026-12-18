@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import hashlib
+import json
 from typing import Any, Optional
 
 from ..database import get_supabase
@@ -22,6 +24,10 @@ VALID_REQUEST_TYPES = frozenset({
     "op09_efficiency_drop",
 })
 VALID_STATUSES = frozenset({"pending", "claimed", "done", "failed"})
+
+
+class AnalysisRequestConflictError(Exception):
+    """Raised when a claim or result submission conflicts with the current request state (HTTP 409)."""
 
 
 def get_client_analysis_queue_config(sb, slug: str) -> tuple[bool, int]:
@@ -159,6 +165,8 @@ def transition_analysis_request(
 
     cur = existing[0]
     cur_status = str(cur.get("status") or "")
+    if new_status == "claimed" and cur_status != "pending":
+        raise AnalysisRequestConflictError(f"analysis_request already {cur_status}")
     allowed = {
         "pending": {"claimed", "failed"},
         "claimed": {"done", "failed"},
@@ -177,5 +185,120 @@ def transition_analysis_request(
             patch["error_message"] = str(error_message)[:500]
 
     res = db.table("analysis_requests").update(patch).eq("id", request_id).eq("status", cur_status).execute()
+    if hasattr(res, "data") and res.data == []:
+        raise AnalysisRequestConflictError(f"concurrent status change on analysis_request {request_id}")
     updated = (res.data or [{**cur, **patch}])[0]
     return updated
+
+
+def claim_analysis_request(
+    request_id: str,
+    *,
+    actor: str = "hermes_service",
+    sb=None,
+) -> dict[str, Any]:
+    """Atomically claim a pending analysis request; raises AnalysisRequestConflictError (409) if not pending."""
+    return transition_analysis_request(
+        request_id,
+        new_status="claimed",
+        actor=actor,
+        sb=sb,
+    )
+
+
+def _compute_result_idempotency_key(
+    status: str,
+    result_payload: dict[str, Any],
+    error_message: Optional[str],
+    explicit_key: Optional[str],
+) -> str:
+    if explicit_key and str(explicit_key).strip():
+        return str(explicit_key).strip()[:128]
+    canonical = json.dumps(
+        {"status": status, "result": result_payload, "error_message": error_message or ""},
+        sort_keys=True,
+        ensure_ascii=True,
+        default=str,
+    )
+    return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def submit_analysis_request_result(
+    request_id: str,
+    *,
+    result_payload: dict[str, Any],
+    status: str = "done",
+    idempotency_key: Optional[str] = None,
+    error_message: Optional[str] = None,
+    actor: str = "hermes_service",
+    sb=None,
+) -> dict[str, Any]:
+    """Idempotently record the result of an analysis request (`done` or `failed`).
+
+    - Replay with the same `idempotency_key` (or identical payload hash) returns 200 with `idempotent_replay=True`.
+    - Replay after finalization with a different key/payload raises AnalysisRequestConflictError (409).
+    """
+    target_status = str(status or "done").strip().lower()
+    if target_status not in ("done", "failed"):
+        raise ValueError(f"Invalid result status: {target_status!r}; expected 'done' or 'failed'")
+    if not isinstance(result_payload, dict):
+        raise ValueError("result payload must be a JSON object")
+
+    db = sb or get_supabase()
+    existing = (
+        db.table("analysis_requests")
+        .select("*")
+        .eq("id", request_id)
+        .limit(1)
+        .execute()
+    ).data or []
+    if not existing:
+        raise LookupError(f"analysis_request not found: {request_id}")
+
+    cur = existing[0]
+    cur_status = str(cur.get("status") or "")
+    eff_key = _compute_result_idempotency_key(target_status, result_payload, error_message, idempotency_key)
+
+    if cur_status in ("done", "failed"):
+        if cur.get("result_idempotency_key") == eff_key:
+            return {**cur, "idempotent_replay": True}
+        raise AnalysisRequestConflictError(
+            f"analysis_request already finalized with status={cur_status}"
+        )
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    patch: dict[str, Any] = {
+        "status": target_status,
+        "result_payload": result_payload,
+        "result_idempotency_key": eff_key,
+        "completed_at": now_iso,
+        "updated_at": now_iso,
+    }
+    if cur_status == "pending":
+        patch["claimed_by"] = actor
+        patch["claimed_at"] = now_iso
+    if target_status == "failed" and error_message:
+        patch["error_message"] = str(error_message)[:500]
+
+    res = (
+        db.table("analysis_requests")
+        .update(patch)
+        .eq("id", request_id)
+        .eq("status", cur_status)
+        .execute()
+    )
+    if hasattr(res, "data") and res.data == []:
+        # Re-check in case a concurrent identical submission won the race
+        again = (
+            db.table("analysis_requests")
+            .select("*")
+            .eq("id", request_id)
+            .limit(1)
+            .execute()
+        ).data or []
+        if again and again[0].get("result_idempotency_key") == eff_key:
+            return {**again[0], "idempotent_replay": True}
+        raise AnalysisRequestConflictError(f"concurrent status change on analysis_request {request_id}")
+
+    updated = (res.data or [{**cur, **patch}])[0]
+    return {**updated, "idempotent_replay": False}

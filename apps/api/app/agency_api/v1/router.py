@@ -8126,7 +8126,10 @@ def patch_analysis_request_status(
     body: dict,
     auth: Annotated[AuthContext, Depends(SCOPE_ANALYSIS_QUEUE)],
 ) -> dict:
-    from ...core.analysis_requests import transition_analysis_request
+    from ...core.analysis_requests import (
+        AnalysisRequestConflictError,
+        transition_analysis_request,
+    )
 
     new_status = str(body.get("status") or "").strip().lower()
     err_msg = body.get("error_message")
@@ -8141,5 +8144,62 @@ def patch_analysis_request_status(
         )
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
+    except AnalysisRequestConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.post("/analysis-requests/{request_id}/claim", tags=["analysis-requests"])
+def post_claim_analysis_request(
+    request_id: UUID,
+    auth: Annotated[AuthContext, Depends(SCOPE_ANALYSIS_QUEUE)],
+) -> dict:
+    from ...core.analysis_requests import (
+        AnalysisRequestConflictError,
+        claim_analysis_request,
+    )
+
+    actor = getattr(auth, "subject", None) or auth.scope
+    try:
+        return claim_analysis_request(str(request_id), actor=actor, sb=_get_db())
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except AnalysisRequestConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.post("/analysis-requests/{request_id}/result", tags=["analysis-requests"])
+def post_analysis_request_result(
+    request_id: UUID,
+    body: dict,
+    auth: Annotated[AuthContext, Depends(SCOPE_ANALYSIS_QUEUE)],
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+) -> dict:
+    from ...core.analysis_requests import (
+        AnalysisRequestConflictError,
+        submit_analysis_request_result,
+    )
+
+    status = str(body.get("status") or "done").strip().lower()
+    raw_result = body.get("result") if isinstance(body.get("result"), dict) else body
+    err_msg = body.get("error_message")
+    actor = getattr(auth, "subject", None) or auth.scope
+    try:
+        return submit_analysis_request_result(
+            str(request_id),
+            result_payload=raw_result,
+            status=status,
+            idempotency_key=idempotency_key or (str(body.get("idempotency_key")) if body.get("idempotency_key") else None),
+            error_message=str(err_msg) if err_msg else None,
+            actor=actor,
+            sb=_get_db(),
+        )
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except AnalysisRequestConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
