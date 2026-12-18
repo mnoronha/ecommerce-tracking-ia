@@ -78,3 +78,60 @@ def test_enutri_simulation_db_pressure_trips_cutoff():
         assert is_ingest_cutoff_active(ENUTRI_UUID)[0] is True
     finally:
         reset_ingest_cutoff(ENUTRI_UUID)
+
+
+def test_db_pressure_cuts_only_top_load_client_never_all_or_low_load():
+    from app.core.tracking_cutoff import (
+        is_ingest_cutoff_active,
+        record_db_pressure,
+        record_ingest_volume,
+        reset_ingest_cutoff,
+    )
+
+    reset_ingest_cutoff(ENUTRI_UUID)
+    reset_ingest_cutoff(LK_UUID)
+    try:
+        t0 = 10_000.0
+        record_ingest_volume(ENUTRI_UUID, 300, now_t=t0)
+        record_ingest_volume(LK_UUID, 1200, now_t=t0)
+
+        res = record_db_pressure(cpu_pct=90.0, connections_pct=88.0, now_t=t0 + 5.0, dry_run=True)
+        assert res is not None and res["tripped"] is True
+        assert res["client_uuid"] == LK_UUID
+        assert res["metrics"]["top_offender_events_15m"] == 1200
+        assert res["metrics"]["compared_clients"] == 2
+
+        assert is_ingest_cutoff_active(LK_UUID)[0] is True
+        assert is_ingest_cutoff_active(ENUTRI_UUID)[0] is False
+    finally:
+        reset_ingest_cutoff(ENUTRI_UUID)
+        reset_ingest_cutoff(LK_UUID)
+
+
+def test_reenable_client_ingestion_clears_cutoff_and_resolves_alert():
+    from unittest.mock import MagicMock
+    from app.core.tracking_cutoff import (
+        is_ingest_cutoff_active,
+        record_db_pressure,
+        record_ingest_volume,
+        reenable_client_ingestion,
+        reset_ingest_cutoff,
+    )
+
+    reset_ingest_cutoff(LK_UUID)
+    try:
+        record_ingest_volume(LK_UUID, 500, now_t=20_000.0)
+        record_db_pressure(connections_pct=92.0, now_t=20_005.0, dry_run=True)
+        assert is_ingest_cutoff_active(LK_UUID)[0] is True
+
+        sb = MagicMock()
+        sb.table.return_value.update.return_value.eq.return_value.execute.return_value.data = [{"id": LK_UUID}]
+        sb.table.return_value.update.return_value.eq.return_value.eq.return_value.eq.return_value.execute.return_value.data = [{"id": "a1"}]
+
+        out = reenable_client_ingestion(LK_UUID, sb=sb)
+        assert out["cutoff_cleared"] is True
+        assert out["tracking_enabled_persisted"] is True
+        assert out["alerts_resolved"] == 1
+        assert is_ingest_cutoff_active(LK_UUID)[0] is False
+    finally:
+        reset_ingest_cutoff(LK_UUID)

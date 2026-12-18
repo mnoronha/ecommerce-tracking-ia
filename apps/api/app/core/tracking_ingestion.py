@@ -533,7 +533,7 @@ def ingest_events(sb, client_uuid: str, events: list, request_meta: Optional[dic
     Zero external writes — no Meta CAPI, no Google Enhanced Conversions,
     no Platform API mutations. Evidence storage only.
     """
-    from .tracking_cutoff import is_ingest_cutoff_active
+    from .tracking_cutoff import is_ingest_cutoff_active, record_ingest_volume
 
     counters = {
         "events_received":     len(events),
@@ -561,6 +561,7 @@ def ingest_events(sb, client_uuid: str, events: list, request_meta: Optional[dic
                 for ev in events
             ],
         }
+    record_ingest_volume(client_uuid, len(events))
     results: list[dict] = []
     pending: list[tuple[dict, dict]] = []
     queued: dict[str, dict] = {}
