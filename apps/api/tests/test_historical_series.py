@@ -119,3 +119,62 @@ def test_d02_command_center_tracking_card_uses_canonical_consent_summary(monkeyp
     trk = res.get("tracking_status") or {}
     assert trk["ga4_dispatch_sent_7d"] == 1
     assert trk["lgpd_no_consent_7d"] == 1
+
+
+def test_daily_conversion_composition_persists_primary_and_all_conversions_with_role():
+    from unittest.mock import patch
+    from app.core.historical_series import collect_daily_conversion_composition
+
+    written: list[dict] = []
+
+    class _FakeUpsertTbl:
+        def __init__(self, name):
+            self.name = name
+
+        def select(self, *_a, **_kw): return self
+        def eq(self, *_a, **_kw): return self
+        def upsert(self, rows, **_kw):
+            written.extend(rows)
+            return self
+
+        def execute(self):
+            class _R:
+                def __init__(self, data): self.data = data
+            if self.name == "clients":
+                return _R([{"id": "c-lk", "client_id": "lk-sneakers", "google_ads_customer_id": "123", "google_ads_refresh_token": "tok"}])
+            return _R(written)
+
+    class _FakeDB:
+        def table(self, name): return _FakeUpsertTbl(name)
+
+    def _fake_gaql(_cid, _tok, query, **_kw):
+        if "FROM conversion_action" in query:
+            return [
+                {"conversionAction": {"name": "Google Shopping App Purchase", "primaryForGoal": True}},
+                {"conversionAction": {"name": "Add to Cart", "primaryForGoal": False}},
+            ]
+        return [
+            {
+                "segments": {"date": "2026-12-16", "conversionActionName": "Google Shopping App Purchase"},
+                "campaign": {"id": "10", "name": "NL Shopping Sneakers"},
+                "metrics": {"conversions": 1.0, "conversionsValue": 2340.0, "allConversions": 1.0, "allConversionsValue": 2340.0},
+            },
+            {
+                "segments": {"date": "2026-12-16", "conversionActionName": "Add to Cart"},
+                "campaign": {"id": "10", "name": "NL Shopping Sneakers"},
+                "metrics": {"conversions": 0.0, "conversionsValue": 0.0, "allConversions": 45.0, "allConversionsValue": 0.0},
+            },
+        ]
+
+    with patch("app.services.crypto.decrypt_client_secrets", side_effect=lambda x: x), \
+         patch("app.services.google_ads._gaql_search_stream", side_effect=_fake_gaql):
+        res = collect_daily_conversion_composition(_FakeDB(), days=2)
+
+    assert res["rows_written"] == 2
+    by_act = {r["conversion_action_name"]: r for r in written}
+    assert by_act["Google Shopping App Purchase"]["conversion_role"] == "primary"
+    assert by_act["Google Shopping App Purchase"]["conversions"] == 1.0
+    assert by_act["Google Shopping App Purchase"]["all_conversions"] == 1.0
+    assert by_act["Add to Cart"]["conversion_role"] == "secondary"
+    assert by_act["Add to Cart"]["conversions"] == 0.0
+    assert by_act["Add to Cart"]["all_conversions"] == 45.0
