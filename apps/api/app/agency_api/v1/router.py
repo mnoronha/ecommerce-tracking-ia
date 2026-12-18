@@ -7906,6 +7906,17 @@ def expire_client_memory(
     return expire_memory(_get_db(), cid, memory_id)
 
 
+def require_client_access(auth: AuthContext, client_ref: str | dict) -> None:
+    if auth.client_ids is None:
+        return
+    if isinstance(client_ref, dict):
+        refs = {str(client_ref.get(k)) for k in ("id", "client_id", "pixel_id") if client_ref.get(k)}
+    else:
+        refs = {str(client_ref)}
+    if not refs.intersection(auth.client_ids):
+        raise HTTPException(403, "Access denied for this client")
+
+
 @router.get("/clients/{client_id}/monthly-plan", tags=["monthly-planning"])
 def get_client_monthly_plan(
     client_id: str,
@@ -7967,3 +7978,90 @@ def post_client_monthly_plan_simulate(
         raise HTTPException(404, f"client not found: {client_id!r}")
     require_client_access(auth, str(client_meta["id"]))
     return simulate_monthly_plan(body)
+
+
+@router.get("/clients/{client_id}/client-context", tags=["hermes-read"])
+def get_hermes_client_context(
+    client_id: str,
+    auth: Annotated[AuthContext, Depends(SCOPE_CONTEXT_READ)],
+) -> dict:
+    from ...core.hermes_read_api import build_client_context
+
+    client_meta = _load_client_meta(client_id)
+    if not client_meta:
+        raise HTTPException(404, f"client not found: {client_id!r}")
+    require_client_access(auth, str(client_meta["id"]))
+    slug = client_meta.get("client_id") or client_id
+    return build_client_context(_get_db(), str(client_meta["id"]), slug)
+
+
+@router.get("/clients/{client_id}/pacing/forecast", tags=["hermes-read"])
+def get_hermes_pacing_forecast(
+    client_id: str,
+    auth: Annotated[AuthContext, Depends(SCOPE_CONTEXT_READ)],
+    month: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}$"),
+) -> dict:
+    from ...core.hermes_read_api import build_pacing_forecast
+
+    client_meta = _load_client_meta(client_id)
+    if not client_meta:
+        raise HTTPException(404, f"client not found: {client_id!r}")
+    require_client_access(auth, str(client_meta["id"]))
+    slug = client_meta.get("client_id") or client_id
+    return build_pacing_forecast(_get_db(), str(client_meta["id"]), slug, month_ref=month)
+
+
+@router.get("/clients/{client_id}/meta/performance", tags=["hermes-read"])
+def get_hermes_meta_performance(
+    client_id: str,
+    auth: Annotated[AuthContext, Depends(SCOPE_CONTEXT_READ)],
+    window_days: int = Query(default=7, ge=7, le=30),
+    limit: int = Query(default=100, ge=1, le=500),
+) -> dict:
+    from ...core.hermes_read_api import build_meta_creative_performance
+
+    client_meta = _load_client_meta(client_id)
+    if not client_meta:
+        raise HTTPException(404, f"client not found: {client_id!r}")
+    require_client_access(auth, str(client_meta["id"]))
+    slug = client_meta.get("client_id") or client_id
+    return build_meta_creative_performance(_get_db(), str(client_meta["id"]), slug, window_days=window_days, limit=limit)
+
+
+@router.get("/clients/{client_id}/revenue-v2-daily", tags=["hermes-read"])
+def get_hermes_revenue_v2_daily(
+    client_id: str,
+    auth: Annotated[AuthContext, Depends(SCOPE_CONTEXT_READ)],
+    date_from: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    date_to: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    channel_scope: str = Query(default="online", pattern=r"^(online|total)$"),
+) -> dict:
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    from ...core.hermes_read_api import build_revenue_v2_daily
+
+    client_meta = _load_client_meta(client_id)
+    if not client_meta:
+        raise HTTPException(404, f"client not found: {client_id!r}")
+    require_client_access(auth, str(client_meta["id"]))
+    today_brt = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
+    d_to = date_to or (today_brt - timedelta(days=1)).isoformat()
+    d_from = date_from or (today_brt - timedelta(days=30)).isoformat()
+    slug = client_meta.get("client_id") or client_id
+    return build_revenue_v2_daily(_get_db(), str(client_meta["id"]), slug, date_from=d_from, date_to=d_to, channel_scope=channel_scope)
+
+
+@router.get("/clients/{client_id}/ga4/sources", tags=["hermes-read"])
+def get_hermes_ga4_sources(
+    client_id: str,
+    auth: Annotated[AuthContext, Depends(SCOPE_CONTEXT_READ)],
+    days: int = Query(default=28, ge=1, le=90),
+) -> dict:
+    from ...core.hermes_read_api import build_ga4_sources
+
+    client_meta = _load_client_meta(client_id)
+    if not client_meta:
+        raise HTTPException(404, f"client not found: {client_id!r}")
+    require_client_access(auth, str(client_meta["id"]))
+    slug = client_meta.get("client_id") or client_id
+    return build_ga4_sources(_get_db(), str(client_meta["id"]), slug, days=days)
