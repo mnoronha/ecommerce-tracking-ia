@@ -641,3 +641,68 @@ def fetch_new_vs_returning(
     except Exception as exc:
         logger.error("ga4_reporting: fetch_new_vs_returning: %s", exc)
         return {"error": str(exc)}
+
+
+def fetch_daily_sources(
+    property_id: str,
+    refresh_token: str,
+    start_date: date,
+    end_date: date,
+    *,
+    limit: int = 2000,
+) -> dict:
+    """
+    Busca breakdown diário por sessionSource + sessionMedium (sessões, compras, receita).
+    Usado pelo job diário para popular `ga4_daily_sources` e como fallback ao vivo (cache 1h).
+    """
+    token = _get_token(refresh_token)
+    if not token:
+        return {"error": "token_refresh_failed"}
+
+    url = _GA4_API_URL.format(property_id=property_id)
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    body = {
+        "dateRanges": [{"startDate": start_date.isoformat(), "endDate": end_date.isoformat()}],
+        "dimensions": [
+            {"name": "date"},
+            {"name": "sessionSource"},
+            {"name": "sessionMedium"},
+        ],
+        "metrics": [
+            {"name": "sessions"},
+            {"name": "ecommercePurchases"},
+            {"name": "purchaseRevenue"},
+        ],
+        "orderBys": [
+            {"dimension": {"dimensionName": "date"}, "desc": True},
+            {"metric": {"metricName": "sessions"}, "desc": True},
+        ],
+        "limit": limit,
+    }
+    try:
+        resp = httpx.post(url, json=body, headers=headers, timeout=20.0)
+        if resp.status_code != 200:
+            logger.warning("ga4_reporting: fetch_daily_sources HTTP %s — %s", resp.status_code, resp.text[:200])
+            return {"error": f"HTTP {resp.status_code}", "detail": resp.text[:200]}
+        rows_out = []
+        for row in resp.json().get("rows", []):
+            dims = row.get("dimensionValues", [])
+            vals = row.get("metricValues", [])
+            raw_d = dims[0]["value"] if len(dims) > 0 else ""
+            if len(raw_d) != 8:
+                continue
+            rows_out.append({
+                "date": f"{raw_d[:4]}-{raw_d[4:6]}-{raw_d[6:]}",
+                "session_source": (dims[1]["value"] if len(dims) > 1 else "(not set)") or "(not set)",
+                "session_medium": (dims[2]["value"] if len(dims) > 2 else "(not set)") or "(not set)",
+                "sessions": int(vals[0]["value"]) if len(vals) > 0 else 0,
+                "purchases": int(float(vals[1]["value"])) if len(vals) > 1 else 0,
+                "revenue": round(float(vals[2]["value"]), 2) if len(vals) > 2 else 0.0,
+            })
+        return {
+            "rows": rows_out,
+            "period": {"start": start_date.isoformat(), "end": end_date.isoformat()},
+        }
+    except Exception as exc:
+        logger.error("ga4_reporting: fetch_daily_sources exception: %s", exc)
+        return {"error": str(exc)}

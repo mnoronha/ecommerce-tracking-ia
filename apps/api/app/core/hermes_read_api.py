@@ -14,6 +14,8 @@ from __future__ import annotations
 import calendar
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
+from threading import Lock
+from time import monotonic
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
@@ -21,6 +23,9 @@ from ..database import get_supabase, paginate_query
 from .monthly_planning import get_monthly_planning_overview
 
 _BRT = ZoneInfo("America/Sao_Paulo")
+_GA4_LIVE_CACHE_TTL_S = 3600.0
+_GA4_LIVE_CACHE: dict[tuple[str, int], tuple[float, str, list[dict[str, Any]]]] = {}
+_GA4_LIVE_CACHE_LOCK = Lock()
 
 
 def _envelope(
@@ -438,7 +443,11 @@ def build_ga4_sources(
     *,
     days: int = 28,
 ) -> dict[str, Any]:
-    """GA4 sessions, ecommercePurchases, and purchaseRevenue by sessionSource / sessionMedium (zero PII)."""
+    """GA4 sessions, ecommercePurchases, and purchaseRevenue by sessionSource / sessionMedium (zero PII).
+
+    Reads from synced `ga4_daily_sources` first (parity with platform daily sync, `synced_at` = last sync).
+    Falls back to live GA4 Data API with a 1-hour in-memory cache (`synced_at` = live query timestamp).
+    """
     crow = (
         sb.table("clients")
         .select("ga4_property_id, ga4_reporting_enabled, google_ads_refresh_token, currency")
@@ -450,39 +459,106 @@ def build_ga4_sources(
     refresh_token = crow[0].get("google_ads_refresh_token") if crow else None
     currency = str((crow[0].get("currency") if crow else None) or "BRL")
 
+    end_d = datetime.now(_BRT).date() - timedelta(days=1)
+    start_d = end_d - timedelta(days=max(1, days) - 1)
+
     sources_list: list[dict[str, Any]] = []
     synced_at: Optional[str] = None
-    if prop_id and refresh_token:
-        try:
-            from ..services.crypto import decrypt_secret
-            from ..services.ga4_reporting import fetch_overview
+    data_source = "ga4_daily_sources"
 
-            ga4_tok = decrypt_secret(str(refresh_token))
-            end_d = datetime.now(_BRT).date() - timedelta(days=1)
-            start_d = end_d - timedelta(days=max(1, days) - 1)
-            ov = fetch_overview(
-                property_id=str(prop_id),
-                refresh_token=str(ga4_tok),
-                start_date=start_d,
-                end_date=end_d,
-            )
-            if isinstance(ov, dict) and not ov.get("error"):
-                synced_at = datetime.now(timezone.utc).isoformat()
-                for item in (ov.get("by_channel") or []):
-                    sources_list.append({
-                        "channel": item.get("channel") or "(not set)",
-                        "sessions": int(item.get("sessions") or 0),
-                        "users": int(item.get("users") or 0),
-                        "purchases": int(item.get("purchases") or 0),
-                        "conversions": int(item.get("conversions") or 0),
-                        "revenue": round(float(item.get("revenue") or 0.0), 2),
-                    })
-        except Exception:
-            sources_list = []
+    # 1. Primary: read from synced `ga4_daily_sources` table
+    try:
+        synced_rows = paginate_query(
+            lambda: (
+                sb.table("ga4_daily_sources")
+                .select("session_source, session_medium, sessions, purchases, revenue, synced_at")
+                .eq("client_id", client_uuid)
+                .gte("date", start_d.isoformat())
+                .lte("date", end_d.isoformat())
+                .order("date", desc=True)
+            ),
+            order_by=None,
+        )
+    except Exception:
+        synced_rows = []
+
+    if synced_rows:
+        agg: dict[tuple[str, str], dict[str, Any]] = {}
+        for r in synced_rows:
+            src = str(r.get("session_source") or "(not set)")
+            med = str(r.get("session_medium") or "(not set)")
+            b = agg.setdefault((src, med), {
+                "session_source": src,
+                "session_medium": med,
+                "sessions": 0,
+                "purchases": 0,
+                "revenue": 0.0,
+            })
+            b["sessions"] += int(r.get("sessions") or 0)
+            b["purchases"] += int(r.get("purchases") or 0)
+            b["revenue"] += float(r.get("revenue") or 0.0)
+            ts = r.get("synced_at")
+            if ts and (synced_at is None or str(ts) > synced_at):
+                synced_at = str(ts)
+        sources_list = sorted(
+            ({**v, "revenue": round(v["revenue"], 2)} for v in agg.values()),
+            key=lambda x: x["sessions"],
+            reverse=True,
+        )
+    elif prop_id and refresh_token:
+        # 2. Plan B: live GA4 query with 1-hour TTL cache
+        data_source = "ga4_reporting_live_fallback"
+        cache_key = (client_uuid, int(days))
+        now_m = monotonic()
+        cached = None
+        with _GA4_LIVE_CACHE_LOCK:
+            entry = _GA4_LIVE_CACHE.get(cache_key)
+            if entry and (now_m - entry[0]) < _GA4_LIVE_CACHE_TTL_S:
+                cached = entry
+        if cached is not None:
+            synced_at = cached[1]
+            sources_list = list(cached[2])
+        else:
+            try:
+                from ..services.crypto import decrypt_secret
+                from ..services.ga4_reporting import fetch_daily_sources
+
+                ga4_tok = decrypt_secret(str(refresh_token))
+                raw = fetch_daily_sources(
+                    property_id=str(prop_id),
+                    refresh_token=str(ga4_tok),
+                    start_date=start_d,
+                    end_date=end_d,
+                )
+                if isinstance(raw, dict) and not raw.get("error"):
+                    agg_live: dict[tuple[str, str], dict[str, Any]] = {}
+                    for r in (raw.get("rows") or []):
+                        src = str(r.get("session_source") or "(not set)")
+                        med = str(r.get("session_medium") or "(not set)")
+                        b = agg_live.setdefault((src, med), {
+                            "session_source": src,
+                            "session_medium": med,
+                            "sessions": 0,
+                            "purchases": 0,
+                            "revenue": 0.0,
+                        })
+                        b["sessions"] += int(r.get("sessions") or 0)
+                        b["purchases"] += int(r.get("purchases") or 0)
+                        b["revenue"] += float(r.get("revenue") or 0.0)
+                    sources_list = sorted(
+                        ({**v, "revenue": round(v["revenue"], 2)} for v in agg_live.values()),
+                        key=lambda x: x["sessions"],
+                        reverse=True,
+                    )
+                    synced_at = datetime.now(timezone.utc).isoformat()
+                    with _GA4_LIVE_CACHE_LOCK:
+                        _GA4_LIVE_CACHE[cache_key] = (now_m, synced_at, list(sources_list))
+            except Exception:
+                sources_list = []
 
     return {
         **_envelope(
-            source="ga4_reporting",
+            source=data_source,
             synced_at=synced_at,
             currency=currency,
             attribution_model="ga4_session_attribution",
