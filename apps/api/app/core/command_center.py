@@ -373,6 +373,144 @@ def _compute_tracking_health_status(
     return status, capture_alert, capture_alert_reason
 
 
+_UNWANTED_PAYMENT_REFERRAL_PATTERNS = (
+    ("pagbrasil.com", ("pagbrasil",)),
+    ("mercadopago.com.br", ("mercadopago", "mercadolivre")),
+    ("pagseguro.uol.com.br", ("pagseguro",)),
+    ("pagar.me", ("pagar.me", "pagarme")),
+    ("appmax.com.br", ("appmax",)),
+    ("yapay.com.br", ("yapay",)),
+    ("paypal.com", ("paypal",)),
+    ("stripe.com", ("stripe",)),
+    ("picpay.com", ("picpay",)),
+    ("getnet.com.br", ("getnet",)),
+    ("cielo.com.br", ("cielo",)),
+    ("asaas.com", ("asaas",)),
+    ("vindi.com.br", ("vindi",)),
+    ("ebanx.com", ("ebanx",)),
+    ("checkout.shopify.com", ("checkout.shopify",)),
+)
+
+
+def detect_unwanted_ga4_referrals(ga4_source_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """N-02: Detect payment gateway domains erroneously capturing purchase attribution in GA4."""
+    by_domain: dict[str, dict[str, Any]] = {}
+    for r in ga4_source_rows or []:
+        purchases = int(r.get("purchases") or 0)
+        if purchases <= 0:
+            continue
+        src = str(r.get("source") or r.get("session_source") or "").lower().strip()
+        if not src:
+            continue
+        matched_domain: Optional[str] = None
+        for canonical_domain, tokens in _UNWANTED_PAYMENT_REFERRAL_PATTERNS:
+            if any(tok in src for tok in tokens):
+                matched_domain = canonical_domain
+                break
+        if not matched_domain:
+            continue
+        entry = by_domain.setdefault(
+            matched_domain,
+            {"domain": matched_domain, "raw_sources": set(), "purchases": 0, "revenue": 0.0, "sessions": 0},
+        )
+        entry["raw_sources"].add(src)
+        entry["purchases"] += purchases
+        entry["revenue"] = round(entry["revenue"] + float(r.get("revenue") or 0.0), 2)
+        entry["sessions"] += int(r.get("sessions") or 0)
+
+    out = [
+        {
+            "domain": v["domain"],
+            "raw_sources": sorted(v["raw_sources"]),
+            "purchases": v["purchases"],
+            "revenue": v["revenue"],
+            "sessions": v["sessions"],
+        }
+        for v in by_domain.values()
+    ]
+    out.sort(key=lambda x: (-x["purchases"], -x["revenue"], x["domain"]))
+    return out
+
+
+def analyze_cancellations_exchange_vs_loss(
+    orders_in_window: list[dict[str, Any]],
+    paid_orders_context: Optional[list[dict[str, Any]]] = None,
+    *,
+    exchange_window_days: int = 15,
+) -> dict[str, Any]:
+    """N-03: Separate cancellations that are exchanges (same customer_email_hash with a paid
+    non-cancelled order within +/- 15 days) from real revenue losses.
+    """
+    def _parse_dt(val: Any) -> Optional[datetime]:
+        if not val:
+            return None
+        try:
+            return datetime.fromisoformat(str(val).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+
+    context_pool = paid_orders_context if paid_orders_context is not None else orders_in_window
+    paid_by_hash: dict[str, list[tuple[str, Optional[datetime]]]] = {}
+    for o in context_pool or []:
+        eh = o.get("customer_email_hash")
+        if not eh:
+            continue
+        is_cancelled = bool(o.get("cancelled_at")) or str(o.get("financial_status") or "") in ("refunded", "voided")
+        if not is_cancelled and str(o.get("financial_status") or "") in ("paid", "partially_refunded"):
+            paid_by_hash.setdefault(str(eh), []).append((str(o.get("id") or ""), _parse_dt(o.get("created_at"))))
+
+    total_orders = len(orders_in_window or [])
+    cancelled_total = 0
+    exchange_count = 0
+    real_loss_count = 0
+    reason_counts: dict[str, int] = {}
+
+    for o in orders_in_window or []:
+        is_canc = bool(o.get("cancelled_at")) or str(o.get("financial_status") or "") in (
+            "refunded",
+            "voided",
+            "partially_refunded",
+        )
+        if not is_canc:
+            continue
+        cancelled_total += 1
+        reason = str(o.get("cancel_reason") or "nao_informado").strip().lower() or "nao_informado"
+        reason_counts[reason] = reason_counts.get(reason, 0) + 1
+
+        eh = o.get("customer_email_hash")
+        oid = str(o.get("id") or "")
+        odt = _parse_dt(o.get("created_at"))
+        is_exchange = False
+        if eh and str(eh) in paid_by_hash:
+            for paid_id, paid_dt in paid_by_hash[str(eh)]:
+                if paid_id and paid_id == oid:
+                    continue
+                if odt is None or paid_dt is None:
+                    is_exchange = True
+                    break
+                if abs((paid_dt - odt).total_seconds()) <= exchange_window_days * 86400:
+                    is_exchange = True
+                    break
+        if is_exchange:
+            exchange_count += 1
+        else:
+            real_loss_count += 1
+
+    top_reasons = [
+        {"reason": k, "count": v}
+        for k, v in sorted(reason_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+    ]
+    return {
+        "orders_created": total_orders,
+        "cancelled_or_refunded": cancelled_total,
+        "exchange_count": exchange_count,
+        "real_loss_count": real_loss_count,
+        "cancellation_rate": round(cancelled_total / total_orders, 4) if total_orders > 0 else None,
+        "real_loss_rate": round(real_loss_count / total_orders, 4) if total_orders > 0 else None,
+        "top_cancel_reasons": top_reasons,
+    }
+
+
 def _build_tracking_status(
     online_rows_7d: list[dict[str, Any]],
     sources: list[dict[str, Any]],
@@ -1111,26 +1249,37 @@ def build_grouped_tasks(
         }))
 
     ts = tracking_status or {}
+    unwanted_refs: list[dict[str, Any]] = list(ts.get("unwanted_referrals_7d") or [])
     pb_count = int(ts.get("pagbrasil_purchases_7d") or 0)
-    if pb_count > 0:
+    if pb_count > 0 and not any(u.get("domain") == "pagbrasil.com" for u in unwanted_refs):
+        unwanted_refs.insert(0, {"domain": "pagbrasil.com", "purchases": pb_count, "revenue": 0.0})
+
+    for uref in unwanted_refs:
+        dom = str(uref.get("domain") or "").strip()
+        ucount = int(uref.get("purchases") or 0)
+        if not dom or ucount <= 0:
+            continue
+        is_pb = dom == "pagbrasil.com"
+        import re as _re
+        gkey = "ga4_exclude_pagbrasil" if is_pb else f"ga4_exclude_{_re.sub(r'[^a-z0-9]+', '_', dom).strip('_')}"
         tasks.append(_with_exec({
-            "group_key": "ga4_exclude_pagbrasil",
-            "title": "Excluir pagbrasil.com das referências no GA4",
+            "group_key": gkey,
+            "title": f"Excluir {dom} das referências no GA4",
             "description": (
-                "Remover o gateway de pagamento (service.pagbrasil.com) da atribuição de origem de compras no GA4."
+                f"Remover o gateway de pagamento ({dom}) da atribuição de origem de compras no GA4."
             ),
             "channel": "GA4",
             "account_label": f"GA4 {ga4_id}",
             "campaign_type": "Atribuição / Lista de referências indesejadas",
             "steps": [
                 "No GA4, acessar Administrador → Fluxos de dados → fluxo Web → Configurar configurações da tag → Mostrar mais → Listar referências indesejadas.",
-                "Adicionar a condição 'O domínio de referência contém': pagbrasil.com (cobre service.pagbrasil.com).",
+                f"Adicionar a condição 'O domínio de referência contém': {dom}.",
                 "Salvar e confirmar no DebugView / Relatório de Aquisição que as compras mantêm a origem original (Google, Meta ou Orgânico).",
             ],
             "why": (
-                f"{pb_count} compras em 7 dias foram atribuídas ao gateway pagbrasil.com em vez da origem real da venda."
+                f"{ucount} compras em 7 dias foram atribuídas ao gateway {dom} em vez da origem real da venda."
             ),
-            "how_to_measure": "Compras com origem/referência pagbrasil.com → 0 em 7 dias.",
+            "how_to_measure": f"Compras com origem/referência {dom} → 0 em 7 dias.",
             "owner": "NoroLabs",
             "impact_band": "HIGH",
             "impact_band_label": _BAND_LABEL["HIGH"],
@@ -1143,30 +1292,36 @@ def build_grouped_tasks(
 
     canc_7d = int(ts.get("cancelled_or_refunded_7d") or 0)
     ord_created_7d = int(ts.get("orders_created_7d") or 0)
-    if ord_created_7d >= 20 and canc_7d >= 5 and (canc_7d / ord_created_7d) >= 0.10:
+    exch_7d = int(ts.get("exchange_count_7d") or 0)
+    has_loss_split = ts.get("real_loss_count_7d") is not None
+    loss_7d = int(ts["real_loss_count_7d"]) if has_loss_split else canc_7d
+    if ord_created_7d >= 20 and loss_7d >= 5 and (loss_7d / ord_created_7d) >= 0.10:
+        loss_pct = round(loss_7d / ord_created_7d * 100.0, 1)
         canc_pct = round(canc_7d / ord_created_7d * 100.0, 1)
+        why_detail = (
+            f"{loss_7d} de {ord_created_7d} pedidos ({loss_pct}%) em 7 dias foram perdas reais "
+            f"(excluindo {exch_7d} trocas; taxa bruta {canc_pct}%)."
+            if has_loss_split
+            else f"{canc_7d} de {ord_created_7d} pedidos ({canc_pct}%) em 7 dias foram reembolsados/cancelados."
+        )
         tasks.append(_with_exec({
             "group_key": "ads_cancellations_gsf",
             "title": "Entender cancelamentos/reembolsos e ajustar conversões do Google Ads",
             "description": (
-                "Investigar motivos de cancelamento/reembolso com o cliente e evitar que a meta primária de compra do Google Ads "
-                "otimize lances em cima de pedidos cancelados."
+                "Investigar motivos de cancelamento/reembolso real com o cliente (separando trocas de perdas) "
+                "e validar o impacto sobre a conversão primária do Google Ads."
             ),
             "channel": "Loja + Google Ads",
             "account_label": f"Google {g_cid}",
             "campaign_type": "Conversão primária de compra / Qualidade de pedidos",
             "steps": [
-                "Revisar com o cliente os cancelamentos por desistência/troca ('customer') e cartão recusado ('declined'), separando trocas de pedidos perdidos.",
-                "Validar se a conversão primária de compra dispara na página de obrigado e inclui pedidos cancelados posteriormente.",
-                "Avaliar envio de retração/ajuste de conversões canceladas via Google Ads API ou migração para conversão server-side apenas de pedidos pagos.",
+                "Revisar com o cliente os principais motivos de cancelamento real (cartão recusado, desistência, falta de estoque), descontando trocas.",
+                "Validar se a conversão primária de compra dispara na página de obrigado e contabiliza pedidos cancelados posteriormente.",
+                "Acompanhar a taxa de perda real semanalmente e avaliar ajustes de checkout/estoque junto à loja.",
             ],
-            "why": (
-                f"{canc_7d} de {ord_created_7d} pedidos ({canc_pct}%) em 7 dias foram reembolsados/cancelados; "
-                "a meta primária de compra pode estar contabilizando esses pedidos na otimização."
-            ),
+            "why": f"{why_detail} A meta primária de compra pode estar contabilizando pedidos perdidos na otimização.",
             "how_to_measure": (
-                "Redução da diferença entre conversões no Google Ads e pedidos pagos líquidos em 14 e 30 dias, "
-                "além de acompanhamento da taxa de cancelamento."
+                "Redução da taxa de perda real e da diferença entre conversões no Google Ads e pedidos pagos líquidos em 14 e 30 dias."
             ),
             "owner": "NoroLabs + Cliente",
             "impact_band": "HIGH",
@@ -1418,31 +1573,52 @@ def load_command_center_view(
         pass
 
     tracking_status = _build_tracking_status(online_7d, sources, open_tracking_alerts)
-    # Count ALL online orders created in trailing 7d (including cancelled/refunded) for GA4 capture rate
+    # N-03: Count ALL online orders created in trailing 7d & separate exchanges (same email_hash paid within 15d) from real losses
     try:
+        ctx_start = (today - timedelta(days=22)).isoformat()
         created_rows = paginate_query(
             lambda: (
                 db.table("orders")
-                .select("id, financial_status, cancelled_at, order_source_name")
+                .select("id, financial_status, cancelled_at, order_source_name, customer_email_hash, created_at, cancel_reason")
                 .eq("client_id", client_uuid)
-                .gte("created_at", f"{start_7d}T00:00:00+00:00")
+                .gte("created_at", f"{ctx_start}T00:00:00+00:00")
                 .lt("created_at", f"{today.isoformat()}T00:00:00+00:00")
                 .order("id")
             ),
             order_by=None,
         )
-        online_created = [o for o in created_rows if str(o.get("order_source_name") or "").lower() != "pos"]
-        if online_created:
-            orders_created_7d = len(online_created)
-            canc_7d = sum(
-                1
-                for o in online_created
-                if o.get("cancelled_at")
-                or o.get("financial_status") in ("refunded", "voided", "partially_refunded")
-            )
-            tracking_status["orders_created_7d"] = orders_created_7d
-            tracking_status["cancelled_or_refunded_7d"] = canc_7d
-            tracking_status["cancellation_rate_7d"] = round(canc_7d / orders_created_7d, 4)
+        online_ctx = [o for o in created_rows if str(o.get("order_source_name") or "").lower() != "pos"]
+        online_7d_orders = [o for o in online_ctx if str(o.get("created_at") or "") >= f"{start_7d}T00:00:00"]
+        if online_7d_orders:
+            canc_analysis = analyze_cancellations_exchange_vs_loss(online_7d_orders, paid_orders_context=online_ctx)
+            tracking_status["orders_created_7d"] = canc_analysis["orders_created"]
+            tracking_status["cancelled_or_refunded_7d"] = canc_analysis["cancelled_or_refunded"]
+            tracking_status["cancellation_rate_7d"] = canc_analysis["cancellation_rate"]
+            tracking_status["exchange_count_7d"] = canc_analysis["exchange_count"]
+            tracking_status["real_loss_count_7d"] = canc_analysis["real_loss_count"]
+            tracking_status["real_loss_rate_7d"] = canc_analysis["real_loss_rate"]
+            tracking_status["top_cancel_reasons_7d"] = canc_analysis["top_cancel_reasons"]
+    except Exception:
+        pass
+
+    # N-02: Detect unwanted payment gateway referrals from synced `ga4_daily_sources` (7d)
+    try:
+        ga4_src_rows = (
+            db.table("ga4_daily_sources")
+            .select("source, medium, sessions, purchases, revenue")
+            .eq("client_id", client_uuid)
+            .gte("date", start_7d)
+            .lt("date", today.isoformat())
+            .order("date", desc=True)
+            .limit(500)
+            .execute()
+        ).data or []
+        unwanted_7d = detect_unwanted_ga4_referrals(ga4_src_rows)
+        if unwanted_7d:
+            tracking_status["unwanted_referrals_7d"] = unwanted_7d
+            pb_match = next((u for u in unwanted_7d if u["domain"] == "pagbrasil.com"), None)
+            if pb_match:
+                tracking_status["pagbrasil_purchases_7d"] = int(pb_match["purchases"])
     except Exception:
         pass
 
