@@ -71,6 +71,68 @@ def refresh_ga4(client: dict) -> bool:
     return True
 
 
+def refresh_ga4_daily_sources(client: dict, *, days: int = 7) -> int:
+    """Sincroniza breakdown diário por sessionSource + sessionMedium em `ga4_daily_sources`."""
+    from ..services import ga4_reporting
+
+    creds = crypto.decrypt_client_secrets(client)
+    if not creds.get("ga4_reporting_enabled") or not creds.get("ga4_property_id"):
+        return 0
+    if not creds.get("google_ads_refresh_token"):
+        return 0
+
+    end_d = date.today() - timedelta(days=1)
+    start_d = end_d - timedelta(days=max(1, days) - 1)
+    res = ga4_reporting.fetch_daily_sources(
+        property_id=str(creds["ga4_property_id"]),
+        refresh_token=str(creds["google_ads_refresh_token"]),
+        start_date=start_d,
+        end_date=end_d,
+    )
+    if "error" in res:
+        logger.warning(
+            "metrics_cache: ga4_daily_sources failed for %s: %s",
+            creds.get("name", creds.get("id")),
+            res["error"],
+        )
+        return 0
+
+    rows = res.get("rows") or []
+    if not rows:
+        return 0
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    payload = [
+        {
+            "client_id": creds["id"],
+            "date": r["date"],
+            "session_source": r["session_source"],
+            "session_medium": r["session_medium"],
+            "sessions": int(r["sessions"]),
+            "purchases": int(r["purchases"]),
+            "revenue": round(float(r["revenue"]), 2),
+            "synced_at": now_iso,
+        }
+        for r in rows
+    ]
+    sb = get_supabase()
+    batch_size = 500
+    for i in range(0, len(payload), batch_size):
+        sb.table("ga4_daily_sources").upsert(
+            payload[i : i + batch_size],
+            on_conflict="client_id,date,session_source,session_medium",
+        ).execute()
+
+    logger.info(
+        "metrics_cache: ga4_daily_sources updated — %s: %d rows (%s..%s)",
+        creds.get("name", creds.get("id")),
+        len(payload),
+        start_d.isoformat(),
+        end_d.isoformat(),
+    )
+    return len(payload)
+
+
 def refresh_google_ads(client: dict) -> bool:
     """Fallback: busca last-30d conversions da Google Ads API (só Google Ads)."""
     from ..services import google_ads
@@ -160,6 +222,10 @@ def run_daily_metrics_cache() -> None:
 
         # GA4 como fonte primária (todos os canais)
         if ga4_ok:
+            try:
+                refresh_ga4_daily_sources(client, days=7)
+            except Exception as exc:
+                logger.warning("metrics_cache: ga4_daily_sources error for %s: %s", client.get("name"), exc)
             if refresh_ga4(client):
                 ok += 1
                 continue
