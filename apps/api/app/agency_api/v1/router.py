@@ -84,6 +84,7 @@ from .auth import (
     SCOPE_PLATFORM_WRITE,
     SCOPE_READ_ANY,
     SCOPE_RECOMMENDATION_APPROVE,
+    SCOPE_ANALYSIS_QUEUE,
     SCOPE_TRACKING_WRITE,
     SCOPE_WRITE_ANY,
     AuthContext,
@@ -8069,7 +8070,7 @@ def get_hermes_ga4_sources(
 
 @router.get("/analysis-requests", tags=["analysis-requests"])
 def get_analysis_requests(
-    auth: Annotated[AuthContext, Depends(SCOPE_RECOMMENDATION_APPROVE)],
+    auth: Annotated[AuthContext, Depends(SCOPE_ANALYSIS_QUEUE)],
     client_id: Optional[str] = Query(default=None),
     status: str = Query(default="pending", pattern=r"^(pending|claimed|done|failed)$"),
     limit: int = Query(default=50, ge=1, le=200),
@@ -8091,7 +8092,7 @@ def get_analysis_requests(
 def patch_analysis_request_status(
     request_id: UUID,
     body: dict,
-    auth: Annotated[AuthContext, Depends(SCOPE_RECOMMENDATION_APPROVE)],
+    auth: Annotated[AuthContext, Depends(SCOPE_ANALYSIS_QUEUE)],
 ) -> dict:
     from ...core.analysis_requests import transition_analysis_request
 

@@ -1896,6 +1896,28 @@ def promote_shadow_to_action_queue(
             inserted_cnt += 1
 
     written = _batch_upsert(db, "internal_action_queue", upserts, "client_id,action_key") if upserts else 0
+    try:
+        from .analysis_requests import enqueue_analysis_request
+
+        for u in upserts:
+            if u.get("action_key") not in existing_by_key:
+                ev_rules = (u.get("evidence") or {}).get("rules") or {}
+                is_high = any(
+                    isinstance(rv, dict) and float(rv.get("estimated_impact_brl") or 0) >= 300.0
+                    for rv in ev_rules.values()
+                )
+                if is_high:
+                    enqueue_analysis_request(
+                        client_uuid=client_uuid,
+                        slug=client_id,
+                        request_type="high_opportunity",
+                        reference_id=str(u["action_key"]),
+                        priority=2,
+                        payload={"action_key": u["action_key"], "rules": sorted(ev_rules.keys())},
+                        sb=db,
+                    )
+    except Exception:
+        pass
     return {
         "client_id": client_id,
         "shadow_items_read": len(shadow_rows),
@@ -1970,6 +1992,28 @@ def promote_op07_shadow_to_queue(
         })
 
     written = _batch_upsert(db, "internal_action_queue", upserts, "client_id,action_key") if upserts else 0
+    try:
+        from .analysis_requests import enqueue_analysis_request
+
+        for u in upserts:
+            if u.get("action_key") not in existing_by_key:
+                ev_rules = (u.get("evidence") or {}).get("rules") or {}
+                is_high = any(
+                    isinstance(rv, dict) and float(rv.get("estimated_impact_brl") or 0) >= 300.0
+                    for rv in ev_rules.values()
+                )
+                if is_high:
+                    enqueue_analysis_request(
+                        client_uuid=client_uuid,
+                        slug=client_id,
+                        request_type="high_opportunity",
+                        reference_id=str(u["action_key"]),
+                        priority=2,
+                        payload={"action_key": u["action_key"], "rules": sorted(ev_rules.keys())},
+                        sb=db,
+                    )
+    except Exception:
+        pass
     return {
         "client_id": client_id,
         "shadow_items_read": len(shadow_rows),

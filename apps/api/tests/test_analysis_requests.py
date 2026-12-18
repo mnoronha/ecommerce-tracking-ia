@@ -128,3 +128,29 @@ def test_hermes_endpoints_list_claim_done_and_reject_anon_and_platform(monkeypat
     # Re-claiming a done request -> 422
     bad = client.patch(f"/agency/v1/analysis-requests/{rid}", json={"status": "claimed"}, headers=h_hdr)
     assert bad.status_code == 422
+
+    # Publishable key -> 401
+    pub = client.get("/agency/v1/analysis-requests", headers={"Authorization": "Bearer sb_publishable_fake"})
+    assert pub.status_code == 401
+
+    # hermes_service CANNOT approve recommendations (SCOPE_RECOMMENDATION_APPROVE is agency_admin only -> 403)
+    rec_id = str(uuid4())
+    r_approve = client.post(
+        f"/agency/v1/recommendations/{rec_id}/approve",
+        json={"actor": "hermes"},
+        headers=h_hdr,
+    )
+    assert r_approve.status_code == 403
+
+
+def test_require_client_access_blocks_cross_tenant_client_credential():
+    from fastapi import HTTPException
+    import pytest
+
+    client_ctx = agency_auth.AuthContext(scope="client_viewer", client_ids=["uuid-enutri"])
+    # Own client -> allowed
+    agency_router_mod.require_client_access(client_ctx, "uuid-enutri")
+    # Different client -> 403 Forbidden
+    with pytest.raises(HTTPException) as exc_info:
+        agency_router_mod.require_client_access(client_ctx, "uuid-lk-sneakers")
+    assert exc_info.value.status_code == 403

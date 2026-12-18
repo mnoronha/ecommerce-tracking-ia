@@ -322,11 +322,13 @@ SCOPE_INTERNAL_OPERATOR = require_scopes("agency_admin", "platform_web", "agency
 # Explicitly excludes client_viewer.
 SCOPE_CONTEXT_READ = require_scopes("agency_admin", "hermes_service", "platform_web", "agency_operator")
 
-# Narrow scope for the H10 recommendation→task bridge.
-# Grants: agency_admin (always), hermes_service (H10 automated approval).
-# Explicitly excludes platform_web — human decisions use /recommendations/{id}/decision.
-# Must NOT be broadened to permit generic task creation.
-SCOPE_RECOMMENDATION_APPROVE = require_scopes("agency_admin", "hermes_service")
+# Narrow scope for the recommendation→task approval bridge.
+# Restricted to agency_admin only — hermes_service CANNOT approve recommendations.
+SCOPE_RECOMMENDATION_APPROVE = require_scopes("agency_admin")
+
+# Dedicated narrow scope for the real-time analysis_requests queue.
+# Allows ONLY listing pending requests and updating status (claimed/done/failed).
+SCOPE_ANALYSIS_QUEUE = require_scopes("agency_admin", "hermes_service")
 
 
 # ── Tracking ingestion auth ───────────────────────────────────────────────────
