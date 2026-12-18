@@ -319,10 +319,10 @@ def collect_daily_conversion_composition(sb=None, *, days: int = 3) -> dict[str,
 
         query = (
             "SELECT segments.date, campaign.id, campaign.name, segments.conversion_action_name, "
-            "metrics.all_conversions, metrics.all_conversions_value "
+            "metrics.conversions, metrics.conversions_value "
             "FROM campaign "
             f"WHERE segments.date BETWEEN '{start_d.isoformat()}' AND '{end_d.isoformat()}' "
-            "AND metrics.all_conversions > 0"
+            "AND metrics.conversions > 0"
         )
         try:
             raw = _gaql_search_stream(
@@ -345,8 +345,8 @@ def collect_daily_conversion_composition(sb=None, *, days: int = 3) -> dict[str,
             cname = str(camp.get("name") or "")
             camp_id = str(camp.get("id") or "")
             act_name = str(seg.get("conversionActionName") or seg.get("conversion_action_name") or "(unknown)")
-            conv = float(met.get("allConversions") or met.get("all_conversions") or 0.0)
-            cval = float(met.get("allConversionsValue") or met.get("all_conversions_value") or 0.0)
+            conv = float(met.get("conversions") or 0.0)
+            cval = float(met.get("conversionsValue") or met.get("conversions_value") or 0.0)
             if not d_str or not camp_id or conv <= 0:
                 continue
             batch.append({

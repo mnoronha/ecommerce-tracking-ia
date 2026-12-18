@@ -144,11 +144,13 @@ def test_check_campaign_waste_queries_ad_campaigns_not_ad_spend():
             q = MagicMock()
             q.eq.return_value = q
             q.gte.return_value = q
+            q.order.return_value = q
+            q.range.return_value = q
             q.execute.return_value = SimpleNamespace(
                 data=[
-                    {"campaign_name": "PMax Teste", "platform": "google", "spend": 200.0, "conversions": 0},
-                    {"campaign_name": "PMax Teste", "platform": "google", "spend": 180.0, "conversions": 0},
-                    {"campaign_name": "Search Marca", "platform": "google", "spend": 500.0, "conversions": 12},
+                    {"campaign_name": "PMax Teste", "platform": "google", "spend": 380.0, "conversions": 0, "date": "2026-12-10"},
+                    {"campaign_name": "PMax Teste", "platform": "google", "spend": 350.0, "conversions": 0, "date": "2026-12-09"},
+                    {"campaign_name": "Search Marca", "platform": "google", "spend": 500.0, "conversions": 12, "date": "2026-12-10"},
                 ]
             )
             return q
@@ -160,7 +162,7 @@ def test_check_campaign_waste_queries_ad_campaigns_not_ad_spend():
     ins = ai_auto_insights._check_campaign_waste(sb, "c1", now)
 
     assert queried_tables == ["ad_campaigns"]
-    assert selected_cols == ["campaign_name, platform, spend, conversions"]
+    assert selected_cols == ["campaign_name, platform, spend, conversions, date"]
     assert ins is not None
     assert ins["data"]["rule_key"] == "campaign_waste"
     assert ins["data"]["total_waste"] == 380.0
