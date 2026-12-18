@@ -8135,6 +8135,70 @@ def get_hermes_annotation_evaluations(
     }
 
 
+@router.get("/clients/{client_id}/inventory/daily", tags=["hermes-read"])
+def get_hermes_inventory_daily(
+    client_id: str,
+    auth: Annotated[AuthContext, Depends(SCOPE_CONTEXT_READ)],
+    days: int = Query(default=30, ge=1, le=90),
+) -> dict:
+    from ...core.historical_series import build_inventory_daily
+
+    client_meta = _load_client_meta(client_id)
+    if not client_meta:
+        raise HTTPException(404, f"client not found: {client_id!r}")
+    require_client_access(auth, str(client_meta["id"]))
+    slug = client_meta.get("client_id") or client_id
+    return build_inventory_daily(_get_db(), str(client_meta["id"]), slug, days=days)
+
+
+@router.get("/clients/{client_id}/pixel/hourly-health", tags=["hermes-read"])
+def get_hermes_pixel_hourly_health(
+    client_id: str,
+    auth: Annotated[AuthContext, Depends(SCOPE_CONTEXT_READ)],
+    hours: int = Query(default=48, ge=1, le=168),
+) -> dict:
+    from ...core.historical_series import build_pixel_hourly_health
+
+    client_meta = _load_client_meta(client_id)
+    if not client_meta:
+        raise HTTPException(404, f"client not found: {client_id!r}")
+    require_client_access(auth, str(client_meta["id"]))
+    slug = client_meta.get("client_id") or client_id
+    return build_pixel_hourly_health(_get_db(), str(client_meta["id"]), slug, hours=hours)
+
+
+@router.get("/clients/{client_id}/conversions/daily-composition", tags=["hermes-read"])
+def get_hermes_conversions_daily_composition(
+    client_id: str,
+    auth: Annotated[AuthContext, Depends(SCOPE_CONTEXT_READ)],
+    days: int = Query(default=30, ge=1, le=90),
+) -> dict:
+    from ...core.historical_series import build_conversions_daily_composition
+
+    client_meta = _load_client_meta(client_id)
+    if not client_meta:
+        raise HTTPException(404, f"client not found: {client_id!r}")
+    require_client_access(auth, str(client_meta["id"]))
+    slug = client_meta.get("client_id") or client_id
+    return build_conversions_daily_composition(_get_db(), str(client_meta["id"]), slug, days=days)
+
+
+@router.get("/clients/{client_id}/consent/summary", tags=["hermes-read"])
+def get_hermes_consent_summary(
+    client_id: str,
+    auth: Annotated[AuthContext, Depends(SCOPE_CONTEXT_READ)],
+    days: int = Query(default=30, ge=1, le=90),
+) -> dict:
+    from ...core.historical_series import build_consent_summary
+
+    client_meta = _load_client_meta(client_id)
+    if not client_meta:
+        raise HTTPException(404, f"client not found: {client_id!r}")
+    require_client_access(auth, str(client_meta["id"]))
+    slug = client_meta.get("client_id") or client_id
+    return build_consent_summary(_get_db(), str(client_meta["id"]), slug, days=days)
+
+
 @router.get("/analysis-requests", tags=["analysis-requests"])
 def get_analysis_requests(
     auth: Annotated[AuthContext, Depends(SCOPE_ANALYSIS_QUEUE)],
