@@ -28,6 +28,7 @@ class _FakeTbl:
     def __init__(self, name: str):
         self.name = name
         self._selected: str = "*"
+        self._eq_filters: list[tuple[str, object]] = []
 
     def select(self, cols="*", *_a, **_k):
         self._selected = str(cols)
@@ -38,7 +39,10 @@ class _FakeTbl:
                 raise AssertionError(f"Invalid core_data_sources columns selected: {invalid}")
         return self
 
-    def eq(self, *_a, **_k): return self
+    def eq(self, col, val, *_a, **_k):
+        self._eq_filters.append((col, val))
+        return self
+
     def in_(self, *_a, **_k): return self
     def or_(self, *_a, **_k): return self
     def gte(self, *_a, **_k): return self
@@ -49,7 +53,7 @@ class _FakeTbl:
 
     def execute(self):
         if self.name == "clients":
-            return SimpleNamespace(data=[{
+            rows = [{
                 "id": _ENUTRI_UUID,
                 "client_id": "enutri",
                 "pixel_id": "enutri-4sph",
@@ -65,7 +69,10 @@ class _FakeTbl:
                 "merchant_center_id": "113495131",
                 "search_console_site_url": "https://enutri.com.br/",
                 "tracking_enabled": True,
-            }])
+            }]
+            for col, val in self._eq_filters:
+                rows = [r for r in rows if r.get(col) == val]
+            return SimpleNamespace(data=rows)
         if self.name == "core_data_sources":
             return SimpleNamespace(data=[
                 {
