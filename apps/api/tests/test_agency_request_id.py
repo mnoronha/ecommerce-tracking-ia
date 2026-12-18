@@ -54,13 +54,25 @@ class TestAgencyRequestIDMiddleware:
     Route under test: GET /agency/v1/system/health (stub — no DB calls).
     """
 
+    def _empty_health_db(self):
+        from unittest.mock import MagicMock
+        m = MagicMock()
+        t = MagicMock()
+        for method in ("select", "eq", "in_", "order", "limit", "gte", "lte", "range"):
+            getattr(t, method).return_value = t
+        t.execute.return_value = MagicMock(data=[])
+        m.table.return_value = t
+        return m
+
     def test_known_request_id_echoed_on_200(self):
         """Supplied X-Request-ID must be echoed unchanged on a 200 response."""
-        with TestClient(_app_with_auth()) as client:
-            resp = client.get(
-                "/agency/v1/system/health",
-                headers={"X-Request-ID": _KNOWN_ID},
-            )
+        from unittest.mock import patch
+        with patch("app.agency_api.v1.router._get_db", return_value=self._empty_health_db()):
+            with TestClient(_app_with_auth()) as client:
+                resp = client.get(
+                    "/agency/v1/system/health",
+                    headers={"X-Request-ID": _KNOWN_ID},
+                )
         assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
         echoed = resp.headers.get(_HEADER)
         assert echoed == _KNOWN_ID, (
@@ -71,8 +83,10 @@ class TestAgencyRequestIDMiddleware:
 
     def test_generated_when_absent(self):
         """Missing X-Request-ID → server generates req_<hex12> and returns it."""
-        with TestClient(_app_with_auth()) as client:
-            resp = client.get("/agency/v1/system/health")   # no X-Request-ID header
+        from unittest.mock import patch
+        with patch("app.agency_api.v1.router._get_db", return_value=self._empty_health_db()):
+            with TestClient(_app_with_auth()) as client:
+                resp = client.get("/agency/v1/system/health")   # no X-Request-ID header
         assert resp.status_code == 200
         rid = resp.headers.get(_HEADER)
         assert rid is not None, (

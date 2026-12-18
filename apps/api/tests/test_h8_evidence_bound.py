@@ -4,7 +4,8 @@ from app.core.h8_evidence_guard import evaluate,SAFE_CAMPAIGN_DETAIL,bound_conte
 from app.core.campaign_period import build,read,persist
 
 def context():
-    metrics={k:{'value':100,'value_status':'PROVISIONAL','unit':'BRL'} for k in ('revenue_business','total_spend','mer','meta_spend','google_spend')}
+    metrics={k:{'value':100,'value_status':'PROVISIONAL','unit':'BRL'} for k in ('revenue_business','total_spend','meta_spend','google_spend')}
+    metrics['mer']={'value':1.0,'value_status':'PROVISIONAL','unit':'x'}
     metrics['ga4_sessions']={'value':2181404,'value_status':'OK','unit':'sessions'}
     return bound_context('lk-sneakers',{'start':'2026-09-01','end':'2026-09-30'},{'metrics':metrics,'source_snapshot_id':'snapshot-1'})
 

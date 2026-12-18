@@ -2910,7 +2910,12 @@ def render_monthly_email(artifact: dict) -> tuple[str, dict]:
     google_campaign_html = _canonical_campaign_table(goog_perf_env, "google") if goog_perf_env else ""
     meta_camp_avail  = bool(meta_campaign_html)
     goog_camp_avail  = bool(google_campaign_html)
-    h8_gate          = {"H8_CLIENT_READY": "YES"}
+    if content.get("source_snapshot_id"):
+        from .h8_evidence_guard import bound_context as _h8_bound_context, evaluate as _h8_evaluate
+        _ev_ctx = _h8_bound_context(client_id, {"start": p_start, "end": p_end}, content)
+        h8_gate = _h8_evaluate({**al, "priorities": al.get("priorities_next_week") or []}, _ev_ctx)
+    else:
+        h8_gate = {"H8_CLIENT_READY": "YES"}
 
     diag           = al.get("diagnosis", [])
     prios          = al.get("next_month_priorities", al.get("priorities_next_week", []))

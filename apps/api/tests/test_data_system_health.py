@@ -227,7 +227,8 @@ class TestReconciliationStatus:
 
 class TestDataHealth:
     def test_ready_source_all_statuses_ok(self):
-        source = _source_row(source_state="READY", last_data_at=(_NOW - timedelta(hours=12)).isoformat())
+        recent = (datetime.now(timezone.utc) - timedelta(hours=12)).isoformat()
+        source = _source_row(source_state="READY", last_data_at=recent)
         db = _make_health_db([source])
         with patch("app.agency_api.v1.router._get_db", return_value=db):
             with TestClient(_build_app(db)) as c:
