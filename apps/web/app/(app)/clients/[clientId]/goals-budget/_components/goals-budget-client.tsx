@@ -6,6 +6,7 @@ import {
   Pencil, Check, Target, DollarSign, TrendingUp, Bell,
   RefreshCw, Plus, AlertTriangle,
 } from 'lucide-react'
+import { MonthlyPlanningPanel, type MonthlyPlanOverview } from './monthly-planning-panel'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -108,6 +109,7 @@ interface Props {
   balance: ClientBalanceOut | null
   budgetConfig: BudgetConfigListOut | null
   targets: TargetTruthReadOut | null
+  monthlyPlan?: MonthlyPlanOverview | null
 }
 
 // ── Metric classification ──────────────────────────────────────────────────────
@@ -601,7 +603,7 @@ function MonitorRow({ label, description, state }: { label: string; description:
 
 // ── Main component ────────────────────────────────────────────────────────────
 
-export function GoalsBudgetClient({ clientId, pacing, balance, budgetConfig, targets }: Props) {
+export function GoalsBudgetClient({ clientId, pacing, balance, budgetConfig, targets, monthlyPlan }: Props) {
   const router = useRouter()
   const periodLabel = pacing?.period_label ?? currentMonthLabel()
 
@@ -672,6 +674,9 @@ export function GoalsBudgetClient({ clientId, pacing, balance, budgetConfig, tar
           Configuração de orçamento por canal, metas de performance e saldo de contas.
         </p>
       </div>
+
+      {/* ── Planejamento Mensal (Base, Simulador e Acompanhamento Diário) ─── */}
+      <MonthlyPlanningPanel clientId={clientId} initialOverview={monthlyPlan ?? null} />
 
       {/* ── Orçamento por Canal ──────────────────────────────────────────── */}
       <section className="mb-8">
