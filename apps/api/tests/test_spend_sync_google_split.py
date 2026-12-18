@@ -70,3 +70,53 @@ def test_fetch_google_spend_separates_local_and_fixed_1_0(monkeypatch):
     assert out["conversions"] == 11.0
     assert out["conversion_value"] == 18771.58
     assert out["local_conversions"] == 113.0
+
+
+def test_d01_lk_true_daily_13_and_16_dec_from_daily_composition():
+    # True single-day Google Ads values (13/12 and 16/12) vs 7d rolling snapshot above:
+    # 13/12: 0 online purchases / R$ 0.00 (26 local directions R$ 26.00 on physical store)
+    daily_13 = [
+        {"campaign_name": "[NL].Pmax.loja-fisica", "spend": 60.0, "conversions": 26.0, "revenue": 26.0},
+        {"campaign_name": "NL Shopping Sneakers", "spend": 250.0, "conversions": 0.0, "revenue": 0.0},
+    ]
+    s13_daily = split_google_campaign_summary(daily_13)
+    assert s13_daily["online_purchases"] == 0.0
+    assert s13_daily["online_revenue"] == 0.0
+    assert s13_daily["local_conversions"] == 26.0
+
+    # 16/12: 2 online purchases / R$ 4.680,00 (17 local directions R$ 17.00 on physical store)
+    daily_16 = [
+        {"campaign_name": "[NL].Pmax.loja-fisica", "spend": 60.0, "conversions": 17.0, "revenue": 17.0},
+        {"campaign_name": "NL Shopping Sneakers", "spend": 280.0, "conversions": 1.0, "revenue": 2340.00},
+        {"campaign_name": "[NL] [MEIO] | Demand Gen | Tráfego", "spend": 120.0, "conversions": 1.0, "revenue": 2340.00},
+    ]
+    s16_daily = split_google_campaign_summary(daily_16)
+    assert s16_daily["online_purchases"] == 2.0
+    assert s16_daily["online_revenue"] == 4680.00
+    assert s16_daily["local_conversions"] == 17.0
+
+
+def test_d01_campaign_waste_uses_only_latest_snapshot_never_sums_days():
+    from datetime import datetime, timezone
+    from app.services.ai_auto_insights import _check_campaign_waste
+
+    class _Tbl:
+        def select(self, *_a, **_k): return self
+        def eq(self, *_a, **_k): return self
+        def gte(self, *_a, **_k): return self
+        def order(self, *_a, **_k): return self
+        def range(self, *_a, **_k): return self
+        def execute(self):
+            return SimpleNamespace(data=[
+                {"campaign_name": "Camp X", "platform": "google", "spend": 400.0, "conversions": 0, "date": "2026-12-17"},
+                {"campaign_name": "Camp X", "platform": "google", "spend": 380.0, "conversions": 0, "date": "2026-12-16"},
+                {"campaign_name": "Camp X", "platform": "google", "spend": 350.0, "conversions": 0, "date": "2026-12-15"},
+            ])
+
+    class _SB:
+        def table(self, _n): return _Tbl()
+
+    res = _check_campaign_waste(_SB(), "uuid-1", datetime(2026, 12, 18, tzinfo=timezone.utc))
+    assert res is not None
+    # Must report ONLY latest snapshot (400.0), NEVER sum 400+380+350=1130.0
+    assert res["data"]["total_waste"] == 400.0

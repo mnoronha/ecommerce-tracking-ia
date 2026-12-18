@@ -249,7 +249,8 @@ def build_meta_creative_performance(
     if latest_snap:
         win_rows = [r for r in win_rows if str(r.get("snapshot_date")) == latest_snap]
 
-    # Attach creative_url from ad_campaigns (latest Meta rows)
+    # Attach creative_url and 7d conversions from ONLY the latest single snapshot of ad_campaigns
+    # (never sum across multiple `date` snapshots, since each row is a 7d rolling window).
     start_d = (datetime.now(_BRT).date() - timedelta(days=window_days)).isoformat()
     camp_rows = paginate_query(
         lambda: (
@@ -262,6 +263,9 @@ def build_meta_creative_performance(
         ),
         order_by=None,
     )
+    latest_camp_date = max((str(cr.get("date")) for cr in camp_rows if cr.get("date")), default=None)
+    if latest_camp_date:
+        camp_rows = [cr for cr in camp_rows if str(cr.get("date")) == latest_camp_date]
     creative_by_ad: dict[str, Optional[str]] = {}
     conv_by_ad: dict[str, tuple[float, float]] = defaultdict(lambda: (0.0, 0.0))
     for cr in camp_rows:

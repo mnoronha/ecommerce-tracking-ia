@@ -257,7 +257,11 @@ def _check_retention(sb, client_uuid: str, now: datetime) -> dict | None:
 
 
 def _check_campaign_waste(sb, client_uuid: str, now: datetime) -> dict | None:
-    """Campanha com gasto >= R$300 e zero conversões nos últimos 7 dias."""
+    """Campanha com gasto >= R$300 e zero conversões no snapshot mais recente de 7 dias.
+
+    IMPORTANTE (D-01): `ad_campaigns` guarda janela móvel de 7 dias por `date`.
+    Nunca somar linhas de várias datas; usar apenas o snapshot mais recente.
+    """
     from ..database import paginate_query
 
     start = (now - timedelta(days=7)).date().isoformat()
@@ -265,13 +269,19 @@ def _check_campaign_waste(sb, client_uuid: str, now: datetime) -> dict | None:
         rows = paginate_query(
             lambda: (
                 sb.table("ad_campaigns")
-                .select("campaign_name, platform, spend, conversions")
+                .select("campaign_name, platform, spend, conversions, date")
                 .eq("client_id", client_uuid)
                 .gte("date", start)
-            )
+                .order("date", desc=True)
+            ),
+            order_by=None,
         )
     except Exception:
         return None
+
+    latest_date = max((str(r.get("date")) for r in rows if r.get("date")), default=None)
+    if latest_date:
+        rows = [r for r in rows if str(r.get("date")) == latest_date]
 
     by_campaign: dict[str, dict] = {}
     for row in rows:
