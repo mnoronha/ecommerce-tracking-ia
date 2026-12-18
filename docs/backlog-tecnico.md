@@ -69,5 +69,14 @@ Itens registrados durante auditorias e validações em produção, mantidos fora
   - `opportunities` e `opportunity_rules_config` foram substituídas pela fila operacional `internal_action_queue` (`103`), `shadow_opportunities` (`105`/`106`) e `grouped_task_executions` (`107`).
   - `opportunity_events` e `opportunity_results` (`108_opportunity_results_and_events.sql`) operam ligadas a `internal_action_queue` e `grouped_task_executions` sem refatorar a fila, alimentando o Command Center e o bloco `weekly_value` do relatório semanal canônico.
 
+---
+
+## Data Contract v1.1 — Identificador Canônico de Cliente
+
+- **[2026-12-18 · Prioridade Média · Backlog (sem aplicar agora)] Mapear usos de `slug` (`enutri`), `pixel_id` (`enutri-4sph`) e `UUID` (`clients.id`) como `client_id`:**
+  - Hoje a plataforma mistura os 3 identificadores entre tabelas e rotas (ex.: `core_data_sources.client_id` e `core_tasks.client_id` usam `slug`; `orders`, `ad_spend`, `core_daily_reconciliation`, `analysis_requests` usam `UUID`; rotas `/ga4/{pixel_id}` e `/annotations/{pixel_id}` usam `pixel_id`; Agency API v1 aceita os três em `_load_client_meta`).
+  - Ação futura (Data Contract v1.1): levantar mapa completo de colunas/rotas e propor identificador canônico único (com plano de compatibilidade e migração gradual sem quebra).
+
+
 
 

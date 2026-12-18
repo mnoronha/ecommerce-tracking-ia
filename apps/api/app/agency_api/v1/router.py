@@ -270,12 +270,22 @@ def _source_to_domain(source_system: str) -> str:
 
 
 def _load_client_meta(client_id: str) -> Optional[dict]:
-    # client_id in URL may be pixel_id ("dipua-qe5p") or canonical slug ("dipua").
-    # Try pixel_id first; fall back to slug so GET /clients list IDs work in sub-routes.
+    # client_id in URL may be canonical UUID (clients.id), pixel_id ("enutri-4sph"), or slug ("enutri").
+    cols = "id, client_id, name, business_model, timezone, currency, country, is_active"
     try:
+        if _is_valid_uuid(client_id):
+            r_uuid = (
+                _get_db().table("clients")
+                .select(cols)
+                .eq("id", client_id)
+                .limit(1)
+                .execute()
+            )
+            if r_uuid and r_uuid.data:
+                return r_uuid.data[0]
         r = (
             _get_db().table("clients")
-            .select("id, client_id, name, business_model, timezone, currency, country, is_active")
+            .select(cols)
             .eq("pixel_id", client_id)
             .limit(1)
             .execute()
@@ -284,7 +294,7 @@ def _load_client_meta(client_id: str) -> Optional[dict]:
             return r.data[0]
         r2 = (
             _get_db().table("clients")
-            .select("id, client_id, name, business_model, timezone, currency, country, is_active")
+            .select(cols)
             .eq("client_id", client_id)
             .limit(1)
             .execute()
