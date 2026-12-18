@@ -1574,6 +1574,23 @@ def materialize_product_daily_facts_and_shadow(
     db.table("shadow_opportunities").delete().eq("client_id", client_uuid).execute()
     written_shadow = _batch_upsert(db, "shadow_opportunities", shadow_rows, "client_id,fingerprint") if shadow_rows else 0
 
+    try:
+        from .analysis_requests import enqueue_analysis_request
+
+        for sr in shadow_rows:
+            if sr.get("rule_code") == "OP-09":
+                enqueue_analysis_request(
+                    client_uuid=client_uuid,
+                    slug=client_id,
+                    request_type="op09_efficiency_drop",
+                    reference_id=str(sr.get("fingerprint") or sr.get("subject_id") or "op09"),
+                    priority=2,
+                    payload={"title": sr.get("title"), "rule_code": "OP-09"},
+                    sb=db,
+                )
+    except Exception:
+        pass
+
     spend_cov = (
         round((matched_shopping_spend / total_shopping_spend) * 100.0, 2)
         if total_shopping_spend > 0

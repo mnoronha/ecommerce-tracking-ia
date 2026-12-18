@@ -8065,3 +8065,48 @@ def get_hermes_ga4_sources(
     require_client_access(auth, str(client_meta["id"]))
     slug = client_meta.get("client_id") or client_id
     return build_ga4_sources(_get_db(), str(client_meta["id"]), slug, days=days)
+
+
+@router.get("/analysis-requests", tags=["analysis-requests"])
+def get_analysis_requests(
+    auth: Annotated[AuthContext, Depends(SCOPE_RECOMMENDATION_APPROVE)],
+    client_id: Optional[str] = Query(default=None),
+    status: str = Query(default="pending", pattern=r"^(pending|claimed|done|failed)$"),
+    limit: int = Query(default=50, ge=1, le=200),
+) -> dict:
+    from ...core.analysis_requests import list_analysis_requests
+
+    client_uuid: Optional[str] = None
+    if client_id:
+        meta = _load_client_meta(client_id)
+        if not meta:
+            raise HTTPException(404, f"client not found: {client_id!r}")
+        require_client_access(auth, str(meta["id"]))
+        client_uuid = str(meta["id"])
+    items = list_analysis_requests(client_uuid=client_uuid, status=status, limit=limit, sb=_get_db())
+    return {"items": items, "count": len(items), "status": status}
+
+
+@router.patch("/analysis-requests/{request_id}", tags=["analysis-requests"])
+def patch_analysis_request_status(
+    request_id: UUID,
+    body: dict,
+    auth: Annotated[AuthContext, Depends(SCOPE_RECOMMENDATION_APPROVE)],
+) -> dict:
+    from ...core.analysis_requests import transition_analysis_request
+
+    new_status = str(body.get("status") or "").strip().lower()
+    err_msg = body.get("error_message")
+    actor = getattr(auth, "subject", None) or auth.scope
+    try:
+        return transition_analysis_request(
+            str(request_id),
+            new_status=new_status,
+            actor=actor,
+            error_message=str(err_msg) if err_msg else None,
+            sb=_get_db(),
+        )
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
