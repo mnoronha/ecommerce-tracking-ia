@@ -496,6 +496,42 @@ def build_scheduler(job_runs: Optional[dict] = None) -> tuple[BackgroundSchedule
         id="annotation_evaluations_daily",
         max_instances=1,
     )
+    # Historical series for Hermes read-only API (inventory, pixel hourly health, daily conversion composition)
+    def _run_daily_inventory_snapshots() -> None:
+        from .historical_series import collect_daily_inventory_snapshots
+        collect_daily_inventory_snapshots()
+
+    def _run_pixel_hourly_health() -> None:
+        from .historical_series import collect_pixel_hourly_health
+        collect_pixel_hourly_health()
+
+    def _run_daily_conversion_composition() -> None:
+        from .historical_series import collect_daily_conversion_composition
+        collect_daily_conversion_composition(days=3)
+
+    scheduler.add_job(
+        _run_daily_inventory_snapshots,
+        "cron",
+        hour=7,
+        minute=35,
+        id="daily_inventory_snapshots",
+        max_instances=1,
+    )
+    scheduler.add_job(
+        _run_pixel_hourly_health,
+        "cron",
+        minute=5,
+        id="pixel_hourly_health",
+        max_instances=1,
+    )
+    scheduler.add_job(
+        _run_daily_conversion_composition,
+        "cron",
+        hour=7,
+        minute=45,
+        id="daily_conversion_composition",
+        max_instances=1,
+    )
     scheduler.add_job(
         _run_google_ads_pmax_search_categories,
         "cron",
