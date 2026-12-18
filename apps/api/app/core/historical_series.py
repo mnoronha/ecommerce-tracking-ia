@@ -317,12 +317,31 @@ def collect_daily_conversion_composition(sb=None, *, days: int = 3) -> dict[str,
         cid = str(creds["google_ads_customer_id"]).replace("-", "")
         login_cid = str(creds.get("google_ads_login_customer_id") or "").replace("-", "") or None
 
+        primary_map: dict[str, bool] = {}
+        try:
+            ca_raw = _gaql_search_stream(
+                cid,
+                str(creds["google_ads_refresh_token"]),
+                "SELECT conversion_action.name, conversion_action.primary_for_goal FROM conversion_action",
+                manager_id=login_cid,
+                label="daily_conversion_composition_roles",
+            )
+            for ca_item in (ca_raw or []):
+                ca = ca_item.get("conversionAction") or ca_item.get("conversion_action") or {}
+                ca_name = str(ca.get("name") or "")
+                pfg = ca.get("primaryForGoal") if "primaryForGoal" in ca else ca.get("primary_for_goal")
+                if ca_name and isinstance(pfg, bool):
+                    primary_map[ca_name] = pfg
+        except Exception as exc:
+            logger.warning("daily_conversion_composition: conversion_action role lookup failed for %s: %s", cl.get("client_id"), exc)
+
         query = (
             "SELECT segments.date, campaign.id, campaign.name, segments.conversion_action_name, "
-            "metrics.conversions, metrics.conversions_value "
+            "metrics.conversions, metrics.conversions_value, "
+            "metrics.all_conversions, metrics.all_conversions_value "
             "FROM campaign "
             f"WHERE segments.date BETWEEN '{start_d.isoformat()}' AND '{end_d.isoformat()}' "
-            "AND metrics.conversions > 0"
+            "AND metrics.all_conversions > 0"
         )
         try:
             raw = _gaql_search_stream(
@@ -347,8 +366,20 @@ def collect_daily_conversion_composition(sb=None, *, days: int = 3) -> dict[str,
             act_name = str(seg.get("conversionActionName") or seg.get("conversion_action_name") or "(unknown)")
             conv = float(met.get("conversions") or 0.0)
             cval = float(met.get("conversionsValue") or met.get("conversions_value") or 0.0)
-            if not d_str or not camp_id or conv <= 0:
+            all_conv = float(met.get("allConversions") or met.get("all_conversions") or 0.0)
+            all_cval = float(met.get("allConversionsValue") or met.get("all_conversions_value") or 0.0)
+            if not d_str or not camp_id or (conv <= 0 and all_conv <= 0):
                 continue
+            if act_name in primary_map:
+                role = "primary" if primary_map[act_name] else "secondary"
+            elif conv > 0:
+                role = "primary"
+            elif all_conv > 0:
+                role = "secondary"
+            else:
+                role = "unknown"
+            ref_conv = conv if conv > 0 else all_conv
+            ref_val = cval if conv > 0 else all_cval
             batch.append({
                 "client_id": uid,
                 "date": d_str,
@@ -358,7 +389,10 @@ def collect_daily_conversion_composition(sb=None, *, days: int = 3) -> dict[str,
                 "conversion_action_name": act_name,
                 "conversions": round(conv, 4),
                 "conversion_value": round(cval, 2),
-                "is_fixed_value": _is_fixed_value_conversion(conv, cval, act_name),
+                "all_conversions": round(all_conv, 4),
+                "all_conversion_value": round(all_cval, 2),
+                "conversion_role": role,
+                "is_fixed_value": _is_fixed_value_conversion(ref_conv, ref_val, act_name),
                 "is_physical_store": bool(_is_physical_store_campaign(cname)),
                 "synced_at": now_iso,
             })
@@ -380,7 +414,8 @@ def build_conversions_daily_composition(sb, client_uuid: str, slug: str, *, days
             sb.table("daily_conversion_composition")
             .select(
                 "date, platform, campaign_id, campaign_name, conversion_action_name, "
-                "conversions, conversion_value, is_fixed_value, is_physical_store, synced_at"
+                "conversions, conversion_value, all_conversions, all_conversion_value, "
+                "conversion_role, is_fixed_value, is_physical_store, synced_at"
             )
             .eq("client_id", client_uuid)
             .gte("date", since_d)
