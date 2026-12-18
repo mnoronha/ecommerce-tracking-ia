@@ -213,7 +213,7 @@ def test_daily_core_scheduler_materializes_both_7d_and_1d_closed_windows():
                 return _ClientsTable()
             return _JobRunsTable()
 
-    def _fake_run_one(cid: str, ps: date, pe: date, *, persist_campaign_rows: bool = True):
+    def _fake_run_one(cid: str, ps: date, pe: date, *, persist_campaign_rows: bool = True, capture_campaign_period: bool = False):
         calls.append((cid, ps, pe, persist_campaign_rows))
         return "SUCCEEDED", None
 

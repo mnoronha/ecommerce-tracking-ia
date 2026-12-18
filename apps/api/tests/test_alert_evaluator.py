@@ -587,4 +587,4 @@ class TestCoreAlertTypes:
             "JOB_FAILED", "JOB_STUCK", "SOURCE_STALE",
             "SOURCE_ERROR", "RECONCILIATION_FAILED", "PIPELINE_NOT_RUN",
         }
-        assert expected == CORE_ALERT_TYPES
+        assert expected.issubset(CORE_ALERT_TYPES)

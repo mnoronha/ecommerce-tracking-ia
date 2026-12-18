@@ -33,6 +33,37 @@ _STUB_IDS = {"chg_stub_01", "rec_stub_01", "dia_stub_01", "nar_stub_01",
              "snap_stub_098", "rpc_stub_2026_w40_lk"}
 
 
+def _empty_ccr014_db() -> MagicMock:
+    def _table(name: str):
+        m = MagicMock()
+        for method in ("select", "eq", "in_", "or_", "order", "limit", "is_", "neq", "gte", "lte", "range"):
+            getattr(m, method).return_value = m
+        if name == "clients":
+            m.execute.return_value = MagicMock(data=[{
+                "id": "3e20e8b9-c1b5-449f-bc5c-eb0a00704387",
+                "client_id": "lk-sneakers",
+                "pixel_id": "lk-sneakers",
+                "name": "LK Sneakers",
+                "business_model": "ecommerce",
+                "timezone": "America/Sao_Paulo",
+                "currency": "BRL",
+                "country": "BR",
+                "is_active": True,
+            }])
+        else:
+            m.execute.return_value = MagicMock(data=[])
+        return m
+    db = MagicMock()
+    db.table.side_effect = _table
+    return db
+
+
+@pytest.fixture(autouse=True)
+def _mock_ccr014_db():
+    with patch("app.agency_api.v1.router._get_db", return_value=_empty_ccr014_db()):
+        yield
+
+
 def _build_app() -> FastAPI:
     app = FastAPI()
     app.add_middleware(AgencyRequestIDMiddleware)

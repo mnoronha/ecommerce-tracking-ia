@@ -56,11 +56,20 @@ def _nar(id_: str = _NAR_UUID, status: str = "DRAFT") -> dict:
 
 def _seq_db(*responses) -> MagicMock:
     call_index = [0]
-    def _table(_name):
+    def _table(name):
         m = MagicMock()
         for method in ("select", "eq", "in_", "order", "limit", "is_",
                         "insert", "update", "maybe_single", "neq", "gte"):
             getattr(m, method).return_value = m
+        if name == "clients":
+            m.execute.return_value = MagicMock(data=[{
+                "id": "3e20e8b9-c1b5-449f-bc5c-eb0a00704387",
+                "client_id": "lk-sneakers",
+                "pixel_id": "lk-sneakers",
+                "name": "LK Sneakers",
+                "is_active": True,
+            }])
+            return m
         def _execute():
             idx = call_index[0]; call_index[0] += 1
             if idx < len(responses):

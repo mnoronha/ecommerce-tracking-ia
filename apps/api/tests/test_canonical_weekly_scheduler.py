@@ -490,8 +490,8 @@ def test_all_clients_flag_false_noop(monkeypatch):
 # ── Scheduler registration (main.py logic) ────────────────────────────────────
 
 def test_main_py_has_conditional_scheduler_registration():
-    """main.py must register canonical_weekly_review when flag=true, legacy when false."""
-    source = (ROOT / "app/main.py").read_text(encoding="utf-8")
+    """scheduler_setup.py (wired by main.py) must register canonical_weekly_review when flag=true, legacy when false."""
+    source = (ROOT / "app/core/scheduler_setup.py").read_text(encoding="utf-8")
     assert 'CANONICAL_WEEKLY_REVIEW_ENABLED' in source
     assert 'id="canonical_weekly_review"'    in source
     assert 'id="weekly_review"'              in source
@@ -501,14 +501,14 @@ def test_main_py_has_conditional_scheduler_registration():
 
 def test_main_py_monthly_always_present():
     """Monthly jobs must always be registered, independent of weekly flag."""
-    source = (ROOT / "app/main.py").read_text(encoding="utf-8")
+    source = (ROOT / "app/core/scheduler_setup.py").read_text(encoding="utf-8")
     assert 'id="monthly_review"'   in source
     assert 'id="monthly_reports"'  in source
 
 
 def test_rollback_legacy_weekly_in_main_py():
     """Legacy weekly_review must remain registered on the else branch."""
-    source = (ROOT / "app/main.py").read_text(encoding="utf-8")
+    source = (ROOT / "app/core/scheduler_setup.py").read_text(encoding="utf-8")
     assert 'run_weekly_review_all_clients' in source
     assert 'id="weekly_review"'           in source
 

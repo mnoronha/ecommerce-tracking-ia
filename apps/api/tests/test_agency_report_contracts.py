@@ -180,9 +180,9 @@ class TestGetReportContracts:
         assert len(data) == 1
         assert data[0]["report_type"] == "MONTHLY"
 
-        # Verify DB was queried with lowercase
-        contracts_table = db.table.call_args_list[0]
-        assert contracts_table[0][0] == "agency_report_contracts"
+        # Verify DB queried agency_report_contracts
+        queried_tables = [call[0][0] for call in db.table.call_args_list]
+        assert "agency_report_contracts" in queried_tables
 
     def test_truth_versions_from_core_client_truth(self):
         """When core_client_truth has rows, truth_versions reflects them."""

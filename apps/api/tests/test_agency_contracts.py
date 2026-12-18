@@ -719,12 +719,23 @@ class TestCCR007AlertsCasing:
     'open' (default) and 'OPEN' (enum string) are accepted without a 422.
     """
 
+    def _empty_alerts_db(self):
+        from unittest.mock import MagicMock
+        m = MagicMock()
+        t = MagicMock()
+        for method in ("select", "eq", "in_", "or_", "order", "limit", "is_", "neq", "gte", "lte", "range"):
+            getattr(t, method).return_value = t
+        t.execute.return_value = MagicMock(data=[])
+        m.table.return_value = t
+        return m
+
     def test_alerts_status_lowercase_open(self):
         with (
             patch.object(_settings, "AGENCY_API_ADMIN_KEY",    _ADMIN_KEY),
             patch.object(_settings, "AGENCY_API_HERMES_KEY",   ""),
             patch.object(_settings, "AGENCY_API_PLATFORM_KEY", ""),
             patch.object(_settings, "SUPABASE_JWT_SECRET",     ""),
+            patch("app.agency_api.v1.router._get_db", return_value=self._empty_alerts_db()),
         ):
             resp = _agency_test_client().get(
                 "/agency/v1/alerts?status=open",
@@ -738,6 +749,7 @@ class TestCCR007AlertsCasing:
             patch.object(_settings, "AGENCY_API_HERMES_KEY",   ""),
             patch.object(_settings, "AGENCY_API_PLATFORM_KEY", ""),
             patch.object(_settings, "SUPABASE_JWT_SECRET",     ""),
+            patch("app.agency_api.v1.router._get_db", return_value=self._empty_alerts_db()),
         ):
             resp = _agency_test_client().get(
                 "/agency/v1/alerts?status=OPEN",

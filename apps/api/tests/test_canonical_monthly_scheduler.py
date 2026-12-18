@@ -707,18 +707,16 @@ def test_actor_not_in_human_required_blocked_set():
 # -- main.py wiring ------------------------------------------------------------
 
 def test_main_py_imports_canonical_monthly_scheduler():
-    """main.py must reference canonical_monthly_scheduler for the cutover."""
-    source = (ROOT / "app/main.py").read_text(encoding="utf-8")
-    # The conditional block for monthly must exist (weekly has it; monthly needs it too)
-    # This test will FAIL until main.py is updated for the monthly cutover -- that is intended.
+    """scheduler_setup.py (wired by main.py) must reference canonical_monthly_scheduler for the cutover."""
+    source = (ROOT / "app/core/scheduler_setup.py").read_text(encoding="utf-8")
     assert "canonical_monthly" in source or "CANONICAL_MONTHLY_REVIEW_ENABLED" in source, (
-        "main.py does not yet reference canonical_monthly_scheduler -- "
+        "scheduler_setup.py does not yet reference canonical_monthly_scheduler -- "
         "monthly scheduler cutover not wired."
     )
 
 
 def test_main_py_monthly_review_always_present():
-    source = (ROOT / "app/main.py").read_text(encoding="utf-8")
+    source = (ROOT / "app/core/scheduler_setup.py").read_text(encoding="utf-8")
     assert 'id="monthly_review"'  in source
     assert 'id="monthly_reports"' in source
 

@@ -487,9 +487,67 @@ class TestH8MonthlyHandoff:
         rid = doc["report_id"]
         ar_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"analysis-request:{rid}:v1"))
         rpts.write_analysis_request(ar_id, {"analysis_request_id": ar_id})
-        payload = _good_hermes_payload(ar_id)
-        payload["monthly_comparison"] = {"vs_previous_month": "Revenue +15%"}
-        payload["next_month_priorities"] = [{"action": "Escalar budget Meta 20%", "rationale": "ROAS 8x consistente"}]
+        payload = {
+            "analysis_request_id": ar_id,
+            "report_version": 1,
+            "executive_summary": {
+                "bullets": [
+                    "Receita consolidada de setembro registrada no Business Truth.",
+                    "Investimento Meta consolidado no fechamento mensal.",
+                ],
+                "key_win": "Receita mensal consolidada em setembro.",
+                "key_risk": "Detalhamento por campanha ainda pendente para recomendação de verba.",
+            },
+            "channel_analysis": {
+                "meta": {"spend_context": "Investimento Meta consolidado no período."},
+            },
+            "diagnosis": [
+                {
+                    "id": "d-1",
+                    "observation": "Investimento Meta consolidado no mês.",
+                    "diagnosis": "Dados agregados disponíveis; detalhamento por campanha necessário.",
+                    "purpose": "OBSERVED_FACT",
+                    "evidence_refs": ["metric:meta_spend", "metric:revenue_business"],
+                    "impact": "medium",
+                    "confidence": "HIGH",
+                }
+            ],
+            "recommendations": [
+                {
+                    "id": "r-1",
+                    "problem_or_opportunity": "Detalhamento por campanha",
+                    "evidence": "Spend Meta e receita consolidados no período.",
+                    "action": "Identificar, no detalhamento por campanha, onde está concentrada a eficiência antes de redistribuir investimento.",
+                    "purpose": "INVESTIGATE_CAMPAIGN_DETAIL",
+                    "evidence_refs": ["metric:meta_spend", "metric:revenue_business"],
+                    "priority": "P1",
+                    "confidence": "HIGH",
+                }
+            ],
+            "priorities": [
+                {
+                    "id": "p-1",
+                    "action": "Acompanhar evolução da receita mensal no fechamento.",
+                    "purpose": "INVESTIGATE_BUSINESS_CONTEXT",
+                    "evidence_refs": ["metric:revenue_business"],
+                    "owner": "Media",
+                    "rationale": "Monitorar receita consolidada.",
+                }
+            ],
+            "monthly_comparison": {"vs_previous_month": "Receita mensal consolidada."},
+            "next_month_priorities": [
+                {
+                    "id": "nmp-1",
+                    "action": "Revisar desempenho de canais no fechamento mensal.",
+                    "purpose": "INVESTIGATE_BUSINESS_CONTEXT",
+                    "evidence_refs": ["metric:meta_spend", "metric:revenue_business"],
+                    "rationale": "Acompanhar evolução da receita e investimento do período.",
+                }
+            ],
+            "limitations": "Detalhamento por campanha ausente neste fixture.",
+            "analysis_quality": 8.5,
+            "analysis_engine_metadata": {"model": "gpt-4o", "provider": "openai"},
+        }
         r2 = rpts.apply_analysis(rid, 1, payload, ar_id, actor="canonical_analysis_callback", at=_now())
         assert r2["content"]["analysis_layer"]["monthly_comparison"] is not None
         assert r2["content"]["analysis_layer"]["next_month_priorities"] is not None
