@@ -19,6 +19,7 @@ const GET_ALLOWLIST: Record<string, ReadonlySet<string>> = {
   ga4:          new Set(['report', 'funnel', 'top-pages', 'sources', 'ai-traffic', 'audience']),
   journey:      new Set(['by-ad']),
   pacing:       new Set(['']),
+  annotations:  new Set(['']),
   technical:    new Set(['pipeline', 'schema/audit/latest', 'llms-txt', 'robots', 'pending', 'history', 'onboarding', 'time-logs', 'prompt-templates']),
   presence:     new Set(['latest', 'report', 'export', 'portal-summary']),
   'search-console': new Set(['overview', 'snapshots', 'opportunities', 'opportunities-db', 'ai-overviews']),
@@ -27,6 +28,7 @@ const GET_ALLOWLIST: Record<string, ReadonlySet<string>> = {
 const POST_ALLOWLIST: Record<string, ReadonlySet<string>> = {
   creatives: new Set(['sync', 'analyze']),
   journey:   new Set(['sync-meta-attribution']),
+  annotations: new Set(['']),
   technical: new Set(['schema/audit', 'prompts/seed', 'time-logs']),
   presence:  new Set(['audits/run', 'report/approval']),
   'search-console': new Set(['sync', 'backfill']),
@@ -54,7 +56,10 @@ export function isClientProxyAllowed(
         return matches('documents/' + uuid)
     }
   }
-  if (method === 'PUT' || method === 'DELETE') return false
+  if (method === 'DELETE') {
+    return domain === 'annotations' && new RegExp('^' + uuid + '$', 'i').test(subpath)
+  }
+  if (method === 'PUT') return false
   if (method === 'PATCH') {
     return (domain === 'technical' && (subpath === 'onboarding' || new RegExp('^optimizations/' + uuid + '$', 'i').test(subpath)))
       || (domain === 'search-console' && new RegExp('^opportunities-db/' + uuid + '$', 'i').test(subpath))

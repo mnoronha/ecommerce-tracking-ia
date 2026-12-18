@@ -1452,7 +1452,7 @@ export default function DashboardPage() {
 
   const loadAnnotations = useCallback(async () => {
     try {
-      const res = await fetch(`${API_URL}/annotations/${CLIENT_PIXEL_ID}`)
+      const res = await fetch(`/api/client-proxy/annotations/${encodeURIComponent(CLIENT_PIXEL_ID)}`)
       if (res.ok) setAnnotations((await res.json()).annotations || [])
     } catch (_) {}
   }, [CLIENT_PIXEL_ID])
@@ -1668,7 +1668,7 @@ export default function DashboardPage() {
 
   async function addAnnotation() {
     if (!annoDate || !annoLabel.trim()) return
-    await fetch(`${API_URL}/annotations/${CLIENT_PIXEL_ID}`, {
+    await fetch(`/api/client-proxy/annotations/${encodeURIComponent(CLIENT_PIXEL_ID)}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ date: annoDate, label: annoLabel.trim() }),
     })
@@ -1677,7 +1677,7 @@ export default function DashboardPage() {
   }
 
   async function delAnnotation(id: string) {
-    await fetch(`${API_URL}/annotations/${CLIENT_PIXEL_ID}/${id}`, { method: 'DELETE' })
+    await fetch(`/api/client-proxy/annotations/${encodeURIComponent(CLIENT_PIXEL_ID)}/${encodeURIComponent(id)}`, { method: 'DELETE' })
     setAnnotations(prev => prev.filter(a => a.id !== id))
   }
 
