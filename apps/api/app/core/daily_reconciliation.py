@@ -663,6 +663,31 @@ def evaluate_data_health_rules(client_uuid: str, client_id: str, *, sb=None) -> 
                 "occurrence_count": 1,
             }).execute()
             created += 1
+            try:
+                from .analysis_requests import enqueue_analysis_request
+
+                if str(a.get("type") or "").upper() == "DATA_HEALTH":
+                    enqueue_analysis_request(
+                        client_uuid=client_uuid,
+                        slug=client_id,
+                        request_type="data_health_degraded",
+                        reference_id=fp,
+                        priority=1,
+                        payload={"title": a["title"], "severity": a["severity"]},
+                        sb=db,
+                    )
+                elif str(a.get("severity") or "").upper() == "CRITICAL":
+                    enqueue_analysis_request(
+                        client_uuid=client_uuid,
+                        slug=client_id,
+                        request_type="critical_alert",
+                        reference_id=fp,
+                        priority=1,
+                        payload={"title": a["title"], "type": a["type"]},
+                        sb=db,
+                    )
+            except Exception:
+                pass
 
     resolved = 0
     for fp, row in existing_open.items():
