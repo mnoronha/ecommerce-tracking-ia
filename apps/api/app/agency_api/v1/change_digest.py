@@ -5,7 +5,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from .auth import SCOPE_HERMES_WRITE, SCOPE_READ_ANY, AuthContext
+from .auth import SCOPE_ADMIN_ONLY, SCOPE_READ_ANY, AuthContext
 
 router = APIRouter(prefix="/agency/v1/change-digest", tags=["change-digest"])
 
@@ -28,7 +28,7 @@ class DigestGenerate(BaseModel):
 
 
 @router.post("/generate")
-def generate_digest(body: DigestGenerate, auth: AuthContext = Depends(SCOPE_HERMES_WRITE)):
+def generate_digest(body: DigestGenerate, auth: AuthContext = Depends(SCOPE_ADMIN_ONLY)):
     """
     Build a change digest from core_change_log and persist it.
     Idempotent: same (client_id, platform, period_start, period_end) overwrites.

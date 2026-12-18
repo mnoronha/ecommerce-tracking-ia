@@ -205,6 +205,8 @@ async def _body_size_limit(request, call_next):
 # ── Agency API request correlation (CCR-012) ──────────────────────────────────
 # Echoes X-Request-ID for /agency/v1 routes,
 # generates req_<hex12> when absent. Applies to all responses including errors.
+from .agency_api.v1.hermes_audit import HermesAuditMiddleware
+app.add_middleware(HermesAuditMiddleware)
 app.add_middleware(AgencyRequestIDMiddleware)
 app.add_middleware(IngestTimingMiddleware)
 

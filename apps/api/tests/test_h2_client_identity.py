@@ -194,8 +194,8 @@ def _make_test_client(diag_rows, rec_rows=None, client_rows=None):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from app.agency_api.v1.auth import (
-        SCOPE_ADMIN_ONLY, SCOPE_ANY_AUTH, SCOPE_HERMES_WRITE,
-        SCOPE_PLATFORM_WRITE, SCOPE_READ_ANY, SCOPE_WRITE_ANY,
+        SCOPE_ADMIN_ONLY, SCOPE_ANY_AUTH, SCOPE_HERMES_PROPOSAL_WRITE,
+        SCOPE_HERMES_WRITE, SCOPE_PLATFORM_WRITE, SCOPE_READ_ANY,
         AuthContext,
     )
     if client_rows is None:
@@ -204,7 +204,7 @@ def _make_test_client(diag_rows, rec_rows=None, client_rows=None):
     _auth = AuthContext(scope="agency_admin")
     application = FastAPI()
     application.include_router(_router_mod.router)
-    for dep in (SCOPE_READ_ANY, SCOPE_WRITE_ANY, SCOPE_ADMIN_ONLY,
+    for dep in (SCOPE_READ_ANY, SCOPE_HERMES_PROPOSAL_WRITE, SCOPE_ADMIN_ONLY,
                 SCOPE_HERMES_WRITE, SCOPE_PLATFORM_WRITE, SCOPE_ANY_AUTH):
         application.dependency_overrides[dep] = lambda: _auth
     return TestClient(application, raise_server_exceptions=False), db

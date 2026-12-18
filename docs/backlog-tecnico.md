@@ -6,6 +6,10 @@ Itens registrados durante auditorias e validações em produção, mantidos fora
 
 ## Hermes / Runtime Externo (Hostinger)
 
+- **[2026-12-18 · Prioridade Média] Unificação das duas filas de análise do Hermes (`analysis_requests` × `/canonical-reports/analysis-requests/pending`):**
+  - Hoje existem a fila em tempo real `public.analysis_requests` (`GET`/`PATCH /agency/v1/analysis-requests`) e a fila de handoff de relatórios canônicos (`GET /agency/v1/canonical-reports/analysis-requests/pending`), ambas protegidas por `SCOPE_ANALYSIS_QUEUE`.
+  - Elaborar proposta de unificação (sem aplicar ainda) quando o fluxo de relatórios canônicos estiver estável.
+
 - **[2026-12-16 · Prioridade Média] Bloqueios `TRUSTED_SCOPE_REQUIRED` e `LK_READ_SCOPE_DENIED` no Hermes (sessões de 06/11):**
   - Os erros vêm do runtime do Hermes hospedado na Hostinger (sessões registradas em 06/11), sem chamadas correspondentes nos logs da API em produção.
   - A correção depende de auditoria do servidor/configuração na Hostinger; **não** ampliar permissões da credencial `hermes_service` no Core.

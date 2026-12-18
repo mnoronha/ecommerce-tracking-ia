@@ -57,10 +57,11 @@ def build_client_context(sb, client_uuid: str, slug: str) -> dict[str, Any]:
     ).data or []
     c = crow[0] if crow else {}
 
+    client_refs = [ref for ref in dict.fromkeys([slug, client_uuid]) if ref]
     ds_rows = (
         sb.table("core_data_sources")
-        .select("source_name, health_state, last_success_at, last_sync_at")
-        .eq("client_id", client_uuid)
+        .select("source_key, source_system, health_state, source_state, last_data_at, last_attempt_at")
+        .in_("client_id", client_refs)
         .execute()
     ).data or []
 
@@ -68,13 +69,15 @@ def build_client_context(sb, client_uuid: str, slug: str) -> dict[str, Any]:
     health_by_source: dict[str, str] = {}
     latest_ts: Optional[str] = None
     for ds in ds_rows:
-        sname = str(ds.get("source_name") or "")
+        raw_key = str(ds.get("source_key") or "")
+        sname = str(ds.get("source_system") or (raw_key.split(":", 1)[0] if raw_key else "")).strip()
         if not sname:
             continue
-        ts = ds.get("last_success_at") or ds.get("last_sync_at")
+        ts = ds.get("last_data_at") or ds.get("last_attempt_at")
         synced_at_by_source[sname] = str(ts) if ts else None
-        if ds.get("health_state"):
-            health_by_source[sname] = str(ds["health_state"])
+        hstate = ds.get("health_state") or ds.get("source_state")
+        if hstate:
+            health_by_source[sname] = str(hstate)
         if ts and (latest_ts is None or str(ts) > latest_ts):
             latest_ts = str(ts)
 
@@ -438,30 +441,42 @@ def build_ga4_sources(
     """GA4 sessions, ecommercePurchases, and purchaseRevenue by sessionSource / sessionMedium (zero PII)."""
     crow = (
         sb.table("clients")
-        .select("ga4_property_id, ga4_reporting_enabled, currency")
+        .select("ga4_property_id, ga4_reporting_enabled, google_ads_refresh_token, currency")
         .eq("id", client_uuid)
         .limit(1)
         .execute()
     ).data or []
     prop_id = crow[0].get("ga4_property_id") if crow else None
+    refresh_token = crow[0].get("google_ads_refresh_token") if crow else None
     currency = str((crow[0].get("currency") if crow else None) or "BRL")
 
     sources_list: list[dict[str, Any]] = []
     synced_at: Optional[str] = None
-    if prop_id:
+    if prop_id and refresh_token:
         try:
-            from ..services.ga4_reporting import get_ga4_traffic_sources
+            from ..services.crypto import decrypt_secret
+            from ..services.ga4_reporting import fetch_overview
 
-            raw = get_ga4_traffic_sources(str(prop_id), days=days)
-            synced_at = datetime.now(timezone.utc).isoformat()
-            for item in (raw or []):
-                sources_list.append({
-                    "session_source": item.get("source") or item.get("sessionSource") or "(not set)",
-                    "session_medium": item.get("medium") or item.get("sessionMedium") or "(not set)",
-                    "sessions": int(item.get("sessions") or 0),
-                    "purchases": int(item.get("ecommercePurchases") or item.get("conversions") or 0),
-                    "revenue": round(float(item.get("purchaseRevenue") or item.get("revenue") or 0.0), 2),
-                })
+            ga4_tok = decrypt_secret(str(refresh_token))
+            end_d = datetime.now(_BRT).date() - timedelta(days=1)
+            start_d = end_d - timedelta(days=max(1, days) - 1)
+            ov = fetch_overview(
+                property_id=str(prop_id),
+                refresh_token=str(ga4_tok),
+                start_date=start_d,
+                end_date=end_d,
+            )
+            if isinstance(ov, dict) and not ov.get("error"):
+                synced_at = datetime.now(timezone.utc).isoformat()
+                for item in (ov.get("by_channel") or []):
+                    sources_list.append({
+                        "channel": item.get("channel") or "(not set)",
+                        "sessions": int(item.get("sessions") or 0),
+                        "users": int(item.get("users") or 0),
+                        "purchases": int(item.get("purchases") or 0),
+                        "conversions": int(item.get("conversions") or 0),
+                        "revenue": round(float(item.get("revenue") or 0.0), 2),
+                    })
         except Exception:
             sources_list = []
 

@@ -25,9 +25,9 @@ from unittest.mock import MagicMock, patch
 from app.agency_api.v1.auth import (
     SCOPE_ANY_AUTH,
     SCOPE_HERMES_WRITE,
+    SCOPE_HERMES_PROPOSAL_WRITE,
     SCOPE_PLATFORM_WRITE,
     SCOPE_READ_ANY,
-    SCOPE_WRITE_ANY,
     AuthContext,
 )
 from app.agency_api.v1.router import router as agency_router
@@ -80,11 +80,11 @@ def _bare_app() -> FastAPI:
 def _app_with(*, read_auth: AuthContext, write_auth: AuthContext) -> FastAPI:
     app = FastAPI()
     app.include_router(agency_router)
-    app.dependency_overrides[SCOPE_READ_ANY]       = lambda: read_auth
-    app.dependency_overrides[SCOPE_ANY_AUTH]       = lambda: read_auth
-    app.dependency_overrides[SCOPE_WRITE_ANY]      = lambda: write_auth
-    app.dependency_overrides[SCOPE_HERMES_WRITE]   = lambda: write_auth
-    app.dependency_overrides[SCOPE_PLATFORM_WRITE] = lambda: write_auth
+    app.dependency_overrides[SCOPE_READ_ANY]              = lambda: read_auth
+    app.dependency_overrides[SCOPE_ANY_AUTH]              = lambda: read_auth
+    app.dependency_overrides[SCOPE_HERMES_PROPOSAL_WRITE] = lambda: write_auth
+    app.dependency_overrides[SCOPE_HERMES_WRITE]          = lambda: write_auth
+    app.dependency_overrides[SCOPE_PLATFORM_WRITE]        = lambda: write_auth
     return app
 
 
@@ -296,9 +296,9 @@ class TestHermesCannotApproveOrPublish:
     def _post_transition(self, target: str, auth: AuthContext) -> int:
         app = FastAPI()
         app.include_router(agency_router)
-        app.dependency_overrides[SCOPE_WRITE_ANY]  = lambda: auth
-        app.dependency_overrides[SCOPE_READ_ANY]   = lambda: auth
-        app.dependency_overrides[SCOPE_ANY_AUTH]   = lambda: auth
+        app.dependency_overrides[SCOPE_PLATFORM_WRITE] = lambda: auth
+        app.dependency_overrides[SCOPE_READ_ANY]       = lambda: auth
+        app.dependency_overrides[SCOPE_ANY_AUTH]       = lambda: auth
         db = self._seq_nar("READY_FOR_REVIEW" if target == "APPROVED" else "APPROVED")
         with patch("app.agency_api.v1.router._get_db", return_value=db):
             with TestClient(app, raise_server_exceptions=False) as c:
@@ -317,9 +317,9 @@ class TestHermesCannotApproveOrPublish:
     def test_hermes_can_mark_ready_for_review(self):
         app = FastAPI()
         app.include_router(agency_router)
-        app.dependency_overrides[SCOPE_WRITE_ANY]  = lambda: _HERMES
-        app.dependency_overrides[SCOPE_READ_ANY]   = lambda: _HERMES
-        app.dependency_overrides[SCOPE_ANY_AUTH]   = lambda: _HERMES
+        app.dependency_overrides[SCOPE_PLATFORM_WRITE] = lambda: _HERMES
+        app.dependency_overrides[SCOPE_READ_ANY]       = lambda: _HERMES
+        app.dependency_overrides[SCOPE_ANY_AUTH]       = lambda: _HERMES
 
         call_index = [0]
         row = {**_NAR_ROW, "status": "DRAFT"}
@@ -393,8 +393,8 @@ class TestHermesCannotCreateOutcome:
         # The constant is defined as require_scopes("agency_admin", "platform_web").
         # Rather than re-implementing require_scopes logic, we assert the symbol exists
         # and is distinct from SCOPE_WRITE_ANY.
-        from app.agency_api.v1.auth import SCOPE_WRITE_ANY as _SWA
-        assert _SPW is not _SWA, (
-            "SCOPE_PLATFORM_WRITE must be distinct from SCOPE_WRITE_ANY — "
+        from app.agency_api.v1.auth import SCOPE_HERMES_PROPOSAL_WRITE as _SHPW
+        assert _SPW is not _SHPW, (
+            "SCOPE_PLATFORM_WRITE must be distinct from SCOPE_HERMES_PROPOSAL_WRITE — "
             "hermes_service is not authorized to create outcomes"
         )
