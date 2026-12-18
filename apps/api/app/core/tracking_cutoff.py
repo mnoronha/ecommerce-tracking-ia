@@ -35,6 +35,7 @@ DB_CONN_LIMIT_PCT = float(os.environ.get("TRACKING_CUTOFF_DB_CONN_LIMIT_PCT", "8
 class _ClientWindow:
     fallbacks: deque[float] = field(default_factory=deque)
     latencies: deque[tuple[float, float]] = field(default_factory=deque)  # (ts, duration_ms)
+    events: deque[tuple[float, int]] = field(default_factory=deque)       # (ts, event_count)
     p95_exceeded_since: Optional[float] = None
     cutoff_active: bool = False
     cutoff_reason: Optional[str] = None
@@ -52,6 +53,39 @@ def _prune(win: _ClientWindow, now_t: float) -> None:
         win.fallbacks.popleft()
     while win.latencies and win.latencies[0][0] < cutoff_ts:
         win.latencies.popleft()
+    while win.events and win.events[0][0] < cutoff_ts:
+        win.events.popleft()
+
+
+def record_ingest_volume(client_uuid: str, event_count: int = 1, *, now_t: Optional[float] = None) -> None:
+    """Record ingested event count in the sliding 15m window (used to pick top offender on DB pressure)."""
+    if event_count <= 0:
+        return
+    t = monotonic() if now_t is None else now_t
+    with _LOCK:
+        st = _STATE.setdefault(client_uuid, _ClientWindow())
+        _prune(st, t)
+        st.events.append((t, int(event_count)))
+
+
+def select_top_ingest_client(now_t: Optional[float] = None) -> tuple[Optional[str], int, dict[str, int]]:
+    """Return `(top_client_uuid, top_events_15m, all_active_volumes)` among non-cut-off clients."""
+    t = monotonic() if now_t is None else now_t
+    volumes: dict[str, int] = {}
+    with _LOCK:
+        for cid, st in _STATE.items():
+            if st.cutoff_active:
+                continue
+            _prune(st, t)
+            vol = sum(cnt for _, cnt in st.events)
+            if vol == 0 and st.latencies:
+                vol = len(st.latencies)
+            if vol > 0:
+                volumes[cid] = vol
+    if not volumes:
+        return None, 0, {}
+    top_cid = max(volumes, key=lambda k: volumes[k])
+    return top_cid, volumes[top_cid], volumes
 
 
 def _percentile(values: list[float], p: float) -> float:
@@ -104,6 +138,38 @@ def reset_ingest_cutoff(client_uuid: str) -> None:
         _STATE.pop(client_uuid, None)
 
 
+def reenable_client_ingestion(client_uuid: str, *, sb=None) -> dict[str, Any]:
+    """Explicit manual re-enable procedure after an automatic cutoff."""
+    reset_ingest_cutoff(client_uuid)
+    persisted = False
+    alerts_resolved = 0
+    if sb is not None:
+        try:
+            sb.table("clients").update({"tracking_enabled": True}).eq("id", client_uuid).execute()
+            persisted = True
+        except Exception as exc:
+            logger.error("tracking_cutoff: failed to re-enable tracking_enabled for %s: %s", client_uuid, exc)
+        try:
+            now_iso = datetime.now(timezone.utc).isoformat()
+            res = (
+                sb.table("alerts")
+                .update({"status": "resolved", "is_resolved": True, "resolved_at": now_iso})
+                .eq("client_id", client_uuid)
+                .eq("type", "TR_01")
+                .eq("status", "open")
+                .execute()
+            )
+            alerts_resolved = len(res.data or [])
+        except Exception as exc:
+            logger.warning("tracking_cutoff: failed to resolve TR_01 alerts for %s: %s", client_uuid, exc)
+    return {
+        "client_uuid": client_uuid,
+        "cutoff_cleared": True,
+        "tracking_enabled_persisted": persisted,
+        "alerts_resolved": alerts_resolved,
+    }
+
+
 def _trip_cutoff(
     client_uuid: str,
     reason: str,
@@ -132,6 +198,7 @@ def _trip_cutoff(
 
     persisted_flag = False
     enqueued_alert = False
+    command_center_alert = False
     if not dry_run and sb is not None and not already_alerted:
         try:
             sb.table("clients").update({"tracking_enabled": False}).eq("id", client_uuid).execute()
@@ -139,6 +206,27 @@ def _trip_cutoff(
         except Exception as exc:
             logger.error("tracking_cutoff: failed to disable tracking_enabled for %s: %s", client_uuid, exc)
 
+        # 1. Command Center visibility (TR_01 open alert in `alerts`)
+        try:
+            fp = f"tracking_ingest_auto_cutoff:{client_uuid}:{datetime.now(timezone.utc).strftime('%Y-%m-%d-%H')}"
+            sb.table("alerts").insert({
+                "client_id": client_uuid,
+                "type": "TR_01",
+                "severity": "critical",
+                "status": "open",
+                "is_resolved": False,
+                "occurrence_count": 1,
+                "fingerprint": fp,
+                "title": "Ingestão de tracking pausada automaticamente (D-11)",
+                "message": f"Corte automático acionado: {reason}",
+                "data": {"alert_type": "tracking_ingest_auto_cutoff", "reason": reason, "metrics": metrics},
+                "sent_via": ["command_center", "hermes_telegram"],
+            }).execute()
+            command_center_alert = True
+        except Exception as exc:
+            logger.warning("tracking_cutoff: failed to insert TR_01 alert for %s: %s", client_uuid, exc)
+
+        # 2. Hermes -> Telegram notification via `analysis_requests`
         try:
             from .analysis_requests import enqueue_analysis_request
 
@@ -170,6 +258,7 @@ def _trip_cutoff(
         "metrics": metrics,
         "persisted_flag": persisted_flag,
         "enqueued_alert": enqueued_alert,
+        "command_center_alert": command_center_alert,
         "cutoff_at": now_iso,
     }
 
@@ -242,27 +331,45 @@ def record_rpc_latency(
 
 
 def record_db_pressure(
-    client_uuid: str,
+    client_uuid: Optional[str] = None,
     *,
     cpu_pct: Optional[float] = None,
     connections_pct: Optional[float] = None,
     sb=None,
+    now_t: Optional[float] = None,
     dry_run: bool = False,
 ) -> Optional[dict[str, Any]]:
-    if cpu_pct is not None and cpu_pct >= DB_CPU_LIMIT_PCT:
+    """On DB CPU/connection pressure (>= 85%), cut ONLY the single client with the highest
+    ingestion volume in the last 15m window — never all clients and never an arbitrary low-load client.
+    """
+    over_cpu = cpu_pct is not None and cpu_pct >= DB_CPU_LIMIT_PCT
+    over_conn = connections_pct is not None and connections_pct >= DB_CONN_LIMIT_PCT
+    if not (over_cpu or over_conn):
+        return None
+
+    top_cid, top_vol, volumes = select_top_ingest_client(now_t=now_t)
+    target_uuid = top_cid or client_uuid
+    if not target_uuid:
+        return None
+
+    metrics = {
+        "db_cpu_pct": cpu_pct,
+        "db_connections_pct": connections_pct,
+        "top_offender_events_15m": top_vol,
+        "compared_clients": len(volumes),
+    }
+    if over_cpu:
         return _trip_cutoff(
-            client_uuid,
+            target_uuid,
             f"db_cpu_above_limit ({cpu_pct:.1f}% >= {DB_CPU_LIMIT_PCT:.0f}%)",
-            {"db_cpu_pct": cpu_pct, "db_connections_pct": connections_pct},
+            metrics,
             sb=sb,
             dry_run=dry_run,
         )
-    if connections_pct is not None and connections_pct >= DB_CONN_LIMIT_PCT:
-        return _trip_cutoff(
-            client_uuid,
-            f"db_connections_above_limit ({connections_pct:.1f}% >= {DB_CONN_LIMIT_PCT:.0f}%)",
-            {"db_cpu_pct": cpu_pct, "db_connections_pct": connections_pct},
-            sb=sb,
-            dry_run=dry_run,
-        )
-    return None
+    return _trip_cutoff(
+        target_uuid,
+        f"db_connections_above_limit ({connections_pct:.1f}% >= {DB_CONN_LIMIT_PCT:.0f}%)",
+        metrics,
+        sb=sb,
+        dry_run=dry_run,
+    )
