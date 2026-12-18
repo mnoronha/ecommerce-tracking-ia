@@ -10,7 +10,17 @@ WORK=Path('C:/Users/maico/Documents/Codex/2026-10-05/referenced-chatgpt-conversa
 
 def load(name,path):
  spec=importlib.util.spec_from_file_location(name,path);module=importlib.util.module_from_spec(spec);sys.modules[name]=module;spec.loader.exec_module(module);return module
-bridge=load('canonical_bridge_under_test',WORK/'report-canonicalization-implementation/canonical_bridge.py')
+
+_BRIDGE_PATH=WORK/'report-canonicalization-implementation/canonical_bridge.py'
+try:
+ bridge=load('canonical_bridge_under_test',_BRIDGE_PATH) if _BRIDGE_PATH.exists() else None
+except (OSError,PermissionError):
+ bridge=None
+
+_SKIP_EXTERNAL_BRIDGE=pytest.mark.skipif(
+ bridge is None,
+ reason='External Codex archive (canonical_bridge.py) outside repo is not accessible in isolated test runs',
+)
 
 class Memory:
  def __init__(self):self.rows={};self.lock=threading.RLock()
@@ -120,6 +130,7 @@ def test_pub_flag_independent():
  with pytest.raises(m.ReportError,match='PUBLICATION_DISABLED'):s.transition(r['report_id'],1,'PUBLISHED',actor='human',at='now',expected_hash=r['artifact_hash'])
 
 
+@_SKIP_EXTERNAL_BRIDGE
 def test_scheduler_default_off_and_existing_jobs_untouched(monkeypatch):
  for k in m.FLAG_NAMES:monkeypatch.delenv(k,raising=False)
  class Scheduler:
@@ -129,6 +140,7 @@ def test_scheduler_default_off_and_existing_jobs_untouched(monkeypatch):
  for name in ('weekly_review','monthly_review','weekly_reports','monthly_reports'):assert 'id="'+name+'"' in main
  assert 'reports.send_weekly_reports' in main and 'reports.send_monthly_reports' in main
 
+@_SKIP_EXTERNAL_BRIDGE
 @pytest.mark.parametrize('engine',['H7','H8'])
 def test_real_engines_generate_nonplaceholder(engine,monkeypatch):
  sys.path.insert(0,str(WORK/'alignment-sprint-h7'));sys.path.insert(0,str(WORK/'alignment-sprint-h8'))
@@ -183,6 +195,7 @@ def http_api(monkeypatch):
  SCOPE_ADMIN_ONLY=dependency(('agency_admin',)),
  SCOPE_READ_ANY=dependency(('agency_admin','hermes_service','platform_web')),
  SCOPE_HERMES_WRITE=dependency(('agency_admin','hermes_service')),
+ SCOPE_ANALYSIS_QUEUE=dependency(('agency_admin','hermes_service')),
  SCOPE_PLATFORM_WRITE=dependency(('agency_admin','platform_web')))
  exec(compile(tree,'canonical_http_fixture','exec'),mod.__dict__)
  s=service();mod.service=lambda:s
@@ -191,7 +204,10 @@ def http_api(monkeypatch):
 
 
 def test_http_generate_read_and_hermes_cannot_approve(http_api):
- c,s=http_api;r=c.post('/agency/v1/canonical-reports/versions',json={'artifact':artifact()})
+ c,s=http_api
+ # PR #197 least-privilege: hermes_service cannot create report versions (403); agency_admin can.
+ assert c.post('/agency/v1/canonical-reports/versions',json={'artifact':artifact()}).status_code==403
+ r=c.post('/agency/v1/canonical-reports/versions',json={'artifact':artifact()},headers={'X-Scope':'agency_admin'})
  assert r.status_code==200,r.text
  row=r.json();path=f'/agency/v1/canonical-reports/{row["report_id"]}/versions/1'
  assert c.get(path).json()['artifact_hash']==row['artifact_hash']
@@ -200,7 +216,7 @@ def test_http_generate_read_and_hermes_cannot_approve(http_api):
 
 
 def test_http_human_lifecycle_publish_never_delivery(http_api):
- c,s=http_api;r=c.post('/agency/v1/canonical-reports/versions',json={'artifact':artifact()}).json()
+ c,s=http_api;r=c.post('/agency/v1/canonical-reports/versions',json={'artifact':artifact()},headers={'X-Scope':'agency_admin'}).json()
  path=f'/agency/v1/canonical-reports/{r["report_id"]}/versions/1/transitions'
  for target in ('READY_FOR_REVIEW','APPROVED','PUBLISHED'):
   resp=c.post(path,json={'target':target,'actor':'human','artifact_hash':r['artifact_hash']},headers={'X-Scope':'platform_web'})
@@ -211,10 +227,11 @@ def test_http_human_lifecycle_publish_never_delivery(http_api):
 
 def test_http_generation_off_before_db(http_api,monkeypatch):
  c,s=http_api;monkeypatch.setenv('CANONICAL_WEEKLY_REVIEW_ENABLED','false')
- assert c.post('/agency/v1/canonical-reports/versions',json={'artifact':artifact()}).status_code==409
+ assert c.post('/agency/v1/canonical-reports/versions',json={'artifact':artifact()},headers={'X-Scope':'agency_admin'}).status_code==409
  assert not s.store.rows
 
 
+@_SKIP_EXTERNAL_BRIDGE
 def test_shared_http_transport_echo_and_exact_paths():
  import httpx
  r=service().generate(artifact())
@@ -248,12 +265,11 @@ def test_real_route_auth_rejects_hermes_human_transitions(monkeypatch):
  monkeypatch.setattr(auth.settings,'AGENCY_API_HERMES_KEY','synthetic-only-hermes-key')
  for k in m.FLAG_NAMES:monkeypatch.setenv(k,'true')
  s=service();monkeypatch.setattr(routes,'service',lambda:s)
+ row=s.generate(artifact())
  app=FastAPI();app.include_router(routes.router)
  with TestClient(app) as c:
   h={'Authorization':'Bearer synthetic-only-hermes-key'}
-  r=c.post('/agency/v1/canonical-reports/versions',json={'artifact':artifact()},headers=h)
-  assert r.status_code==200,r.text
-  row=r.json()
+  assert c.post('/agency/v1/canonical-reports/versions',json={'artifact':artifact()},headers=h).status_code==403
   assert c.post(f'/agency/v1/canonical-reports/{row["report_id"]}/versions/1/transitions',json={'target':'APPROVED','actor':'human','artifact_hash':row['artifact_hash']},headers=h).status_code==403
 
 
