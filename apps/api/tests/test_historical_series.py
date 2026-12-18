@@ -19,7 +19,12 @@ class _FakeTbl:
 
     def select(self, *_a, **_k): return self
     def eq(self, *_a, **_k): return self
+    def in_(self, *_a, **_k): return self
+    def or_(self, *_a, **_k): return self
+    def is_(self, *_a, **_k): return self
+    def neq(self, *_a, **_k): return self
     def gte(self, *_a, **_k): return self
+    def lt(self, *_a, **_k): return self
     def lte(self, *_a, **_k): return self
     def order(self, *_a, **_k): return self
     def range(self, *_a, **_k): return self
@@ -105,3 +110,12 @@ def test_hermes_historical_series_endpoints_require_auth_and_return_synced_at(mo
         body = r.json()
         assert body.get("synced_at") is not None, p
         assert body.get("source") is not None, p
+
+
+def test_d02_command_center_tracking_card_uses_canonical_consent_summary(monkeypatch):
+    from app.core import command_center as cc_mod
+
+    res = cc_mod.load_command_center_view(_ENUTRI_UUID, "enutri", days=30, sb=_FakeSB())
+    trk = res.get("tracking_status") or {}
+    assert trk["ga4_dispatch_sent_7d"] == 1
+    assert trk["lgpd_no_consent_7d"] == 1

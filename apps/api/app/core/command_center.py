@@ -1499,6 +1499,18 @@ def load_command_center_view(
                     pass
         except Exception:
             pass
+
+    # D-02: Populate ga4_dispatch_sent_7d & lgpd_no_consent_7d from canonical /consent/summary metric
+    try:
+        from .historical_series import build_consent_summary
+
+        csum = build_consent_summary(db, client_uuid, client_id, days=7)
+        oc = csum.get("orders_consent") or {}
+        if int(oc.get("total_matched_orders") or 0) > 0:
+            tracking_status["ga4_dispatch_sent_7d"] = int(oc.get("ga4_dispatch_sent") or 0)
+            tracking_status["lgpd_no_consent_7d"] = int(oc.get("ga4_dispatch_blocked_no_consent") or 0)
+    except Exception:
+        pass
     # Auto-promote active OP-04 triggers and attach OP-08 parent matches from shadow_opportunities
     try:
         sh_rows = (
