@@ -183,13 +183,8 @@ def _build_normalized(
 
 
 def _persist(event: NormalizedEvent) -> None:
-    event_dict = event.model_dump(mode="json")
-    if "order" in event_dict:
-        event_dict["order_data"] = event_dict.pop("order")
-    try:
-        get_supabase().table("events").insert(event_dict).execute()
-    except Exception as exc:
-        logger.error("Failed to persist pixel event: %s", exc)
+    """No-op (D-12): legacy `public.events` retired; pixel ingestion writes to `tracking_events`."""
+    return None
 
 
 def _dispatch_pixel_ga4(client_pixel_id: str, event: NormalizedEvent) -> None:

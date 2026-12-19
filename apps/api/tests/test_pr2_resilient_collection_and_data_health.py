@@ -110,11 +110,11 @@ def test_run_daily_spend_sync_rolling_3_days():
     meta_dates = []
     google_dates = []
 
-    def _fake_meta(ad_account_id, access_token, target_date):
+    def _fake_meta(ad_account_id, access_token, target_date, **_kw):
         meta_dates.append(target_date)
         return {"spend": 100.0, "impressions": 1000, "clicks": 50, "conversions": 2.0, "conversion_value": 500.0}
 
-    def _fake_google(customer_id, refresh_token, target_date, manager_id=None):
+    def _fake_google(customer_id, refresh_token, target_date, manager_id=None, **_kw):
         google_dates.append(target_date)
         return {"spend": 200.0, "impressions": 2000, "clicks": 80, "conversions": 3.0, "conversion_value": 900.0}
 
