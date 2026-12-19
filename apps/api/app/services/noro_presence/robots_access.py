@@ -10,6 +10,7 @@ SEARCH_AGENTS = ("OAI-SearchBot", "Claude-SearchBot", "PerplexityBot", "Googlebo
 _CONTROL = "NoroPresenceAudit"
 _DENIAL = {401, 403, 451}
 _CHALLENGE_MARKERS = ("cf-chl-", "/cdn-cgi/challenge-platform/", "captcha-delivery.com/captcha/")
+_VERIFIED_SEARCH_AGENTS = {"Googlebot", "Bingbot"}
 
 
 def probe_public_robots(domain: str) -> dict:
@@ -23,7 +24,14 @@ def probe_public_robots(domain: str) -> dict:
     def fetch(agent: str) -> tuple[str, dict]:
         body, _, status = _safe_public_html(url, hosts, user_agent=agent)
         challenge = any(marker in body.lower() for marker in _CHALLENGE_MARKERS)
-        return agent, {"status": status or None, "challenge": challenge, "html": bool(body) and not challenge}
+        # A user-agent probe does not originate from the verified crawler's network.
+        verification_limited = agent in _VERIFIED_SEARCH_AGENTS and status == 403
+        return agent, {
+            "status": status or None,
+            "challenge": challenge,
+            "html": status == 200 and bool(body) and not challenge,
+            "verification_limited": verification_limited,
+        }
 
     with ThreadPoolExecutor(max_workers=3) as pool:
         responses = dict(pool.map(fetch, (_CONTROL, *SEARCH_AGENTS)))
@@ -31,7 +39,9 @@ def probe_public_robots(domain: str) -> dict:
     robots_blocked = [agent for agent in agents if _is_bot_blocked(rules, agent)]
     http_blocked = [
         agent for agent, result in responses.items()
-        if control["html"] and (result["status"] in _DENIAL or result["challenge"])
+        if control["html"]
+        and not result["verification_limited"]
+        and (result["status"] in _DENIAL or result["challenge"])
     ]
     return {
         "domain": domain, "url": url, "robots_status": robots_status or None,
