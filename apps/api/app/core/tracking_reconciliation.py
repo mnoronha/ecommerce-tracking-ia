@@ -572,32 +572,109 @@ def record_from_webhook(client_uuid: Optional[str], event: Any, order_uuid: Opti
 
 def backfill_from_events(sb, client_uuid: str, pixel_id: str, since: datetime, limit: int = 2000) -> dict:
     """
-    Rebuild match rows from the stored webhook events (public.events) for a
-    period. Used to recover from missed background tasks and to seed history.
+    Rebuild match rows from stored webhook deliveries (`webhook_deliveries`) and
+    canonical `orders` for a period (D-12: migrated off legacy `public.events`).
     """
     counters = {"events_read": 0, "orders_reconciled": 0, "failed": 0}
+    rows: list[dict] = []
     try:
         res = (
-            sb.table("events")
-            .select("event_type, timestamp, customer, order_data, utm, metadata")
-            .eq("client_id", pixel_id)
-            .in_("event_type", ["order.created", "order.paid"])
-            .gte("timestamp", since.isoformat())
-            .order("timestamp")
+            sb.table("webhook_deliveries")
+            .select("event_topic, received_at, payload, result_order_id")
+            .eq("client_id", client_uuid)
+            .in_("event_topic", ["orders/create", "orders/paid"])
+            .gte("received_at", since.isoformat())
+            .order("received_at")
             .limit(limit)
             .execute()
         )
-        rows = getattr(res, "data", None) or []
+        raw_deliveries = getattr(res, "data", None) or []
+        for wd in raw_deliveries:
+            topic = str(wd.get("event_topic") or "")
+            p = wd.get("payload") or {}
+            # Support both already-normalized dict payloads and raw Shopify webhook payloads
+            if "order_data" in p and "event_type" in p:
+                ev = dict(p)
+                ev.setdefault("timestamp", wd.get("received_at"))
+            else:
+                ev_type = "order.paid" if topic == "orders/paid" else "order.created"
+                cust = p.get("customer") if isinstance(p.get("customer"), dict) else {}
+                note_attrs = {
+                    str(a.get("name")): a.get("value")
+                    for a in (p.get("note_attributes") or [])
+                    if isinstance(a, dict) and a.get("name")
+                }
+                ev = {
+                    "event_type": ev_type,
+                    "timestamp": p.get("created_at") or wd.get("received_at"),
+                    "customer": {
+                        "email": p.get("email") or cust.get("email"),
+                        "phone": p.get("phone") or cust.get("phone"),
+                    },
+                    "order_data": {
+                        "id": str(p.get("id") or ""),
+                        "number": str(p.get("order_number") or p.get("name") or ""),
+                        "total": p.get("total_price"),
+                        "currency": p.get("currency") or "BRL",
+                        "status": p.get("financial_status") or ("paid" if ev_type == "order.paid" else "pending"),
+                    },
+                    "utm": {},
+                    "metadata": {
+                        "landing_site": p.get("landing_site"),
+                        "referring_site": p.get("referring_site"),
+                        "cart_token": p.get("cart_token"),
+                        "checkout_token": p.get("checkout_token"),
+                        "note_attributes": note_attrs,
+                    },
+                    "_order_uuid": wd.get("result_order_id"),
+                }
+            rows.append(ev)
     except Exception as exc:
-        logger.warning("backfill events read failed client=%s: %s", client_uuid[:8], exc)
-        return {**counters, "error": "events_read_failed"}
+        logger.warning("backfill webhook_deliveries read failed client=%s: %s", str(client_uuid)[:8], exc)
+        return {**counters, "error": "webhook_deliveries_read_failed"}
+
+    # Fallback to canonical `orders` if webhook_deliveries had no rows for this window
+    if not rows:
+        try:
+            ord_res = (
+                sb.table("orders")
+                .select("id, platform_order_id, order_number, total_price, currency, financial_status, created_at, utm_source, utm_medium, utm_campaign, gclid")
+                .eq("client_id", client_uuid)
+                .gte("created_at", since.isoformat())
+                .order("created_at")
+                .limit(limit)
+                .execute()
+            )
+            for o in (getattr(ord_res, "data", None) or []):
+                fstat = str(o.get("financial_status") or "pending").lower()
+                rows.append({
+                    "event_type": "order.paid" if fstat == "paid" else "order.created",
+                    "timestamp": o.get("created_at"),
+                    "customer": {},
+                    "order_data": {
+                        "id": str(o.get("platform_order_id") or ""),
+                        "number": str(o.get("order_number") or ""),
+                        "total": o.get("total_price"),
+                        "currency": o.get("currency") or "BRL",
+                        "status": fstat,
+                    },
+                    "utm": {
+                        "source": o.get("utm_source"),
+                        "medium": o.get("utm_medium"),
+                        "campaign": o.get("utm_campaign"),
+                    },
+                    "metadata": {"gclid": o.get("gclid")},
+                    "_order_uuid": o.get("id"),
+                })
+        except Exception as exc:
+            logger.warning("backfill orders fallback failed client=%s: %s", str(client_uuid)[:8], exc)
 
     counters["events_read"] = len(rows)
-    # order.created and order.paid share the order's created_at timestamp:
-    # process every order.created first so order.paid always has the last word.
+    # Process every order.created first so order.paid always has the last word.
     rows.sort(key=lambda r: (r.get("event_type") == "order.paid", str(r.get("timestamp") or "")))
     for row in rows:
-        if reconcile_order(sb, client_uuid, row):
+        order_uuid = row.pop("_order_uuid", None)
+        if reconcile_order(sb, client_uuid, row, order_uuid):
             counters["orders_reconciled"] += 1
         else:
             counters["failed"] += 1

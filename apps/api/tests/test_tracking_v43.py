@@ -377,12 +377,27 @@ class TestOrchestration:
         assert set(w["payload"]) == {"financial_status", "updated_at"}
 
     def test_backfill_processes_paid_after_created(self):
-        rows = [_order_event(event_type="order.paid"), _order_event(event_type="order.created", status="pending")]
-        sb = MockSB({("events", "select"): rows})
+        deliveries = [
+            {"event_topic": "orders/paid", "received_at": NOW.isoformat(), "payload": _order_event(event_type="order.paid"), "result_order_id": None},
+            {"event_topic": "orders/create", "received_at": NOW.isoformat(), "payload": _order_event(event_type="order.created", status="pending"), "result_order_id": None},
+        ]
+        sb = MockSB({("webhook_deliveries", "select"): deliveries})
         out = tr.backfill_from_events(sb, CLIENT, "enutri-px", NOW - timedelta(days=7))
         assert out["events_read"] == 2 and out["orders_reconciled"] == 2
         ups = sb.writes("tracking_order_matches")
         assert ups[0]["payload"]["financial_status"] == "pending" and ups[-1]["payload"]["financial_status"] == "paid"
+
+    def test_d12_no_code_references_legacy_events_table(self):
+        import re
+        from pathlib import Path
+        app_dir = Path(__file__).resolve().parents[1] / "app"
+        pat = re.compile(r"""\.table\(\s*["']events["']\s*\)""")
+        hits = []
+        for py in app_dir.rglob("*.py"):
+            txt = py.read_text(encoding="utf-8", errors="ignore")
+            if pat.search(txt):
+                hits.append(str(py.relative_to(app_dir)))
+        assert hits == [], f"Legacy public.events still referenced in: {hits}"
 
     def test_never_raises_into_webhook(self):
         def boom(call):

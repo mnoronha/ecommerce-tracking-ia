@@ -134,12 +134,8 @@ def _fetch_client_secret(client_id: str, platform: str) -> Optional[str]:
 
 
 def _store_event(event_dict: dict) -> None:
-    if "order" in event_dict:
-        event_dict["order_data"] = event_dict.pop("order")
-    try:
-        get_supabase().table("events").insert(event_dict).execute()
-    except Exception as exc:
-        logger.error("Failed to persist event: %s", exc)
+    """No-op (D-12): legacy `public.events` retired; webhooks persist to `webhook_deliveries` and `orders`."""
+    return None
 
 
 def _attribute_async(order_uuid: str, visitor_uuid: Optional[str]) -> None:  # type: ignore[name-defined]

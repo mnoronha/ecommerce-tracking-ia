@@ -286,23 +286,22 @@ def backfill_items_from_events(client_uuid: str, pixel_id: str, days: int = 365)
     cost_cache: dict  = {}
 
     for o in todo:
-        # Find the matching event: client_id is TEXT (slug) on `events`
-        # and the platform_order_id lives in order_data->>'id'.
-        ev = (
-            sb.table("events")
-            .select("order_data")
-            .eq("client_id", pixel_id)
-            .filter("order_data->>id", "eq", o["platform_order_id"])
-            .order("created_at", desc=True)
+        # D-12: read line items from `webhook_deliveries` (migrated off legacy `public.events`)
+        wd = (
+            sb.table("webhook_deliveries")
+            .select("payload")
+            .eq("client_id", client_uuid)
+            .eq("result_order_id", o["id"])
+            .order("received_at", desc=True)
             .limit(1)
             .execute()
         ).data or []
-        if not ev:
+        if not wd:
             no_event += 1
             continue
 
-        order_data = ev[0].get("order_data") or {}
-        raw_items  = order_data.get("items") or []
+        payload = wd[0].get("payload") or {}
+        raw_items = payload.get("line_items") or (payload.get("order_data") or {}).get("items") or []
         if not raw_items:
             no_event += 1
             continue

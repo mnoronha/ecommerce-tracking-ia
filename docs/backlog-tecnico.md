@@ -89,5 +89,8 @@ Itens registrados durante auditorias e validações em produção, mantidos fora
   - Substituir o snapshot completo diário em `merchant_products*` por `merchant_products_current` (com `content_hash`) + `merchant_product_changes` (gravação apenas em mudanças de preço/estoque/status/título), reduzindo ~97% das escritas diárias.
 - **[2026-12-19 · Janeiro, após LK estável] Fase 2 — Parar gravação dupla em `events` e `visitors`:**
   - Plano detalhado prévio obrigatório (impacta atribuição, públicos de mídia e LGPD) antes de desligar os writers legados (`pixel.py`, `ecommerce_webhooks.py`, `writer.py`) e migrar leituras para `tracking_events` / `tracking_identities`.
-- **[2026-12-19 · Retenção de backup local `events > 90 dias`]:**
-  - Backup `events_older_90d_2026-04-16_to_2026-06-18.jsonl.gz` contém PII (`customer.email/phone/name/address`, `metadata.ip/user_agent/gclid/fbp/fbc`); manter apenas em pasta local restrita por 30 dias (apagar em `2027-01-18`, nunca copiar para o Drive).
+- **[2026-12-19 · D-12 · Em execução] Desativação e remoção definitiva da tabela legada `public.events` (`1,9 GB`):**
+  - Leitores (`tracking_reconciliation.py`, `profitability.py`) migrados para `webhook_deliveries` + `orders`; escritores (`pixel.py`, `ecommerce_webhooks.py`) desligados; 0 referências no código e 0 dependentes no banco.
+  - Pós-deploy: revogação de privilégios (`INSERT/UPDATE/SELECT`) + 2h de observação sem erros nem acessos em `pg_stat_user_tables` → `DROP TABLE public.events` + `VACUUM` na madrugada de domingo `20/12` (nunca segunda de manhã).
+  - Backup `events_older_90d_2026-04-16_to_2026-06-18.jsonl.gz` contém PII (`customer.email/phone/name/address`, `metadata.ip/user_agent/gclid/fbp/fbc`); criptografado localmente em AES-256 em pasta restrita, sem upload para nuvem, agendado para remoção definitiva em **`2027-01-18`**.
+  - A tabela `public.visitors` (`506 MB`) permanece para **janeiro** (após LK estável, com plano detalhado de atribuição, públicos e LGPD antes).
