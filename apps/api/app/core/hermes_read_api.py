@@ -573,3 +573,75 @@ def build_ga4_sources(
         "ga4_connected": bool(prop_id),
         "sources": sources_list,
     }
+
+
+def build_leads_summary_by_platform(
+    sb,
+    client_uuid: str,
+    slug: str,
+    *,
+    days: int = 30,
+) -> dict[str, Any]:
+    """Read-only per-platform lead metrics (spend, leads, CPL, impressions, clicks, CTR, CPC)
+    from `ad_spend` for lead-generation clients (e.g., Clinica, Zipper, Spiti). No PII.
+    """
+    since_d = (date.today() - timedelta(days=max(1, days))).isoformat()
+    rows = paginate_query(
+        lambda: (
+            sb.table("ad_spend")
+            .select("channel, date, spend, impressions, clicks, conversions, updated_at")
+            .eq("client_id", client_uuid)
+            .gte("date", since_d)
+            .order("date", desc=True)
+        ),
+        order_by=None,
+    )
+    by_ch: dict[str, dict[str, Any]] = {}
+    latest_ts: Optional[str] = None
+    for r in rows:
+        ch = str(r.get("channel") or "unknown")
+        b = by_ch.setdefault(
+            ch,
+            {"platform": ch, "days_with_data": 0, "spend_brl": 0.0, "impressions": 0, "clicks": 0, "leads": 0.0},
+        )
+        b["days_with_data"] += 1
+        b["spend_brl"] = round(b["spend_brl"] + float(r.get("spend") or 0.0), 2)
+        b["impressions"] += int(r.get("impressions") or 0)
+        b["clicks"] += int(r.get("clicks") or 0)
+        b["leads"] = round(b["leads"] + float(r.get("conversions") or 0.0), 2)
+        u = r.get("updated_at")
+        if u and (latest_ts is None or str(u) > latest_ts):
+            latest_ts = str(u)
+
+    platforms: list[dict[str, Any]] = []
+    tot_spend = 0.0
+    tot_leads = 0.0
+    for b in sorted(by_ch.values(), key=lambda x: -x["spend_brl"]):
+        sp = b["spend_brl"]
+        ld = b["leads"]
+        imp = b["impressions"]
+        clk = b["clicks"]
+        tot_spend = round(tot_spend + sp, 2)
+        tot_leads = round(tot_leads + ld, 2)
+        platforms.append({
+            **b,
+            "cpl_brl": round(sp / ld, 2) if ld > 0 else None,
+            "ctr_pct": round(clk / imp * 100.0, 2) if imp > 0 else None,
+            "cpc_brl": round(sp / clk, 2) if clk > 0 else None,
+        })
+
+    return {
+        **_envelope(
+            source="ad_spend",
+            synced_at=latest_ts,
+            currency="BRL",
+            attribution_model="platform_reported_leads",
+            conversion_date_basis="ad_click_or_conversion_date",
+        ),
+        "client_id": slug,
+        "days": days,
+        "total_spend_brl": tot_spend,
+        "total_leads": tot_leads,
+        "blended_cpl_brl": round(tot_spend / tot_leads, 2) if tot_leads > 0 else None,
+        "platforms": platforms,
+    }

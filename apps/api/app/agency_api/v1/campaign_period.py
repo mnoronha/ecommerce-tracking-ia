@@ -49,9 +49,8 @@ def register_campaign_period_read(router,*,load_db,load_client_meta,auth_depende
         slug=str(meta['client_id']);allowed=getattr(auth,'client_ids',None)
         if allowed is not None and not ({slug,client_id,str(meta.get('id') or '')}&set(map(str,allowed))):
             raise HTTPException(403,detail='client scope denied')
-        from ...core.canonical_reports import CoreStore
-        from ...core.campaign_period import select_snapshot,read
+        from ...core.campaign_period import select_snapshot,read_with_fallback
         try:
             db=load_db();snapshot=select_snapshot(db,slug,period_start,period_end)
-            return read(CoreStore(db),slug,platform,period_start,period_end,str(snapshot['id']) if snapshot else None)
+            return read_with_fallback(db,meta.get('id'),slug,platform,period_start,period_end,str(snapshot['id']) if snapshot else None)
         except Exception:raise HTTPException(503,detail='canonical campaign evidence unavailable') from None

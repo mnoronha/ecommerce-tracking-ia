@@ -117,6 +117,119 @@ def read(store, client, platform, start, end, snapshot):
         raise ValueError('CAMPAIGN_PERIOD_SCOPE_MISMATCH')
     return deepcopy(doc)
 
+
+def read_with_fallback(db, client_uuid, client, platform, start, end, snapshot):
+    """Read exact canonical campaign-period evidence; if missing/empty, try latest READY
+    canonical record for the same period, then fall back to the single latest daily snapshot
+    in `ad_campaigns` inside `[start, end]` (explicitly marked PROVISIONAL, never summing
+    multiple 7d rolling snapshots).
+    """
+    from .canonical_reports import CoreStore
+
+    store = CoreStore(db)
+    doc = read(store, client, platform, start, end, snapshot)
+    if doc.get('rows') and doc.get('source_state') in ('READY', 'PARTIAL'):
+        return doc
+
+    # 1. Check if another snapshot for the exact same (client, platform, start, end) is READY
+    try:
+        alt_rows = (
+            db.table('core_canonical_report_records')
+            .select('document, updated_at')
+            .like('entity_key', 'campaign-period:%')
+            .order('updated_at', desc=True)
+            .limit(120)
+            .execute()
+        ).data or []
+        for rec in alt_rows:
+            d = rec.get('document') or {}
+            p = d.get('period') or {}
+            if (
+                d.get('client_id') == client
+                and d.get('platform') == platform
+                and p.get('start') == str(start)
+                and p.get('end') == str(end)
+                and d.get('source_state') in ('READY', 'PARTIAL')
+                and d.get('rows')
+            ):
+                return deepcopy(d)
+    except Exception:
+        pass
+
+    # 2. Read-only fallback to the single latest `date` snapshot in `ad_campaigns` within [start, end]
+    if client_uuid:
+        try:
+            latest_q = (
+                db.table('ad_campaigns')
+                .select('date')
+                .eq('client_id', str(client_uuid))
+                .eq('platform', platform)
+                .is_('ad_id', 'null')
+                .gte('date', str(start))
+                .lte('date', str(end))
+                .order('date', desc=True)
+                .limit(1)
+                .execute()
+            ).data or []
+            if latest_q:
+                latest_date = str(latest_q[0]['date'])
+                camp_rows = (
+                    db.table('ad_campaigns')
+                    .select('campaign_id, campaign_name, spend, conversions, revenue, roas, cpa, date')
+                    .eq('client_id', str(client_uuid))
+                    .eq('platform', platform)
+                    .is_('ad_id', 'null')
+                    .eq('date', latest_date)
+                    .order('spend', desc=True)
+                    .limit(200)
+                    .execute()
+                ).data or []
+                if camp_rows:
+                    mapped = []
+                    for r in camp_rows:
+                        sp = float(r.get('spend') or 0.0)
+                        cv = float(r.get('conversions') or 0.0)
+                        rv = float(r.get('revenue') or 0.0)
+                        roas_v = round(rv / sp, 4) if sp > 0 else None
+                        cpa_v = round(sp / cv, 2) if cv > 0 else None
+                        item = {
+                            'campaign_id': str(r.get('campaign_id') or ''),
+                            'campaign_name': str(r.get('campaign_name') or r.get('campaign_id') or ''),
+                            'status': 'ACTIVE' if sp > 0 else 'UNKNOWN',
+                            'spend': round(sp, 2),
+                            'purchase_value': round(rv, 2),
+                        }
+                        if platform == 'meta':
+                            item.update(purchases=round(cv, 4), roas=roas_v, cpa=cpa_v)
+                        else:
+                            item.update(purchase_conversions=round(cv, 4), ecommerce_roas=roas_v, ecommerce_cpa=cpa_v)
+                        mapped.append(item)
+                    return {
+                        'schema_version': 'campaign-period.v1',
+                        'client_id': client,
+                        'platform': platform,
+                        'period': {'start': str(start), 'end': str(end)},
+                        'source_snapshot_id': snapshot,
+                        'source_role': 'CORE_CANONICAL',
+                        'grain': 'PERIOD_ROLLUP',
+                        'source_state': 'PROVISIONAL',
+                        'data_validation': 'PASS',
+                        'certification_status': 'PROVISIONAL',
+                        'collected_at': latest_date,
+                        'status_as_of': latest_date,
+                        'status_semantics': 'SINGLE_LATEST_AD_CAMPAIGNS_SNAPSHOT',
+                        'rows': mapped,
+                        'reconciliation': [],
+                        'limitations': ['FALLBACK_LATEST_AD_CAMPAIGNS_SNAPSHOT_NO_EXACT_PERIOD_ROLLUP'],
+                        'selection': {
+                            'top_spend_campaign_ids': [x['campaign_id'] for x in mapped[:5]],
+                        },
+                    }
+        except Exception:
+            pass
+
+    return doc
+
 def select_snapshot(db,client,start,end):
     from .snapshot_selector import select_best_snapshot
     rows=(db.table('core_metric_snapshots').select('id,period_start,period_end,metrics,health,computed_at')

@@ -80,3 +80,14 @@ Itens registrados durante auditorias e validações em produção, mantidos fora
 
 
 
+
+---
+
+## Banco de Dados Micro — Backlog Aprovado (2026-12-19)
+
+- **[2026-12-19 · Após semana de 21/12] Merchant Center em delta (gravar só o que mudou):**
+  - Substituir o snapshot completo diário em `merchant_products*` por `merchant_products_current` (com `content_hash`) + `merchant_product_changes` (gravação apenas em mudanças de preço/estoque/status/título), reduzindo ~97% das escritas diárias.
+- **[2026-12-19 · Janeiro, após LK estável] Fase 2 — Parar gravação dupla em `events` e `visitors`:**
+  - Plano detalhado prévio obrigatório (impacta atribuição, públicos de mídia e LGPD) antes de desligar os writers legados (`pixel.py`, `ecommerce_webhooks.py`, `writer.py`) e migrar leituras para `tracking_events` / `tracking_identities`.
+- **[2026-12-19 · Retenção de backup local `events > 90 dias`]:**
+  - Backup `events_older_90d_2026-04-16_to_2026-06-18.jsonl.gz` contém PII (`customer.email/phone/name/address`, `metadata.ip/user_agent/gclid/fbp/fbc`); manter apenas em pasta local restrita por 30 dias (apagar em `2027-01-18`, nunca copiar para o Drive).
