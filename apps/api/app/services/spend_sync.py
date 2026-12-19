@@ -64,12 +64,37 @@ def _get_google_token(refresh_token: str) -> Optional[str]:
 
 # ── Google Ads spend ──────────────────────────────────────────────────────────
 
+_ECOMMERCE_PLATFORMS = frozenset({
+    "shopify", "vnda", "nuvemshop", "woocommerce", "vtex", "magento", "tray", "yampi",
+})
+
+_GOOGLE_LEAD_CATEGORIES = frozenset({
+    "SUBMIT_LEAD_FORM",
+    "CONTACT",
+    "PHONE_CALL_LEAD",
+    "BOOK_APPOINTMENT",
+    "QUALIFIED_LEAD",
+    "CONVERTED_LEAD",
+    "IMPORTED_LEAD",
+    "GET_DIRECTIONS",
+    "SIGNUP",
+    "DEFAULT",
+})
+
+
+def is_lead_gen_client(client_row: dict) -> bool:
+    """Return True for non-ecommerce lead-generation clients (e.g., Clinica, Zipper, Spiti)."""
+    plat = str((client_row or {}).get("ecommerce_platform") or "").strip().lower()
+    return plat not in _ECOMMERCE_PLATFORMS
+
+
 def _fetch_google_spend(
     customer_id: str,
     refresh_token: str,
     target_date: date,
     manager_id: Optional[str] = None,
     manual_physical_campaigns: Optional[list[str]] = None,
+    is_lead_gen: bool = False,
 ) -> Optional[dict]:
     """
     Query Google Ads Reporting API for spend on target_date.
@@ -144,6 +169,10 @@ def _fetch_google_spend(
                     online_purchases += cv
                     if not (cv > 0 and abs(val - cv) < 1e-6):
                         online_conv_value += val
+                elif is_lead_gen and cat in _GOOGLE_LEAD_CATEGORIES:
+                    online_purchases += cv
+                    if not (cv > 0 and abs(val - cv) < 1e-6):
+                        online_conv_value += val
 
         return {
             "spend":             round(total_spend_micros / 1_000_000, 2),
@@ -211,12 +240,21 @@ _META_PURCHASE_ACTION_PRIORITY = (
     "offsite_conversion.fb_pixel_purchase",
 )
 
+_META_LEAD_ACTION_PRIORITY = (
+    "lead",
+    "onsite_conversion.lead_grouped",
+    "offsite_conversion.fb_pixel_lead",
+    "onsite_conversion.messaging_conversation_started_7d",
+    "onsite_conversion.messaging_first_reply",
+    "contact_total",
+)
 
-def _extract_meta_purchase_metric(items: list) -> float:
-    """Extract canonical purchase count or value from Meta `actions`/`action_values` without double-counting."""
+
+def _extract_meta_action_metric(items: list, priority: tuple[str, ...]) -> float:
+    """Extract canonical count or value from Meta `actions`/`action_values` without double-counting."""
     if not items:
         return 0.0
-    for action_type in _META_PURCHASE_ACTION_PRIORITY:
+    for action_type in priority:
         matched: list[float] = []
         for entry in items:
             if not isinstance(entry, dict) or entry.get("action_type") != action_type:
@@ -230,7 +268,18 @@ def _extract_meta_purchase_metric(items: list) -> float:
     return 0.0
 
 
-def _fetch_meta_spend(ad_account_id: str, access_token: str, target_date: date) -> Optional[dict]:
+def _extract_meta_purchase_metric(items: list) -> float:
+    """Extract canonical purchase count or value from Meta `actions`/`action_values` without double-counting."""
+    return _extract_meta_action_metric(items, _META_PURCHASE_ACTION_PRIORITY)
+
+
+def _fetch_meta_spend(
+    ad_account_id: str,
+    access_token: str,
+    target_date: date,
+    *,
+    is_lead_gen: bool = False,
+) -> Optional[dict]:
     """
     Query Meta Marketing API for account-level spend on target_date.
     Uses `level=account` so we get a single aggregated row.
@@ -256,14 +305,18 @@ def _fetch_meta_spend(ad_account_id: str, access_token: str, target_date: date) 
         if not rows:
             return {"spend": 0.0, "impressions": 0, "clicks": 0, "conversions": 0.0, "conversion_value": 0.0}
         row = rows[0]
-        purchases = _extract_meta_purchase_metric(row.get("actions") or [])
-        purchase_value = _extract_meta_purchase_metric(row.get("action_values") or [])
+        if is_lead_gen:
+            conversions = _extract_meta_action_metric(row.get("actions") or [], _META_LEAD_ACTION_PRIORITY)
+            conv_value = _extract_meta_action_metric(row.get("action_values") or [], _META_LEAD_ACTION_PRIORITY)
+        else:
+            conversions = _extract_meta_purchase_metric(row.get("actions") or [])
+            conv_value = _extract_meta_purchase_metric(row.get("action_values") or [])
         return {
             "spend":            round(float(row.get("spend") or 0), 2),
             "impressions":      int(row.get("impressions") or 0),
             "clicks":           int(row.get("clicks") or 0),
-            "conversions":      round(purchases, 2),
-            "conversion_value": round(purchase_value, 2),
+            "conversions":      round(conversions, 2),
+            "conversion_value": round(conv_value, 2),
         }
     except Exception as exc:
         logger.warning("meta_spend: fetch failed for act_%s: %s", clean_id, exc)
@@ -382,7 +435,7 @@ def run_daily_spend_sync(lookback_days: int = DEFAULT_DAILY_LOOKBACK_DAYS) -> di
         clients = (
             sb.table("clients")
             .select(
-                "id, client_id, pixel_id, "
+                "id, client_id, pixel_id, ecommerce_platform, "
                 "meta_ad_account_id, meta_access_token, "
                 "google_ads_customer_id, google_ads_refresh_token, google_ads_login_customer_id, "
                 "tiktok_advertiser_id, tiktok_access_token, "
@@ -408,6 +461,7 @@ def run_daily_spend_sync(lookback_days: int = DEFAULT_DAILY_LOOKBACK_DAYS) -> di
         # Short-circuit inactive optional channels after 1st failed date to avoid 3x noise
         failed_inactive_optional: set[str] = set()
 
+        lead_gen = is_lead_gen_client(c)
         for target_date in target_dates:
             # ── Meta Ads ──────────────────────────────────────────────────
             if c.get("meta_ad_account_id") and c.get("meta_access_token"):
@@ -415,6 +469,7 @@ def run_daily_spend_sync(lookback_days: int = DEFAULT_DAILY_LOOKBACK_DAYS) -> di
                     ad_account_id=c["meta_ad_account_id"],
                     access_token=c["meta_access_token"],
                     target_date=target_date,
+                    is_lead_gen=lead_gen,
                 )
                 if metrics is not None:
                     _upsert_spend(c["id"], "meta_ads", target_date, metrics)
@@ -431,6 +486,7 @@ def run_daily_spend_sync(lookback_days: int = DEFAULT_DAILY_LOOKBACK_DAYS) -> di
                     refresh_token=c["google_ads_refresh_token"],
                     target_date=target_date,
                     manager_id=manager,
+                    is_lead_gen=lead_gen,
                 )
                 if metrics is not None:
                     _upsert_spend(c["id"], "google_ads", target_date, metrics)

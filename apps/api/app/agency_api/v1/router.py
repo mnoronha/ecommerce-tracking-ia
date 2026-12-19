@@ -8302,3 +8302,20 @@ def post_analysis_request_result(
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+
+@router.get("/clients/{client_id}/leads/summary", tags=["hermes-read"])
+def get_client_leads_summary(
+    client_id: str,
+    auth: Annotated[AuthContext, Depends(SCOPE_READ_ANY)],
+    days: int = Query(default=30, ge=1, le=365),
+) -> dict:
+    from ...core.hermes_read_api import build_leads_summary_by_platform
+
+    meta = _load_client_meta(client_id)
+    if not meta or not meta.get("id"):
+        raise HTTPException(404, f"client not found: {client_id!r}")
+    slug = str(meta.get("client_id") or client_id)
+    require_client_access(auth, slug, client_uuid=str(meta["id"]), requested_id=client_id)
+    return build_leads_summary_by_platform(_get_db(), str(meta["id"]), slug, days=days)
