@@ -215,7 +215,7 @@ def run_retention() -> None:
 
 WEBHOOK_DELIVERIES_RETENTION_DAYS = int(getattr(settings, "WEBHOOK_DELIVERIES_RETENTION_DAYS", 0) or 30)
 WEBHOOK_DELIVERIES_FAILED_RETENTION_DAYS = int(
-    getattr(settings, "WEBHOOK_DELIVERIES_FAILED_RETENTION_DAYS", 0) or 90
+    getattr(settings, "WEBHOOK_DELIVERIES_FAILED_RETENTION_DAYS", 0) or 30
 )
 _WEBHOOK_RETENTION_JOB_TYPE = "webhook_deliveries_retention_nightly"
 

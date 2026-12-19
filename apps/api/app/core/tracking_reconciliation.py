@@ -133,7 +133,7 @@ def facts_from_event(event: Any) -> dict:
         "paid_at":           (processed_at or created_at) if status == "paid" else None,
         "source_name":       (_clean(meta.get("source_name")) or "").lower() or None,
         "is_test":           bool(raw.get("test")) if isinstance(raw, dict) else False,
-        "email_hash":        hash_email(customer.get("email")),
+        "email_hash":        _clean(customer.get("email_hash")) or hash_email(customer.get("email")),
         "checkout_token":    _clean(meta.get("checkout_token")),
         "visitor_cookie_id": _clean(meta.get("visitor_cookie_id")),
         "session_id":        _clean(meta.get("noro_session_id")),
@@ -610,6 +610,8 @@ def backfill_from_events(sb, client_uuid: str, pixel_id: str, since: datetime, l
                     "customer": {
                         "email": p.get("email") or cust.get("email"),
                         "phone": p.get("phone") or cust.get("phone"),
+                        "email_hash": p.get("customer_email_hash") or cust.get("email_hash"),
+                        "phone_hash": p.get("customer_phone_hash") or cust.get("phone_hash"),
                     },
                     "order_data": {
                         "id": str(p.get("id") or ""),
