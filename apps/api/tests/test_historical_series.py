@@ -178,3 +178,53 @@ def test_daily_conversion_composition_persists_primary_and_all_conversions_with_
     assert by_act["Add to Cart"]["conversion_role"] == "secondary"
     assert by_act["Add to Cart"]["conversions"] == 0.0
     assert by_act["Add to Cart"]["all_conversions"] == 45.0
+
+
+def test_daily_inventory_snapshots_computes_variant_denominator_alongside_products():
+    from datetime import date
+    from app.core.historical_series import collect_daily_inventory_snapshots
+
+    written: list[dict] = []
+
+    class _Tbl:
+        def __init__(self, name):
+            self.name = name
+
+        def select(self, *_a, **_kw): return self
+        def eq(self, *_a, **_kw): return self
+        def order(self, *_a, **_kw): return self
+        def limit(self, *_a, **_kw): return self
+        def range(self, *_a, **_kw): return self
+        def upsert(self, row, **_kw):
+            written.append(row)
+            return self
+
+        def execute(self):
+            class _R:
+                def __init__(self, data): self.data = data
+            if self.name == "clients":
+                return _R([{"id": "c-lk", "client_id": "lk-sneakers"}])
+            if self.name == "catalog_variants":
+                # 2 parent products (p1 has 1 in-stock + 2 OOS variants -> parent in-stock; p2 has 2 OOS variants -> parent OOS)
+                # Products: 2 active, 1 OOS (50.0%) | Variants: 5 active, 4 OOS (80.0%)
+                return _R([
+                    {"source_product_id": "p1", "is_active": True, "inventory_quantity": 3},
+                    {"source_product_id": "p1", "is_active": True, "inventory_quantity": 0},
+                    {"source_product_id": "p1", "is_active": True, "inventory_quantity": 0},
+                    {"source_product_id": "p2", "is_active": True, "inventory_quantity": 0},
+                    {"source_product_id": "p2", "is_active": True, "inventory_quantity": 0},
+                ])
+            return _R([])
+
+    class _DB:
+        def table(self, name): return _Tbl(name)
+
+    res = collect_daily_inventory_snapshots(_DB(), snapshot_date=date(2026, 12, 19))
+    assert res["written"] == 1
+    row = written[0]
+    assert row["catalog_active_products"] == 2
+    assert row["catalog_out_of_stock"] == 1
+    assert row["catalog_out_of_stock_pct"] == 50.0
+    assert row["catalog_active_variants"] == 5
+    assert row["catalog_out_of_stock_variants"] == 4
+    assert row["catalog_out_of_stock_variants_pct"] == 80.0
