@@ -71,17 +71,27 @@ def collect_daily_inventory_snapshots(sb=None, *, snapshot_date: Optional[date] 
 
         cat_active = cat_oos = None
         cat_oos_pct = None
+        cat_active_vars = cat_oos_vars = None
+        cat_oos_vars_pct = None
         if cv_rows:
             qty_by_prod: dict[str, int] = {}
+            vars_total = 0
+            vars_oos = 0
             for r in cv_rows:
                 pid = str(r.get("source_product_id") or "")
+                q = int(r.get("inventory_quantity") or 0)
+                vars_total += 1
+                if q <= 0:
+                    vars_oos += 1
                 if not pid:
                     continue
-                q = int(r.get("inventory_quantity") or 0)
                 qty_by_prod[pid] = qty_by_prod.get(pid, 0) + max(0, q)
             cat_active = len(qty_by_prod)
             cat_oos = sum(1 for q in qty_by_prod.values() if q <= 0)
             cat_oos_pct = round((cat_oos / cat_active) * 100.0, 2) if cat_active > 0 else None
+            cat_active_vars = vars_total
+            cat_oos_vars = vars_oos
+            cat_oos_vars_pct = round((vars_oos / vars_total) * 100.0, 2) if vars_total > 0 else None
 
         # Merchant products (latest snapshot_date)
         merch_total = merch_oos = None
@@ -124,6 +134,9 @@ def collect_daily_inventory_snapshots(sb=None, *, snapshot_date: Optional[date] 
             "catalog_active_products": cat_active,
             "catalog_out_of_stock": cat_oos,
             "catalog_out_of_stock_pct": cat_oos_pct,
+            "catalog_active_variants": cat_active_vars,
+            "catalog_out_of_stock_variants": cat_oos_vars,
+            "catalog_out_of_stock_variants_pct": cat_oos_vars_pct,
             "merchant_total_offers": merch_total,
             "merchant_out_of_stock": merch_oos,
             "merchant_out_of_stock_pct": merch_oos_pct,
@@ -141,6 +154,7 @@ def build_inventory_daily(sb, client_uuid: str, slug: str, *, days: int = 30) ->
         sb.table("daily_inventory_snapshots")
         .select(
             "snapshot_date, catalog_active_products, catalog_out_of_stock, catalog_out_of_stock_pct, "
+            "catalog_active_variants, catalog_out_of_stock_variants, catalog_out_of_stock_variants_pct, "
             "merchant_total_offers, merchant_out_of_stock, merchant_out_of_stock_pct, synced_at"
         )
         .eq("client_id", client_uuid)
