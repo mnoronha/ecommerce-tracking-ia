@@ -1467,12 +1467,14 @@ def write_webhook_delivery(
     order_uuid: Optional[str],
     visitor_uuid: Optional[str],
 ) -> None:
-    """Record every webhook delivery for audit and replay."""
+    """Record processed webhook delivery with LGPD-sanitized payload (D-13)."""
+    from ..core.pii import sanitize_webhook_payload
+
     row = {
         "platform": event.platform,
         "platform_event_id": event.event_id,
         "event_topic": (event.metadata or {}).get("topic", event.event_type.value),
-        "payload": event.raw_payload or {},
+        "payload": sanitize_webhook_payload(event.raw_payload or {}),
         "headers": {k: v for k, v in raw_headers.items()
                     if k.lower().startswith(("x-shopify", "x-wc", "x-nuvemshop"))},
         "signature_valid": True,
