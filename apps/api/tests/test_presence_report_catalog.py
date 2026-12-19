@@ -1,7 +1,17 @@
 from unittest.mock import Mock
 
+from postgrest.exceptions import APIError
+
 from app.services.noro_presence import report_catalog
 from app.routers.presence import _regulated_food_examples
+
+
+def test_catalog_timeout_preserves_report_with_unknown_eligibility(monkeypatch):
+    def timeout(*args, **kwargs):
+        raise APIError({"code": "57014", "message": "statement timeout"})
+
+    monkeypatch.setattr(report_catalog, "paginate_query", timeout)
+    assert report_catalog.build_report_catalog(Mock(), "tenant", "2026-12-14") is None
 
 
 def test_enutri_examples_quote_only_the_commercial_fragment():
@@ -42,7 +52,7 @@ def test_ads_restrictions_do_not_count_as_retail_rejections(monkeypatch):
         {"product_id": "b", "destination": "surfacesacrossgoogle", "approval_status": "approved"},
         {"product_id": "b", "destination": "demand_gen_ads", "approval_status": "disapproved"},
     ]
-    monkeypatch.setattr(report_catalog, "paginate_query", lambda *_: rows)
+    monkeypatch.setattr(report_catalog, "paginate_query", lambda *_, **__: rows)
     summary = report_catalog.build_report_catalog(Mock(), "tenant", "2026-12-14")
     assert summary["approved"] == {"shopping": 1, "free_listings": 2}
     assert summary["ads_only_restricted"] == 1

@@ -24,7 +24,7 @@ MAX_BYTES = 1_500_000
 _EDITORIAL_PATH = re.compile(r"/(?:pages|blogs|blog|guias?|faq|perguntas-frequentes|procedimentos|especialidades|collections|products)(?:/|$)", re.I)
 
 
-def _public_html(url: str, allowed_hosts: set[str], content_type: str) -> tuple[str, str, int]:
+def _public_html(url: str, allowed_hosts: set[str], content_type: str, *, user_agent: str = USER_AGENT) -> tuple[str, str, int]:
     """Pin TLS to the validated public address and revalidate each redirect."""
     for _ in range(3):
         target = urlsplit(url)
@@ -39,7 +39,7 @@ def _public_html(url: str, allowed_hosts: set[str], content_type: str) -> tuple[
             with ssl.create_default_context().wrap_socket(sock, server_hostname=host) as transport:
                 connection.sock = transport
                 path = urlunsplit(("", "", target.path or "/", target.query, ""))
-                connection.request("GET", path, headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"})
+                connection.request("GET", path, headers={"User-Agent": user_agent, "Accept-Encoding": "identity"})
                 response = connection.getresponse()
                 status = response.status
                 if status in {301, 302, 303, 307, 308} and response.getheader("Location"):
@@ -54,9 +54,9 @@ def _public_html(url: str, allowed_hosts: set[str], content_type: str) -> tuple[
     return "", url, 0
 
 
-def _safe_public_html(url: str, hosts: set[str], content_type: str = "text/html") -> tuple[str, str, int]:
+def _safe_public_html(url: str, hosts: set[str], content_type: str = "text/html", *, user_agent: str = USER_AGENT) -> tuple[str, str, int]:
     try:
-        return _public_html(url, hosts, content_type)
+        return _public_html(url, hosts, content_type, user_agent=user_agent)
     except (ValueError, UnicodeError, OSError, http.client.HTTPException):
         return "", url, 0
 
